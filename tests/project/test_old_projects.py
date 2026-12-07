@@ -251,7 +251,7 @@ def test_help_still_answers_in_a_1_5_project(tmp_path):
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))
 def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
-    """Setup, and the project layer's config and flip-classifier writers, stop and write nothing."""
+    """Setup, and the project layer's config writer, stop and write nothing."""
     from moseq2_app.cli import cli as moseq2
     from moseq2_common.project import OldProjectError
     from moseq2_extract import project as project_steps
@@ -264,8 +264,7 @@ def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
     file, reason = OLD_KINDS[kind]
     for call in (lambda: project_steps.generate_config(config, "auto", overwrite=True),
                  lambda: project_steps.set_up(folder),
-                 lambda: project_steps.set_up(folder, settings={"animals": "fiber"}),
-                 lambda: project_steps.download_flip_file(config, str(folder), 0)):
+                 lambda: project_steps.set_up(folder, settings={"animals": "fiber"})):
         with pytest.raises(OldProjectError) as error:
             call()
         assert INSTALL_1_5 in str(error.value) and f"{file} shows that" in str(error.value)

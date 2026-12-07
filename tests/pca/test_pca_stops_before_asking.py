@@ -187,7 +187,7 @@ def test_the_notebook_stops_on_changed_trained_settings_before_asking(trained, m
 
 
 def test_the_command_line_stops_on_changed_trained_settings_before_asking(trained, monkeypatch):
-    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
+    monkeypatch.setattr("moseq2_app.cli.on_a_terminal", lambda: True)
 
     result = command_line(trained, "scores-and-changepoints", input="y\n")
 

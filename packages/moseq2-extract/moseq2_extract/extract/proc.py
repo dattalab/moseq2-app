@@ -20,6 +20,7 @@ from moseq2_extract.io.image import write_image
 from moseq2_common.scalars import centroid_to_mm, depth_camera_geometry, velocities
 from moseq2_extract.util import strided_app
 from moseq2_extract.extract.flip_classifier import (
+    FlipClassifierError,
     load_flip_classifier,
     is_legacy_pickle_failure,
 )
@@ -44,21 +45,17 @@ def get_flips(frames, flip_file=None, smoothing=None):
         current().status(f"Could not open file {flip_file}")
         raise
     except Exception as exc:
-        # Only the failure this port introduces is reported differently. A file
-        # that is not a classifier failed the same way before the port and has
-        # to keep failing the same way, or the port has changed behaviour on an
-        # input that never needed changing.
+        # A scikit-learn 0.19 pickle is the one unreadable file with a known way out, the converted classifier;
+        # any other file that is not a classifier raises the loader's own error.
         if not is_legacy_pickle_failure(exc):
             raise
-        raise ValueError(
-            f"Could not read the flip classifier {flip_file}: "
-            f"{type(exc).__name__}: {exc}\n"
-            "Classifiers published before 2026 are scikit-learn 0.19 pickles, "
-            "which this version cannot read. In a project, set flip_classifier to "
-            "null and extraction downloads the converted one for Setup's Animals "
-            "setting (`moseq2 setup --animals`); outside one, download it with "
-            "`moseq2 standalone download-flip-classifier`."
-        )
+        raise FlipClassifierError(
+            f"Could not read the flip classifier {flip_file} ({type(exc).__name__}: {exc}). Flip classifiers "
+            "published before 2026 are scikit-learn 0.19 pickles, which this version cannot read.",
+            fix="in a project, set flip_classifier to null in config.yaml and extraction downloads the converted one "
+                "for Setup's Animals setting (`moseq2 setup --animals`); outside one, download it with "
+                "`moseq2 standalone download-flip-classifier` and pass that file.",
+        ) from None
 
     flip_class = np.where(clf.classes_ == 1)[0]
 

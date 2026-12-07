@@ -166,3 +166,26 @@ def test_standalone_download_flip_classifier_downloads_the_animals_one(tmp_path,
     assert result.exit_code == 0, result.output
     assert calls[-1] == FLIP_CLASSIFIERS["adult male c57s (Azure)"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["classifiers"]
+
+
+def test_standalone_download_flip_classifier_without_a_network_says_what_to_do(tmp_path, monkeypatch):
+    """A download that fails (no network, a proxy, the server unreachable) is W18, not a bug, and leaves no
+    half-written file behind."""
+    import urllib.error
+
+    offline = urllib.error.URLError("[Errno -3] Temporary failure in name resolution")
+
+    def urlretrieve(url, target):
+        Path(target).write_bytes(b"half a classifier")
+        raise offline
+
+    monkeypatch.setattr("urllib.request.urlretrieve", urlretrieve)
+
+    result = _run(["standalone", "download-flip-classifier", "classifiers"], tmp_path)
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr == (
+        f"Error: Couldn't get head/tail detection for adult male c57s (K2). The download didn't finish "
+        f"({offline}).\n"
+        "To fix it: check this computer's internet connection and run the command again.\n")
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []

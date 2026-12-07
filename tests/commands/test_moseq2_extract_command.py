@@ -6,7 +6,9 @@ one job per recording asking for 4 CPUs and running ``moseq2 run-job`` through
 the Python that submitted it (to the stand-ins in ``tests/fake_slurm``).
 ``moseq2 standalone extract`` reads and writes no project file, takes
 recordings on the command line or in a list file, and writes each one's
-outputs into ``proc/`` beside it.
+outputs into ``proc/`` beside it. A recording that fails is named with its
+error and the rest are extracted; the run ends with a summary, and exits 1 when
+every failure was an expected one, 3 when one looks like a bug.
 """
 
 from __future__ import annotations
@@ -19,8 +21,9 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from moseq2_app.cli import cli
+from moseq2_app.cli import BUG_LINE, cli
 from moseq2_common.bookkeeping import load
+from moseq2_common.errors import ExpectedError
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml, write_config
 from extract_projects import dat_recording, small_project
@@ -106,7 +109,7 @@ def test_standalone_files_from_reads_one_path_per_line(tmp_path, monkeypatch):
         (tmp_path / "data" / name / "depth.avi").write_bytes(b"x")
     listed = tmp_path / "lists" / "recordings.txt"
     listed.parent.mkdir()
-    listed.write_text(f"# this week's\n../data/a/depth.avi\n\n{tmp_path / 'data' / 'b' / 'depth.avi'}  # absolute\n")
+    listed.write_text(f"# this week's\n../data/a/depth.avi\n\n{tmp_path / 'data' / 'b' / 'depth.avi'}\n")
     called = []
     monkeypatch.setattr("moseq2_extract.steps.extract",
                         lambda recording, output_dir, opts, **kwargs: called.append(Path(recording).resolve()))
@@ -121,6 +124,83 @@ def test_standalone_files_from_reads_one_path_per_line(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert result.stderr == (f"Error: {listed} names ../data/gone/depth.avi on line 2, which does not exist.\n"
                              "To fix it: correct or delete that line.\n")
+
+
+def test_standalone_files_from_keeps_a_hash_inside_a_path(tmp_path, monkeypatch):
+    """Only a line starting with ``#`` is a comment: a ``#`` inside a path is part of the path."""
+    (tmp_path / "data" / "run #2").mkdir(parents=True)
+    (tmp_path / "data" / "run #2" / "depth.avi").write_bytes(b"x")
+    listed = tmp_path / "recordings.txt"
+    listed.write_text("  # indented comment\ndata/run #2/depth.avi\n")
+    called = []
+    monkeypatch.setattr("moseq2_extract.steps.extract",
+                        lambda recording, output_dir, opts, **kwargs: called.append(Path(recording).resolve()))
+
+    result = _run(["standalone", "extract", "--files-from", listed], tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert called == [(tmp_path / "data" / "run #2" / "depth.avi").resolve()]
+
+
+class BrokenRecording(ExpectedError, ValueError):
+    """A recording the stand-in cannot extract, as an extraction step reports a problem with the data."""
+
+
+def _standalone_failing(tmp_path, monkeypatch, error):
+    """``moseq2 standalone extract a/depth.avi b/depth.avi`` with ``a`` failing with ``error``."""
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "depth.avi").write_bytes(b"x")
+
+    def extract(recording, output_dir, opts, **kwargs):
+        if Path(recording).parent.name == "a":
+            raise error
+
+    monkeypatch.setattr("moseq2_extract.steps.extract", extract)
+    return _run(["standalone", "extract", "a/depth.avi", "b/depth.avi"], tmp_path)
+
+
+def test_standalone_extract_names_an_expected_failure_its_fix_and_the_summary(tmp_path, monkeypatch):
+    result = _standalone_failing(tmp_path, monkeypatch, BrokenRecording(
+        "the depth video in a/depth.avi is broken", fix="record the session again."))
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.stderr and BUG_LINE not in result.stderr
+    assert result.stderr == (
+        "a/depth.avi: the depth video in a/depth.avi is broken\n"
+        "To fix it: record the session again.\n"
+        "Extracted 1 of 2 recordings; 1 failed.\n"
+        "Failed:\n"
+        "  a/depth.avi\n"
+        "    BrokenRecording: the depth video in a/depth.avi is broken\n"
+        "Fix the problem each error names, then extract the recordings that failed again with "
+        "`moseq2 standalone extract`.\n")
+
+
+def test_standalone_extract_reports_a_failure_that_looks_like_a_bug(tmp_path, monkeypatch):
+    result = _standalone_failing(tmp_path, monkeypatch, KeyError("a bug"))
+
+    assert result.exit_code == 3, result.output
+    lines = result.stderr.splitlines()
+    assert lines[:2] == ["Unexpected error: 'a bug'", "could not extract a/depth.avi"]
+    assert "Extracted 1 of 2 recordings; 1 failed." in lines
+    assert "Traceback (most recent call last):" in lines
+    assert lines[-1] == BUG_LINE
+
+
+def test_moseq2_extract_takes_no_skip_completed(tmp_path, raw_sessions):
+    """The plan decides what ``moseq2 extract`` skips, so it offers no ``--skip-completed`` and saves none;
+    ``moseq2 standalone extract``, which has no plan, keeps it."""
+    project = small_project(tmp_path / "project", raw_sessions, TWO)
+    before = Path(project.config_file).read_text()
+
+    result = _run(["extract", "--skip-completed"], project.folder)
+
+    assert result.exit_code == 2, result.output
+    assert "No such option '--skip-completed'" in result.stderr
+    assert Path(project.config_file).read_text() == before
+    assert "--skip-completed" not in _run(["extract", "--help"], project.folder).output
+    assert "--skip-completed" in _run(["standalone", "extract", "--help"], project.folder).output
 
 
 def test_standalone_output_dir_with_several_recordings_is_refused(tmp_path):

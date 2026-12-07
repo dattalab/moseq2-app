@@ -27,6 +27,14 @@ scikit-learn produces when its pool is serial.
 
 import numpy as np
 
+from moseq2_common.records import StepInputError
+
+
+class FlipClassifierError(StepInputError, ValueError):
+    """The flip classifier ``flip_classifier`` names cannot be read, or was trained for another crop size than
+    extraction's."""
+
+
 # scikit-learn casts to float32 before traversal (sklearn.tree.tree.DTYPE) and
 # compares against float64 thresholds, promoting the operand. Both are kept.
 _DTYPE = np.float32

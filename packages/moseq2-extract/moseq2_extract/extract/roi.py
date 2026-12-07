@@ -3,7 +3,17 @@ ROI detection pre-processing utilities for fitting a plane to an input depth ima
 """
 
 import numpy as np
+from moseq2_common.records import StepInputError
 from moseq2_common.report import iterate
+
+
+class FloorNotFoundError(StepInputError, ValueError):
+    """The arena's floor cannot be found in the background with the arena settings given."""
+
+
+def depth_range_text(depth_range):
+    """``bg_roi_depth_range`` as a message shows it: ``(650, 750)``."""
+    return f"({depth_range[0]:g}, {depth_range[1]:g})"
 
 
 def plane_fit3(points):
@@ -74,9 +84,11 @@ def plane_ransac(
         depth_image > bg_roi_depth_range[0], depth_image < bg_roi_depth_range[1]
     )
     if np.sum(use_points) <= 10:
-        raise ValueError(
-            f'Too few datapoints exist within given "bg roi depth range" {bg_roi_depth_range} -- data point count: {np.sum(use_points)}.'
-            "Please adjust this parameter to fit your recording sessions."
+        raise FloorNotFoundError(
+            f"Only {np.sum(use_points)} pixels of the background lie within bg_roi_depth_range "
+            f"{depth_range_text(bg_roi_depth_range)}, too few to find the arena's floor.",
+            fix="set bg_roi_depth_range to a range in millimetres that holds the floor's depth in this recording, or "
+                "set manual_set_depth_range to False to have the range found from the arena's centre.",
         )
 
     if mask is not None:
@@ -96,9 +108,10 @@ def plane_ransac(
     coords = coords.T
 
     if len(coords) < 3:
-        raise ValueError(
-            f'Too few datapoints remain after the gradient filter -- data point count: {len(coords)}. '
-            'Raise "bg_roi_gradient_threshold" or set "bg_roi_gradient_filter" to False.'
+        raise FloorNotFoundError(
+            f"The gradient filter keeps {len(coords)} of the background's pixels within bg_roi_depth_range "
+            f"{depth_range_text(bg_roi_depth_range)}, and at least 3 are needed to find the arena's floor.",
+            fix="raise bg_roi_gradient_threshold, or set bg_roi_gradient_filter to False.",
         )
 
     best_plane = None
@@ -130,10 +143,12 @@ def plane_ransac(
             best_plane = tmp_plane
 
     if best_plane is None:
-        raise ValueError(
-            f'Could not fit a plane to the arena floor: no candidate plane had more than {in_ratio:.0%} of the points '
-            f'within "noise_tolerance" ({noise_tolerance} mm). '
-            f'Check that "bg_roi_depth_range" {tuple(bg_roi_depth_range)} brackets the floor depth.'
+        raise FloorNotFoundError(
+            f"Could not fit a plane to the arena's floor: no candidate plane had more than {in_ratio:.0%} of the "
+            f"background's pixels within bg_roi_depth_range {depth_range_text(bg_roi_depth_range)} within "
+            f"noise_tolerance ({noise_tolerance:g} mm) of it.",
+            fix=f"check that bg_roi_depth_range {depth_range_text(bg_roi_depth_range)} holds the floor's depth in "
+                "this recording, or raise noise_tolerance.",
         )
 
     # fit the plane to our x,y,z coordinates

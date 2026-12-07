@@ -34,8 +34,9 @@ def test_one_odd_pixel_does_not_decide_the_depth():
 def test_a_centre_with_no_reading_nearby_is_reported():
     background = np.full((40, 40), FLOOR)
     background[18:23, 18:23] = 0
-    with pytest.raises(ValueError, match='Set "bg_roi_depth_range" by hand'):
+    with pytest.raises(ValueError, match="no pixel near it has a depth reading") as raised:
         _floor_depth(background, 20, 20)
+    assert "manual_set_depth_range to True" in raised.value.fix
 
 
 def test_the_arena_step_searches_around_the_floor_read_from_the_patch(tmp_path, monkeypatch):

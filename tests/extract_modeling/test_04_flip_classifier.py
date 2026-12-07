@@ -1,14 +1,12 @@
-"""Fetching a published flip classifier and recording it in the config's extract section.
+"""Fetching a published flip classifier into a folder.
 
-The 1.x notebook's cell 4 did it, through the project layer:
-
-    answered(moseq2_extract.project.download_flip_file, config_file, output_dir, selection=selection)
-
-``download`` below is that call. A flip classifier tells extraction which way
-round the mouse is. Four are published, indexed 0 to 3, and selection 1 is the
-adult male C57 forest for the Kinect2. In a project, head/tail detection picks
-the classifier from Setup's Animals and downloads it when extraction first
-needs it (``tests/extract/test_head_tail_detection.py``).
+``moseq2 standalone download-flip-classifier`` runs
+``moseq2_extract.steps.download_flip_file``, answering its choice of classifier
+on a terminal; ``download`` below is that call. A flip classifier tells
+extraction which way round the mouse is. Four are published, indexed 0 to 3,
+and selection 1 is the adult male C57 forest for the Kinect2. In a project,
+head/tail detection picks the classifier from Setup's Animals and downloads it
+when extraction first needs it (``tests/extract/test_head_tail_detection.py``).
 
 They are ``.npz`` archives rather than pickles. The classifiers published
 before 2026 were scikit-learn 0.20 pickles naming ``sklearn.ensemble.forest``,
@@ -35,7 +33,7 @@ import pytest
 from moseq2_common.interface import answered
 from moseq2_common.yaml import read_yaml
 from moseq2_extract.extract.flip_classifier import load_flip_classifier
-from moseq2_extract.project import download_flip_file
+from moseq2_extract.steps import download_flip_file
 
 BASE = "https://moseq-data.s3.amazonaws.com/flip-classifiers/"
 
@@ -48,10 +46,10 @@ FLIP_FILES = {
 }
 
 
-def download(output_dir, config_file, selection):
-    """Download classifier ``selection`` into ``output_dir`` and name it in ``config_file``; with no selection the
-    classifiers are listed and one is asked for."""
-    return answered(download_flip_file, config_file, output_dir, selection=selection)
+def download(output_dir, selection):
+    """Download classifier ``selection`` into ``output_dir``; with no selection the classifiers are listed and one
+    is asked for."""
+    return answered(download_flip_file, output_dir, selection=selection)
 
 
 @pytest.fixture
@@ -81,10 +79,8 @@ def recorded_download(monkeypatch, raw_sessions):
 def test_selection_maps_to_the_published_classifier(selection, tmp_path, recorded_download):
     """Each index fetches the classifier it is documented to fetch."""
     _, filename = FLIP_FILES[selection]
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
 
-    download(str(tmp_path), str(config), selection=selection)
+    download(str(tmp_path), selection=selection)
 
     assert len(recorded_download) == 1
     url, destination = recorded_download[0]
@@ -94,21 +90,15 @@ def test_selection_maps_to_the_published_classifier(selection, tmp_path, recorde
 
 def test_a_negative_selection_is_rejected(tmp_path, recorded_download):
     """There is no classifier at a negative index, so `-1` fetches nothing."""
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
-
     with pytest.raises(IndexError):
-        download(str(tmp_path), str(config), selection=-1)
+        download(str(tmp_path), selection=-1)
     assert recorded_download == []
 
 
 def test_a_selection_past_the_end_raises(tmp_path, recorded_download):
     """An index with no classifier behind it fails before anything is fetched."""
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
-
     with pytest.raises(IndexError):
-        download(str(tmp_path), str(config), selection=len(FLIP_FILES))
+        download(str(tmp_path), selection=len(FLIP_FILES))
     assert recorded_download == []
 
 
@@ -120,27 +110,13 @@ def test_the_prompt_asks_again_for_a_number_it_does_not_list(
     A number with no classifier behind it, negative or past the end, is asked
     for again, the same as text that is not a number.
     """
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
     answers = iter(["-1", str(len(FLIP_FILES)), "1"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
-    download(str(tmp_path), str(config), selection=None)
+    download(str(tmp_path), selection=None)
 
     assert recorded_download == [(BASE + FLIP_FILES[1][1], str(tmp_path / FLIP_FILES[1][1]))]
     assert capsys.readouterr().out.count("Please enter a valid number listed above") == 2
-
-
-def test_the_config_records_the_downloaded_classifier(tmp_path, recorded_download):
-    """The download names the classifier: the config now names a classifier on disk."""
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
-
-    download(str(tmp_path), str(config), selection=1)
-
-    recorded = read_yaml(str(config))["extract"]["flip_classifier"]
-    assert recorded == str(tmp_path / FLIP_FILES[1][1])
-    assert (tmp_path / FLIP_FILES[1][1]).exists()
 
 
 def test_running_the_cell_twice_fetches_again(tmp_path, recorded_download):
@@ -149,12 +125,9 @@ def test_running_the_cell_twice_fetches_again(tmp_path, recorded_download):
     A second call pays for the download a second time. The
     file that results is the same one, so nothing downstream notices.
     """
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
-
-    download(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), selection=1)
     first = (tmp_path / FLIP_FILES[1][1]).read_bytes()
-    download(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), selection=1)
     second = (tmp_path / FLIP_FILES[1][1]).read_bytes()
 
     assert len(recorded_download) == 2, "the second call did not fetch again"
@@ -163,11 +136,9 @@ def test_running_the_cell_twice_fetches_again(tmp_path, recorded_download):
 
 def test_no_selection_lists_what_is_available(tmp_path, monkeypatch, recorded_download, capsys):
     """With no selection the menu is printed and asks for one."""
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
     monkeypatch.setattr("builtins.input", lambda *_: "1")
 
-    download(str(tmp_path), str(config), selection=None)
+    download(str(tmp_path), selection=None)
 
     out = capsys.readouterr().out
     for index, (label, filename) in FLIP_FILES.items():
@@ -194,14 +165,11 @@ def test_every_published_classifier_downloads_and_classifies(selection, tmp_path
     nothing else in either notebook touches three of these four.
     """
     _, filename = FLIP_FILES[selection]
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
 
-    download(str(tmp_path), str(config), selection=selection)
+    download(str(tmp_path), selection=selection)
 
     downloaded = tmp_path / filename
     assert downloaded.exists() and downloaded.stat().st_size > 0
-    assert read_yaml(str(config))["flip_classifier"] == str(downloaded)
 
     classifier = load_flip_classifier(str(downloaded))
     assert classifier.n_classes_ == 2
@@ -216,12 +184,10 @@ def test_every_published_classifier_downloads_and_classifies(selection, tmp_path
 @pytest.mark.network
 def test_refetching_over_the_network_gives_the_same_file(tmp_path):
     """Downloading again for real overwrites with identical content."""
-    config = tmp_path / "config.yaml"
-    config.write_text("extract:\n  flip_classifier: null\n")
     target = tmp_path / FLIP_FILES[1][1]
 
-    download(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), selection=1)
     first = target.read_bytes()
-    download(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), selection=1)
 
     assert target.read_bytes() == first

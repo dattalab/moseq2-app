@@ -93,7 +93,10 @@ def test_standalone_scores_without_components_say_which_option_takes_them(empty)
 
     message = stops(run("app", ["standalone", "scores-and-changepoints", str(empty / "results.h5")]))
 
-    assert "--pca-file" in message
+    assert "Missing option" not in message
+    assert "--pca-file" in message, message
+    assert "`moseq2 standalone train-pca`" in message and "pca.h5" in message, message
+    assert "_pca/pca.h5" in message and "`moseq2 train-pca`" in message, message
     assert written(empty) == ["results.h5"]
 
 

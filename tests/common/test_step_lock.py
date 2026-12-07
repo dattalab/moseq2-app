@@ -96,3 +96,34 @@ def test_a_lock_on_another_computer_is_never_taken_over(tmp_path):
         with step_lock(project, "extract", where="notebook"):
             pass
     assert lock.exists()
+
+
+def test_a_lock_on_another_computer_says_how_to_clear_it(tmp_path):
+    """A run started on another computer may have ended there without removing its lock (a notebook kernel on
+    a cluster node whose allocation ended): the fix says which file to delete if that run is no longer going."""
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "extract.running"
+    lock.parent.mkdir()
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "started": "2026-11-23T09:00:00-05:00",
+                                "where": "notebook"}))
+
+    with pytest.raises(StepRunning) as refused:
+        with step_lock(project, "extract", where="command line"):
+            pass
+
+    assert refused.value.fix == ("wait for it to finish, or stop it where it was started. If that run is no longer "
+                                 f"going, delete {lock} and start it again.")
+    assert lock.exists()
+
+
+def test_a_lock_on_this_computer_needs_no_file_named(tmp_path):
+    """A holder on this computer is taken over once its process ends, so its fix names no file."""
+    project = Project.at(tmp_path)
+
+    with step_lock(project, "check-extractions", where="notebook"):
+        with pytest.raises(StepRunning) as refused:
+            with step_lock(project, "check-extractions", where="command line"):
+                pass
+
+    assert str(refused.value).startswith("Extraction diagnostics is already running in this project")
+    assert refused.value.fix == "wait for it to finish, or stop it where it was started."

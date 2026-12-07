@@ -393,11 +393,21 @@ class ChoiceNeeded(DecisionNeeded):
 LOCK_FOLDER = ".moseq2"
 
 #: Each step as messages name it.
-_STEP_NAMES = {"extract": "Extract", "train-pca": "Train PCA", "scores-and-changepoints": "Scores and changepoints"}
+_STEP_NAMES = {"extract": "Extract", "check-extractions": "Extraction diagnostics", "train-pca": "Train PCA",
+               "scores-and-changepoints": "Scores and changepoints"}
 
 #: Where a run was started, as ``step_lock``'s ``where`` gives it, in a message's words.
 _STARTED_WHERE = {"notebook": "in another notebook", "command line": "on the command line",
                   "script": "in a Python script"}
+
+#: Where a run was started, as a lock file records it, by the front end ``moseq2_common.records`` detects.
+_WHERE = {"cli": "command line", "notebook": "notebook", "script": "script"}
+
+
+def _started_from() -> str:
+    from moseq2_common.records import _invocation
+
+    return _WHERE.get(_invocation()[0], "script")
 
 
 def _lock_holder(path: Path) -> dict | None:
@@ -464,19 +474,21 @@ def _started_text(started: str) -> str:
 
 
 @contextlib.contextmanager
-def step_lock(project: Project, step: str, *, where: str) -> Iterator[None]:
+def step_lock(project: Project, step: str, *, where: str | None = None) -> Iterator[None]:
     """Hold ``step``'s lock in ``project`` for the block: ``<project>/.moseq2/<step>.running``.
 
     The file is created only when it does not exist, and names this process, its host, when it started and
-    ``where`` (``notebook`` or ``command line``); it is removed when the block ends. A lock held by a
-    process still running, or on another computer, raises ``StepRunning`` saying who holds it; one left by
-    a process on this computer that has ended is taken over.
+    ``where`` (``notebook``, ``command line`` or ``script``; by default the front end the run was started
+    from); it is removed when the block ends. A lock held by a process still running, or on another
+    computer, raises ``StepRunning`` saying who holds it (W8), and for a holder on another computer, which
+    may have ended there without removing it, which file to delete then; one left by a process on this
+    computer that has ended is taken over.
     """
     folder = Path(project.folder) / LOCK_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{step}.running"
     mine = {"pid": os.getpid(), "host": socket.gethostname(),
-            "started": datetime.now().astimezone().isoformat(timespec="seconds"), "where": where}
+            "started": datetime.now().astimezone().isoformat(timespec="seconds"), "where": where or _started_from()}
     for _ in range(3):
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -489,12 +501,15 @@ def step_lock(project: Project, step: str, *, where: str) -> Iterator[None]:
                     path.unlink()
                 continue
             name = _STEP_NAMES.get(step, step.capitalize())
-            where = _STARTED_WHERE.get(holder.get("where"), holder.get("where"))
+            started = _STARTED_WHERE.get(holder.get("where"), holder.get("where"))
+            fix = "wait for it to finish, or stop it where it was started."
+            if holder.get("host") != socket.gethostname():
+                fix += f" If that run is no longer going, delete {path} and start it again."
             raise StepRunning(
                 f"{name} is already running in this project: it was started at "
-                f"{_started_text(holder.get('started'))} {where} "
+                f"{_started_text(holder.get('started'))} {started} "
                 f"(process {holder.get('pid')} on {holder.get('host')}).",
-                fix="wait for it to finish, or stop it where it was started.") from None
+                fix=fix) from None
         with os.fdopen(handle, "w") as stream:
             json.dump(mine, stream)
         break

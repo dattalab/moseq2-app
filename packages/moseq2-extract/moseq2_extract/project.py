@@ -60,10 +60,10 @@ the animals and the recordings left out). ``recordings_info`` lists every
 recording with its camera and length, and ``head_tail_line`` says which
 head/tail detection extraction will use, as Setup shows them.
 
-``generate_config`` and ``download_flip_file`` take the project's config file
-rather than a ``Project``, since writing it is what makes a folder a project and
-it may have any name. Both stop on a MoSeq2 1.5.0 project
-(``moseq2_common.project.check_not_old``) before writing anything.
+``generate_config`` takes the project's config file rather than a ``Project``,
+since writing it is what makes a folder a project and it may have any name. It
+stops on a MoSeq2 1.5.0 project (``moseq2_common.project.check_not_old``) before
+writing anything.
 
 The file layer is reached through its module (``steps.extract``), never by a
 name imported from it. What each step does is reported through
@@ -81,7 +81,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import datetime
-from os.path import abspath, basename, dirname, exists, join
+from os.path import abspath, basename, dirname
 from pathlib import Path
 from uuid import uuid4
 
@@ -97,9 +97,9 @@ from moseq2_common.records import read_record, start_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
-from moseq2_common.yaml import dump_block_yaml, read_yaml, write_config
+from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
-from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary
+from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
 from moseq2_extract.options import (
     EXTRACT_STAGE,
     DiagnosticsOptions,
@@ -118,10 +118,9 @@ from moseq2_extract.util import camera_for, filter_warnings
 __all__ = ["AZURE_NOTE", "DOWNLOAD_LINE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE",
            "SETTING_LINE", "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun",
            "HeadTail", "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
-           "crop_size_warning", "detection_line", "download_flip_file", "ensure_head_tail_detection", "extract",
-           "extract_recording", "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line",
-           "included_recordings", "plan", "published_classifier", "recording_keys", "recordings_info", "run_job",
-           "set_up", "stop"]
+           "crop_size_warning", "detection_line", "ensure_head_tail_detection", "extract", "extract_recording",
+           "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line", "included_recordings",
+           "plan", "published_classifier", "recording_keys", "recordings_info", "run_job", "set_up", "stop"]
 
 #: The head/tail classifier trained in a project (the flip-classifier notebook), in the project folder.
 TRAINED_FLIP_CLASSIFIER = "flip_classifier_trained.pkl"
@@ -180,9 +179,8 @@ _DETECTS = {"c57": "adult C57 mice", "other": "adult C57 mice", "fiber": "large 
             "inscopix": "mice with Inscopix cables"}
 
 
-class HeadTailDownloadError(ExpectedError):
-    """The published head/tail classifier could not be downloaded."""
-
+#: The published head/tail classifier could not be downloaded (W18), as the file layer's download raises it too.
+HeadTailDownloadError = steps.HeadTailDownloadError
 
 #: What a step says while it downloads the published head/tail classifier, the first time one is needed.
 DOWNLOAD_LINE = "Getting head/tail detection for {label} (first time only)…"
@@ -507,16 +505,6 @@ class ExtractRun:
     jobs: dict
 
 
-#: Where a run was started, as ``step_lock`` records it, by the front end ``start_record`` detects.
-_WHERE = {"cli": "command line", "notebook": "notebook", "script": "script"}
-
-
-def _where() -> str:
-    from moseq2_common.records import _invocation
-
-    return _WHERE.get(_invocation()[0], "script")
-
-
 #: The settings ``extract``'s ``settings=`` may hold, by the class whose section saves them.
 _SAVED_CLASSES = (ExtractOptions, ExtractComputing, RecordingsOptions, DiagnosticsOptions)
 
@@ -643,7 +631,7 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
     """
     with reporting(reporter) as reporter:
         check_not_old(project.folder)
-        with step_lock(project, "extract", where=_where()):
+        with step_lock(project, "extract"):
             if settings:
                 save_extract_settings(project, settings, recordings)
             detection = ensure_head_tail_detection(project)
@@ -667,7 +655,7 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
                 if item.plan == "redo":
                     reporter.status(redo_line(item))
             if not targets:
-                reporter.status(extraction_summary(0, 0, []))
+                reporter.status(extraction_summary(len(up_to_date), len(up_to_date), []))
                 return ExtractRun(extracted=[], failed={}, up_to_date=up_to_date, jobs={})
             uuids = _list_sessions(project, planned)
             computing = _computing(project)
@@ -711,14 +699,15 @@ def _extract_here(project, targets, detection, computing, up_to_date, reporter) 
             _failed(reporter, item, error, failed)
         else:
             extracted.append(item.key)
-    reporter.status(extraction_summary(len(targets), 0, [(str(p.recording), failed[p.key])
-                                                         for p in targets if p.key in failed]))
+    reporter.status(extraction_summary(len(targets) + len(up_to_date), len(up_to_date),
+                                       [(str(p.recording), failed[p.key]) for p in targets if p.key in failed]))
     return ExtractRun(extracted=extracted, failed=failed, up_to_date=up_to_date, jobs={})
 
 
 def _failed(reporter, item, error, failed):
-    reporter.status(f"Unexpected error: {error}")
-    reporter.status(f"could not extract {item.recording}")
+    """Record that ``item`` failed with ``error`` and say so (``failure_lines``)."""
+    for line in failure_lines(item.key, error, item.recording):
+        reporter.status(line)
     failed[item.key] = error
 
 
@@ -1278,33 +1267,3 @@ def generate_config(output_file: str, camera_type: str = "auto", *, overwrite: b
     """
     check_not_old(dirname(abspath(output_file)))
     return steps.generate_config(output_file, camera_type, overwrite=overwrite)
-
-
-def download_flip_file(config_file: str, output_dir: str, selection: int | None = None) -> Path:
-    """Download a flip classifier into ``output_dir`` and name it in ``config_file``'s ``extract`` section.
-
-    ``selection`` is the classifier's number in ``moseq2_extract.steps.FLIP_CLASSIFIERS``; without one the
-    file layer raises ``ChoiceNeeded`` before anything is downloaded. A config file without sections, or a
-    folder holding a 1.5.0 project, stops before anything is downloaded. A config file that cannot be
-    updated is reported, and the downloaded classifier kept.
-    """
-    check_not_old(dirname(abspath(config_file)))
-    if exists(config_file):
-        check_top_level(config_file, read_config(config_file))
-    downloaded = steps.download_flip_file(output_dir, selection)
-    # the config file names the classifier joined to output_dir as given (the notebook passes './')
-    _name_flip_classifier(config_file, join(output_dir, downloaded.name))
-    return downloaded
-
-
-@filter_warnings
-def _name_flip_classifier(config_file, flip_file):
-    """Name ``flip_file`` as the flip classifier in ``config_file``'s ``extract`` section."""
-    try:
-        config_data = read_yaml(config_file)
-        config_data.setdefault("extract", {})["flip_classifier"] = flip_file
-
-        write_config(config_data, config_file)
-    except Exception as e:
-        print("Could not update configuration file flip classifier path")
-        print("Unexpected error:", e)

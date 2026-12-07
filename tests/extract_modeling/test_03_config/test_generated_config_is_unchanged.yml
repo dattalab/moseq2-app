@@ -122,7 +122,6 @@ extract:
   noise_tolerance: 30
   num_frames: null
   pixel_format: gray16le
-  skip_completed: false
   spatial_filter_size:
   - 3
   tail_filter_iters: 1
@@ -199,8 +198,6 @@ pca:
   missing_data: false
   missing_data_iters: 10
   neighbors: 1
-  overwrite_pca_apply: false
-  overwrite_pca_train: false
   pca_path: /components
   processes: 1
   rank: 25

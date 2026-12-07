@@ -167,3 +167,22 @@ def test_train_again_replaces_without_asking(tmp_path, in_folder):
     assert widget.problem == {}
     assert read_record(components)["started"] != first
     assert widget.status["state"] == "current"
+
+
+def test_scores_again_replace_without_asking(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    _scored(project)
+    scores = Path(project.folder) / "_pca" / "pca_scores.h5"
+    first = read_record(scores)["started"]
+    widget = _open(project, in_folder, "scores_and_changepoints")
+    assert widget.status["state"] == "current"
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    assert widget.problem == {}
+    assert read_record(scores)["started"] != first
+    assert widget.status["state"] == "current"

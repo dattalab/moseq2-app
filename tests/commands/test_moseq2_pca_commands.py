@@ -137,7 +137,7 @@ def test_moseq2_train_pca_asks_before_replacing_on_a_terminal_and_stops_without_
         "it.\n")
     assert ran == []
 
-    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
+    monkeypatch.setattr("moseq2_app.cli.on_a_terminal", lambda: True)
     kept = _run(["train-pca"], project.folder, input="n\n")
 
     assert kept.exit_code == 0, kept.output
@@ -149,6 +149,65 @@ def test_moseq2_train_pca_asks_before_replacing_on_a_terminal_and_stops_without_
 
     assert replaced.exit_code == 0, replaced.output
     assert ran == [str(components)]
+
+
+@pytest.mark.parametrize("command, flag, output, step", [
+    ("train-pca", "--overwrite-pca-train", "pca.h5", "train_pca"),
+    ("scores-and-changepoints", "--overwrite-pca-apply", "pca_scores.h5", "apply_pca"),
+], ids=["train-pca", "scores-and-changepoints"])
+def test_the_overwrite_flag_replaces_for_one_run_and_is_not_saved(tmp_path, monkeypatch, command, flag, output,
+                                                                    step):
+    """``--overwrite-pca-*`` is a one-run switch: it replaces the output this once and is never written to
+    config.yaml, so the next run without it stops and asks again (W21) rather than replacing silently."""
+    from moseq2_common.options import setting_fields
+    from moseq2_pca.options import ApplyPCAOptions, TrainPCAOptions
+
+    project = pca_project(tmp_path / "project")
+    folder = Path(project.folder) / "_pca"
+    folder.mkdir()
+    (folder / "pca.h5").write_bytes(b"an earlier run's components")
+    (folder / output).write_bytes(b"an earlier run's output")
+    ran = []
+
+    def stand_in(*args, **kwargs):
+        ran.append(step)
+        return (steps.TrainPCAResult(components_file=None) if step == "train_pca"
+                else steps.ApplyPCAResult(scores_file=None))
+
+    monkeypatch.setattr(steps, step, stand_in)
+    monkeypatch.setattr("moseq2_pca.project.check_trained_settings", lambda *args: None)
+    monkeypatch.setattr(steps, "check_extractions", lambda *args: None)
+    before = read_yaml(str(project.config_file))
+
+    replaced = _run([command, flag, "true"], project.folder)
+
+    assert replaced.exit_code == 0, replaced.output
+    assert ran == [step]
+    assert read_yaml(str(project.config_file)) == before
+
+    again = _run([command], project.folder)
+
+    assert again.exit_code == 1, again.output
+    assert f"{folder / output} already exists" in again.stderr
+    assert ran == [step]
+    assert "overwrite_pca_train" not in setting_fields(TrainPCAOptions)
+    assert "overwrite_pca_apply" not in setting_fields(ApplyPCAOptions)
+
+
+def test_scores_in_a_project_never_trained_say_to_train_first(tmp_path):
+    """``moseq2 scores-and-changepoints`` before Train PCA ever ran: the components file it looked for, that it
+    does not exist, and that Train PCA writes it."""
+    project = pca_project(tmp_path / "project")
+    components = Path(project.folder) / "_pca" / "pca.h5"
+
+    result = _run(["scores-and-changepoints"], project.folder)
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.stderr
+    message = " ".join(result.stderr.split())
+    assert f"{components}" in message and "does not exist" in message, message
+    assert "`moseq2 train-pca`" in message and "Train PCA step" in message, message
+    assert not components.parent.exists() or list(components.parent.iterdir()) == []
 
 
 def _trap_with_extractions(folder):

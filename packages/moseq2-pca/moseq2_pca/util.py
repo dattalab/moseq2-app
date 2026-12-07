@@ -198,6 +198,10 @@ FRAME_RATE_BOUNDS = (1, 1_000)
 FRAME_RATE_BOUNDS_UNIT_NOT_RECORDED = (1, 1_000_000)
 
 
+class FrameTimingError(StepInputError, ValueError):
+    """A session's timestamps give no usable frame rate or frame period."""
+
+
 def frame_rate_from_timestamps(timestamps, session=None, unit=None):
     """
     The whole frames per second a session's timestamps imply, from the median
@@ -247,14 +251,14 @@ def frame_rate_from_timestamps(timestamps, session=None, unit=None):
         cause = 'the timestamps are far smaller than a camera\'s frame interval, so their unit is not the one expected.'
     name = f'session {session}' if session is not None else 'this session'
     first = ', '.join(f'{d:g}' for d in diffs[:5])
-    raise ValueError(
+    raise FrameTimingError(
         f'Cannot work out the frame rate of {name} from its timestamps, so dropped frames '
         f'cannot be placed. They give {rate:g} frames per second (rounded to {np.round(rate):g}); '
         f'a frame rate between {low:,} and {high:,} is needed. The first timestamp differences '
-        f'are [{first}] seconds. Likely cause: {cause} Check the timestamps this session '
-        f'was extracted from (the recording\'s depth_ts.txt, one line per frame with the time '
-        f'in milliseconds first; its timestamps.csv, in seconds; or, for an .mkv recording '
-        f'with neither, the frame times stored in the .mkv) and extract the session again.'
+        f'are [{first}] seconds. Likely cause: {cause}',
+        fix='check the timestamps this session was extracted from (the recording\'s depth_ts.txt, one line per '
+            'frame with the time in milliseconds first; its timestamps.csv, in seconds; or, for an .mkv recording '
+            'with neither, the frame times stored in the .mkv) and extract the session again.',
     )
 
 
@@ -289,11 +293,11 @@ def insert_nans(timestamps, data, fps=None):
         period = np.nan
 
     if len(gaps) > 0 and not (np.isfinite(period) and period > 0):
-        raise ValueError(
+        raise FrameTimingError(
             f'Cannot place dropped frames: the frame period from these timestamps is {period:g} '
             f'seconds, and a positive period is needed. The first timestamp differences are '
-            f'[{", ".join(f"{d:g}" for d in gaps[:5])}] seconds. Check the timestamps with '
-            f'frame_rate_from_timestamps, which says what is wrong with them.'
+            f'[{", ".join(f"{d:g}" for d in gaps[:5])}] seconds.',
+            fix='check the timestamps the session was extracted from, then extract the session again.',
         )
 
     steps = frame_steps(timestamps, period)
@@ -357,6 +361,10 @@ class FrameCountError(StepInputError, ValueError):
     """A session's extraction holds a different number of frames and timestamps."""
 
 
+class FrameSizeError(StepInputError, ValueError):
+    """The extractions' frames are not all one size, or not the size the components were trained on."""
+
+
 def check_frame_counts(h5s, h5_path='/frames'):
     """
     Stop before PCA when a session's extraction holds a different number of
@@ -400,13 +408,12 @@ def check_frame_shapes(h5s, dicts, h5_path='/frames'):
     if len({shape for shape, _, _ in shapes}) <= 1:
         return
 
-    raise ValueError(
+    raise FrameSizeError(
         f'The extracted sessions do not all have the same frame size, so they cannot go into '
         f'one PCA. Each session\'s frame size in pixels ({h5_path}), UUID and file:\n'
         f'{_frame_size_rows(shapes)}\n'
-        f'Frames of different sizes come from extracting with different crop_size settings. '
-        f'Extract every session again with one crop_size ({CROP_SIZE_SOURCES}), then run PCA '
-        f'again.'
+        f'Frames of different sizes come from extracting with different crop_size settings.',
+        fix=f'extract every session again with one crop_size ({CROP_SIZE_SOURCES}), then run PCA again.',
     )
 
 
@@ -431,16 +438,15 @@ def check_frames_match_pca(h5s, dicts, components, pca_file, h5_path='/frames'):
 
     side = int(round(np.sqrt(pixels)))
     trained = f'{pixels} pixels' + (f' (frames of {side} x {side})' if side * side == pixels else '')
-    raise ValueError(
+    raise FrameSizeError(
         f'The PCA in {pca_file} was trained on frames of {trained}, and '
         f'{len(wrong)} session{"s" if len(wrong) != 1 else ""} '
         f'{"have" if len(wrong) != 1 else "has"} frames of another size, so '
         f'{"they" if len(wrong) != 1 else "it"} cannot be scored with it. Each such session\'s '
         f'frame size in pixels ({h5_path}), UUID and file:\n{_frame_size_rows(wrong)}\n'
-        f'Frames of different sizes come from extracting with different crop_size settings. '
-        f'Apply a PCA trained on extractions made with the same crop_size as these sessions, or '
-        f'extract these sessions again with the crop_size the PCA was trained on '
-        f'({CROP_SIZE_SOURCES}).'
+        f'Frames of different sizes come from extracting with different crop_size settings.',
+        fix=f'apply a PCA trained on extractions made with the same crop_size as these sessions, or extract these '
+            f'sessions again with the crop_size the PCA was trained on ({CROP_SIZE_SOURCES}).',
     )
 
 

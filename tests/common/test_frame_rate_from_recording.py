@@ -212,13 +212,14 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
     h5py.File(tmp_path / "_pca" / "pca.h5", "w").close()  # the components the scores read; they are stood in
     monkeypatch.chdir(tmp_path)
 
-    result = CliRunner().invoke(cli, ["scores-and-changepoints", "--debug"])
+    result = CliRunner().invoke(cli, ["scores-and-changepoints"])
 
     assert result.exit_code == 0, result.output
     (opts,) = calls
     assert opts.chunk_size == 250
     assert not hasattr(opts, "fps")
-    assert "no pca step reads, so they are ignored: `fps`" in result.stderr, result.output
+    assert any(line.startswith("Warning: ") and "no pca step reads, so they are ignored: `fps`" in line
+               for line in result.stderr.splitlines()), result.output
 
 
 def test_extraction_settings_have_no_fps():

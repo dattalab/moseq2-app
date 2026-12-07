@@ -174,7 +174,7 @@ class ExtractOptions(RoiOptions, CleaningOptions):
                           help="Delete a .dat recording once its compressed .avi has been checked.")
     chunk_size: int = option(3000, "-b", "--chunk-size", type=int,
                              help="How many frames are extracted at a time; fewer use less memory.")
-    skip_completed: bool = option(False, "--skip-completed", is_flag=True,
+    skip_completed: bool = option(False, "--skip-completed", is_flag=True, setting=False,
                                   help="Leave a recording whose extraction has finished as it is.")
     compress_threads: int = option(3, "--compress-threads", type=int, setting=False,
                                    help="How many threads compress a .dat recording into an .avi.")
@@ -317,6 +317,8 @@ class CopySliceOptions(ConvertOptions):
 
     copy_slice: tuple = option((0, 1000), "-c", "--copy-slice", type=(int, int),
                                help="The first frame to copy and the frame to stop before.")
+    overwrite: bool = option(False, "--overwrite", is_flag=True, setting=False,
+                             help="Replace the file to write when it already exists, without asking.")
 
 
 #: The classes of the extraction steps, whose fields config.yaml's ``extract`` section may set.

@@ -76,8 +76,7 @@ def projects(tmp_path_factory, raw_sessions):
         config["extract"]["num_frames"] = 120
         # the fixture's head/tail classifier, so nothing is downloaded
         config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
-        config["pca"].update({"overwrite_pca_train": True, "overwrite_pca_apply": True,
-                              "dask_cache_path": str(root / "dask_cache")})
+        config["pca"].update({"dask_cache_path": str(root / "dask_cache")})
         for step in ("train-pca", "scores-and-changepoints"):
             config["computing"][step]["cores"] = 1
         config["model"].update({"num_iter": 5, "npcs": 5, "kappa": 100, "robust": False})

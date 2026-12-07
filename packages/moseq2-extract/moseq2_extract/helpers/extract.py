@@ -5,11 +5,13 @@ chunk's frames and scalars to the open ``results.h5``
 (``write_extracted_chunk_to_h5``) and its preview movie (``make_output_movie``).
 Its progress bar is ``EXTRACTION_BAR`` on the current reporter
 (``moseq2_common.report``), and it stops between chunks when the person asks
-(``checkpoint``). ``extraction_summary`` is the last line of a project's
-extraction run (``moseq2_extract.project.extract``).
+(``checkpoint``). ``extraction_summary`` is the last line of a run of several
+extractions (``moseq2_extract.project.extract``, ``moseq2 standalone
+extract``), and ``failure_lines`` what such a run says when one recording fails.
 """
 
 import numpy as np
+from moseq2_common.errors import ExpectedError
 from moseq2_common.report import checkpoint, iterate
 from moseq2_extract.extract.extract import extract_chunk
 from moseq2_extract.io.video import load_movie_data
@@ -236,19 +238,33 @@ def process_extract_batches(
         video_pipe.communicate()
 
 
-def extraction_summary(n_recordings, n_skipped, failures):
+#: How a project's run ends when some recordings failed: what to do next.
+PROJECT_AGAIN = ("Fix the problem each error names, then run the extraction again with `moseq2 extract` (or the "
+                 "notebook's Extract step): the recordings extracted already are left as they are.")
+#: How ``moseq2 standalone extract`` ends when some recordings failed.
+STANDALONE_AGAIN = ("Fix the problem each error names, then extract the recordings that failed again with "
+                    "`moseq2 standalone extract`.")
+
+
+def extraction_summary(n_recordings, n_skipped, failures, *, again=PROJECT_AGAIN):
     """
-    Summarize a batch of extractions: how many were extracted, and each failure with its error.
+    Summarize a batch of extractions: how many were extracted, how many were already up to date, and each
+    failure with its error, then ``again``, what to do next.
 
     Args:
-    n_recordings (int): number of recordings the batch went through.
+    n_recordings (int): number of recordings the batch went through, the ones skipped included.
     n_skipped (int): number skipped because they were already extracted; counted as neither extracted nor failed.
     failures (list): (path, exception) for each recording that could not be extracted.
+    again (str): the line a summary with failures ends with.
 
     Returns:
     (str): the summary.
     """
     n_tried = n_recordings - n_skipped
+    if n_recordings and not n_tried:
+        are = "is" if n_skipped == 1 else "are"
+        return (f"Nothing to extract: {'the' if n_skipped == 1 else 'all'} {n_skipped} "
+                f"recording{'' if n_skipped == 1 else 's'} {are} already extracted and up to date.")
     n_extracted = n_tried - len(failures)
     head = f"Extracted {n_extracted} of {n_tried} recordings"
     skipped = f"{n_skipped} already extracted and skipped"
@@ -260,8 +276,24 @@ def extraction_summary(n_recordings, n_skipped, failures):
         lines.append(f"  {path}")
         message = f"{type(error).__name__}: {error}"
         lines.extend(f"    {line}" for line in message.splitlines())
-    lines.append(
-        "Fix the problem each error names, then run the extraction again with `moseq2 extract` (or the "
-        "notebook's Extract step): the recordings extracted already are left as they are."
-    )
+    lines.append(again)
     return "\n".join(lines)
+
+
+def failure_lines(name, error, recording):
+    """
+    What a batch of extractions says the moment one recording fails: an expected error (``ExpectedError``) as
+    what it found and what to do, any other as unexpected.
+
+    Args:
+    name (str): the recording as the run names it (its session key in a project, its path as given otherwise).
+    error (Exception): what it failed with.
+    recording (str): the recording's path, for a failure that looks like a bug.
+
+    Returns:
+    (list): ``{name}: {message}`` and ``To fix it: {fix}`` for an expected error, ``Unexpected error: {error}``
+    and ``could not extract {recording}`` for any other.
+    """
+    if isinstance(error, ExpectedError):
+        return [f"{name}: {error}", *([f"To fix it: {error.fix}"] if error.fix else [])]
+    return [f"Unexpected error: {error}", f"could not extract {recording}"]

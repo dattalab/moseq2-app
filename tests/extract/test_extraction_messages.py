@@ -15,8 +15,8 @@ flag there; it keeps ``-t`` on ``moseq2 standalone convert-raw-to-avi`` and
 
 ``-c`` is the short flag of ``--crop-size`` on both extraction commands.
 ``moseq2 extract``'s ``--cores``, the cores a local run uses, has no short flag.
-No ``moseq2`` command that reads a recording, and not ``moseq2 print-record``,
-defines a flag twice.
+No ``moseq2`` command, ``standalone`` and hidden ones included, defines a flag
+twice.
 """
 
 from __future__ import annotations
@@ -48,12 +48,15 @@ def azure_recording(tmp_path):
 
 def extract(recording):
     """Extract a recording with ``moseq2 standalone extract``; return its status lines and every warning it
-    gave, both on standard error (a warning as a ``Warning: <text>`` line)."""
-    result = CliRunner().invoke(
-        cli,
-        ["standalone", "extract", str(recording), "--output-dir", str(recording.parent / "proc"),
-         "--camera-type", "azure"],
-    )
+    gave, both on standard error (a warning as a ``Warning: <text>`` line). A repeat from the same line is
+    shown too, so a warning given twice is counted twice."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        result = CliRunner().invoke(
+            cli,
+            ["standalone", "extract", str(recording), "--output-dir", str(recording.parent / "proc"),
+             "--camera-type", "azure"],
+        )
     assert result.exit_code == 0, result.output + repr(result.exception)
     lines = result.stderr.splitlines()
     caught = [line.removeprefix("Warning: ") for line in lines if line.startswith("Warning: ")]
@@ -129,13 +132,30 @@ def test_extract_help_does_not_warn_about_a_duplicate_flag(words):
     assert duplicate_flag_warnings(cli, words) == []
 
 
-@pytest.mark.parametrize(
-    "group, words",
-    [(cli, words) for words in [*MOSEQ2_COMMANDS, "print-record"]],
-    ids=[f"moseq2 {w}" for w in [*MOSEQ2_COMMANDS, "print-record"]],
-)
-def test_no_command_warns_about_a_duplicate_flag(group, words):
-    assert duplicate_flag_warnings(group, words) == []
+def every_moseq2_command():
+    """The words that run each ``moseq2`` command, the hidden ones and each ``standalone`` one included."""
+    import click
+
+    words = []
+    for name, command in sorted(cli.commands.items()):
+        if isinstance(command, click.Group):
+            words += [f"{name} {sub}" for sub in sorted(command.commands)]
+        else:
+            words.append(name)
+    return words
+
+
+def test_every_command_is_checked_for_a_duplicate_flag():
+    """The list below is every command, so a command added later is checked too."""
+    checked = every_moseq2_command()
+    assert {*MOSEQ2_COMMANDS, "print-record", "setup", "standalone generate-config",
+            "standalone download-flip-classifier", "check-extractions", "train-pca", "scores-and-changepoints",
+            "standalone train-pca", "standalone scores-and-changepoints", "standalone clip-scores"} <= set(checked)
+
+
+@pytest.mark.parametrize("words", every_moseq2_command(), ids=lambda w: f"moseq2 {w}")
+def test_no_command_warns_about_a_duplicate_flag(words):
+    assert duplicate_flag_warnings(cli, words) == []
 
 
 @pytest.mark.parametrize("words", EXTRACTION_COMMANDS)

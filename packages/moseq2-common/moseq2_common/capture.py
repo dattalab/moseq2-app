@@ -100,7 +100,7 @@ def _show_warning(message, category, filename, lineno, file=None, line=None):
 
 class _Handler(logging.Handler):
     """The root handler: a record goes to the current run's details; outside a run, it is left to the other
-    handlers, or to logging's last resort when there are none, as before this handler was added."""
+    handlers, or to logging's last resort when there are none, as Python's logging does without this one."""
 
     def emit(self, record: logging.LogRecord) -> None:
         sink = _SINK.get()

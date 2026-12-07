@@ -50,7 +50,6 @@ name imported from it.
 from __future__ import annotations
 
 import base64
-import contextlib
 import io
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -62,7 +61,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from moseq2_common import records, report
+from moseq2_common import capture, records, report
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
 from moseq2_common.options import Options, read_config, read_settings, save_settings
@@ -142,7 +141,9 @@ def _sessions(project: Project, *, quiet: bool = False) -> _Sessions:
     reading them gives (the sessions left out, a name that is not a session) are status lines of the running
     step, or nothing when ``quiet``."""
     _check_sessions(project)
-    with contextlib.redirect_stdout(io.StringIO()) as printed:
+    printed = io.StringIO()
+    capture.install()
+    with capture.captured(report.current(), printed):  # this thread's printing only, never another cell's
         index = session_index(project)
     if not quiet:
         for line in printed.getvalue().splitlines():
@@ -285,16 +286,6 @@ def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) ->
                                          for name, value in mine.items()})
 
 
-#: Where a run was started, as ``step_lock`` records it, by the front end ``start_record`` detects.
-_WHERE = {"cli": "command line", "notebook": "notebook", "script": "script"}
-
-
-def _where() -> str:
-    from moseq2_common.records import _invocation
-
-    return _WHERE.get(_invocation()[0], "script")
-
-
 # ------------------------------------------------------------------------------- the steps
 
 
@@ -323,7 +314,7 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
         if steps.keep_existing(output, opts.overwrite_pca_train, replace_existing, step="train_pca",
                                option="overwrite_pca_train"):
             return steps.TrainPCAResult(components_file=None)
-        with step_lock(project, "train-pca", where=_where()):
+        with step_lock(project, "train-pca"):
             return _train(project, opts, computing, typed, output)
 
 
@@ -364,7 +355,7 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
         if steps.keep_existing(scores_output, apply_opts.overwrite_pca_apply, replace_existing, step="apply_pca",
                                option="overwrite_pca_apply"):
             return ScoresResult(scores_file=None, changepoints_file=None)
-        with step_lock(project, "scores-and-changepoints", where=_where()):
+        with step_lock(project, "scores-and-changepoints"):
             return _scores(project, apply_opts, changepoint_opts, computing, typed, components, scores_output)
 
 

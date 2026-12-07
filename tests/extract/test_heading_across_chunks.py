@@ -20,6 +20,7 @@ These run the real extraction on a copy of the suite's 600-frame
 from __future__ import annotations
 
 import shutil
+import warnings
 
 import h5py
 import numpy as np
@@ -45,7 +46,8 @@ def recording(raw_sessions, tmp_path_factory):
 def extract(recording, output_dir, chunk_size, overlap=0, classifier=False):
     """Extract and return the results file's frames, flips and angles, and the
     warnings about the flip classifier the extraction gave (``Warning:`` lines on
-    standard error)."""
+    standard error). Every warning is shown, a repeat from the same line too, so a
+    warning given once per chunk is counted once per chunk."""
     args = [
         "standalone",
         "extract",
@@ -56,7 +58,9 @@ def extract(recording, output_dir, chunk_size, overlap=0, classifier=False):
     ]
     if classifier:
         args += ["--flip-classifier", str(recording.parent / FLIP_CLASSIFIER)]
-    result = CliRunner().invoke(cli, args, catch_exceptions=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        result = CliRunner().invoke(cli, args, catch_exceptions=False)
     assert result.exit_code == 0, result.output
     caught = [line.removeprefix("Warning: ") for line in result.stderr.splitlines() if line.startswith("Warning: ")]
     with h5py.File(recording / output_dir / "results.h5", "r") as f:

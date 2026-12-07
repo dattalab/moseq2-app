@@ -6,7 +6,6 @@ status lines, and progress bars for the chunk loops.
 """
 
 import os
-import sys
 import math
 from uuid import uuid4
 import h5py
@@ -18,7 +17,7 @@ from moseq2_extract.helpers.extract import process_extract_batches
 from moseq2_extract.extract.proc import get_roi, get_bground_im_file
 from os.path import join, exists, dirname, basename, abspath, splitext
 from moseq2_extract.io.video import load_movie_data, get_movie_info, write_frames
-from moseq2_extract.extract.flip_classifier import load_flip_classifier, training_settings
+from moseq2_extract.extract.flip_classifier import FlipClassifierError, load_flip_classifier, training_settings
 from moseq2_extract.helpers.data import (
     recording_frame_rate,
     handle_extract_metadata,
@@ -28,6 +27,7 @@ from moseq2_extract.helpers.data import (
 from moseq2_extract.recordings import outputs_in
 from dataclasses import fields
 from moseq2_common.frames import CleaningOptions, select_strel
+from moseq2_common.project import OverwriteNeeded
 from moseq2_common.records import StepInputError, atomic_output, start_record, write_h5_record
 from moseq2_extract.util import (
     gen_batch_sequence,
@@ -178,11 +178,6 @@ def get_roi_wrapper(input_file, config_data, output_dir=None):
 
 class FrameCountMismatchError(StepInputError, ValueError):
     """A recording's video and timestamps hold different numbers of frames."""
-
-
-class FlipClassifierError(StepInputError, ValueError):
-    """The flip classifier ``flip_classifier`` names cannot be read, or was trained for another crop size than
-    extraction's."""
 
 
 class FlipClassifierMissingError(StepInputError, FileNotFoundError):
@@ -745,10 +740,13 @@ def convert_raw_to_avi_wrapper(
 
 
 def copy_slice_wrapper(
-    input_file, output_file, copy_slice, chunk_size, fps, delete, threads, mapping
+    input_file, output_file, copy_slice, chunk_size, fps, delete, threads, mapping, replace_existing=None
 ):
     """
     Copy a segment of an input depth recording into a new video file.
+
+    When ``output_file`` already exists, ``replace_existing`` decides: True replaces it, False keeps it and
+    copies nothing, None raises ``moseq2_common.project.OverwriteNeeded`` before anything is read.
 
     Args:
     input_file (str): Path to depth file to read segment from
@@ -759,6 +757,7 @@ def copy_slice_wrapper(
     delete (bool): Delete the original depth file if True.
     threads (int): Number of threads used to encode video.
     mapping (str or int): Indicate which video stream to from the inputted file
+    replace_existing (bool or None): whether to replace an ``output_file`` that already exists.
 
     Returns:
     """
@@ -774,19 +773,17 @@ def copy_slice_wrapper(
         else:
             avi_encode = False
 
+    if exists(output_file) and not replace_existing:
+        if replace_existing is None:
+            raise OverwriteNeeded(output_file, step="copy_slice_wrapper", option="replace_existing")
+        return
+
     vid_info = get_movie_info(input_file)
     copy_slice = (copy_slice[0], np.minimum(copy_slice[1], vid_info["nframes"]))
     nframes = copy_slice[1] - copy_slice[0]
     offset = copy_slice[0]
 
     frame_batches = gen_batch_sequence(nframes, chunk_size, 0, offset)
-
-    if exists(output_file):
-        overwrite = input(
-            "Press ENTER to overwrite your previous extraction, else to end the process."
-        )
-        if overwrite != "":
-            sys.exit(0)
 
     _copy_frames(
         input_file,

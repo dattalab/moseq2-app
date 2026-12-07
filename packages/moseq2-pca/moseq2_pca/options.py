@@ -122,8 +122,8 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
     local_processes: bool = option(False, '--local-processes', type=bool,
                                    help="On this computer, run each dask worker as a process of its own rather than "
                                         "as a thread.")
-    overwrite_pca_train: bool = option(False, '--overwrite-pca-train', type=bool,
-                                       help="Replace components trained before without asking.")
+    overwrite_pca_train: bool = option(False, '--overwrite-pca-train', type=bool, setting=False,
+                                       help="Replace components trained before without asking, for this run.")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -134,8 +134,8 @@ class ApplyPCAOptions(PCAInputOptions, DaskOptions):
                            help="Where the components are inside the components file.")
     verbose: bool = option(False, '--verbose', '-v', is_flag=True, setting=False,
                            help="Name each extraction as it is read.")
-    overwrite_pca_apply: bool = option(False, '--overwrite-pca-apply', type=bool,
-                                       help="Replace scores computed before without asking.")
+    overwrite_pca_apply: bool = option(False, '--overwrite-pca-apply', type=bool, setting=False,
+                                       help="Replace scores computed before without asking, for this run.")
 
 
 @dataclass(frozen=True, kw_only=True)

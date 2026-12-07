@@ -5,7 +5,9 @@ bad file into a command-line error are the same few lines in every package's
 ``cli.py``. They are kept once in ``moseq2_common.options``
 (``command_settings``), so a fix lands once.
 
-Each ``cli.py`` is read from its installed source with ``ast``.
+Each ``cli.py``, and each module of ``moseq2_app.commands`` (where the
+``moseq2`` command's steps live), is read from its installed source with
+``ast``.
 """
 
 from __future__ import annotations
@@ -24,17 +26,29 @@ COPIED_NAMES = ["_read_config_file", "read_config_option", *HELPERS]
 PACKAGES = ["moseq2_app", "moseq2_model", "moseq2_viz"]
 
 
+def command_sources():
+    """Each package's ``cli.py``, then each module of ``moseq2_app.commands``."""
+    sources = [Path(importlib.import_module(pkg).__file__).parent / "cli.py" for pkg in PACKAGES]
+    commands = Path(importlib.import_module("moseq2_app.commands").__file__).parent
+    return sources + sorted(commands.glob("*.py"))
+
+
 @pytest.mark.parametrize("name", HELPERS)
 def test_helper_lives_in_moseq2_common_options(name):
     assert callable(getattr(options, name, None))
 
 
-@pytest.mark.parametrize("pkg", PACKAGES)
-def test_cli_defines_no_copy_of_a_shared_helper(pkg):
-    path = Path(importlib.import_module(pkg).__file__).parent / "cli.py"
+def test_the_command_modules_are_read():
+    names = {f"{path.parent.name}/{path.name}" for path in command_sources()}
+    assert {"moseq2_app/cli.py", "commands/extract.py", "commands/pca.py", "commands/arena.py",
+            "commands/setup.py", "commands/diagnostics.py"} <= names
+
+
+@pytest.mark.parametrize("path", command_sources(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_cli_defines_no_copy_of_a_shared_helper(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     found = [
-        f"{pkg}/cli.py:{node.lineno} {node.name}"
+        f"{path.parent.name}/{path.name}:{node.lineno} {node.name}"
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in COPIED_NAMES
     ]
