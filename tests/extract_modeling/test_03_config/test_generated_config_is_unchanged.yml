@@ -8,6 +8,22 @@ computing:
     partition: short
     prefix: ''
     wall_time: auto
+  scores-and-changepoints:
+    cluster_type: local
+    cores: null
+    memory: 16GB
+    nworkers: 8
+    partition: short
+    prefix: ''
+    wall_time: '1:00:00'
+  train-pca:
+    cluster_type: local
+    cores: null
+    memory: 40GB
+    nworkers: 8
+    partition: short
+    prefix: ''
+    wall_time: '1:00:00'
 crowd_movies:
   cmap: jet
   count: usage
@@ -162,8 +178,6 @@ model:
   whiten: all
 pca:
   chunk_size: 4000
-  cluster_type: local
-  cores: 1
   dask_port: '8787'
   dims: 300
   gaussfilter_space:
@@ -181,17 +195,14 @@ pca:
   - 0
   medfilter_time:
   - 0
-  memory: 15GB
   min_height: 10
   missing_data: false
   missing_data_iters: 10
   neighbors: 1
-  nworkers: 1
   overwrite_pca_apply: false
   overwrite_pca_train: false
   pca_path: /components
   processes: 1
-  queue: debug
   rank: 25
   recon_pcs: 10
   sigma: 3.5
@@ -203,4 +214,3 @@ pca:
   timeout: 5
   train_on_subset: 1
   use_fft: false
-  wall_time: 06:00:00

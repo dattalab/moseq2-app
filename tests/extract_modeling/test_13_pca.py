@@ -151,8 +151,8 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
 
     The h5 carries the settings that shaped the frames going in, which the
     later PCA steps use (its ``settings`` attribute), and the record of the
-    run holds the whole configuration the training ran under. No yaml is
-    written beside it.
+    run holds the whole configuration the training ran under, and where it
+    ran. No yaml is written beside it.
     """
     import io
 
@@ -160,14 +160,14 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
 
     with h5py.File(pca / "pca.h5") as f:
         trained = plain(read_yaml(io.StringIO(f.attrs["settings"])))
-    recorded = read_record(pca / "pca.h5")["options"]
+    record = read_record(pca / "pca.h5")
 
     assert trained["missing_data"] is False
     assert trained["gaussfilter_space"] == [1.5, 1]
     assert trained["medfilter_space"] == [0]
     assert trained["medfilter_time"] == [0]
-    assert recorded["rank"] == RANK
-    assert recorded["nworkers"] == 1
+    assert record["options"]["rank"] == RANK
+    assert (record["notes"]["computing"]["cluster_type"], record["notes"]["computing"]["cores"]) == ("local", 1)
 
 
 def test_the_decomposition_is_recorded_in_the_bookkeeping_file(pca, project):
