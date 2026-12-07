@@ -570,8 +570,11 @@ def _start(ctx: _Context, part: _Part) -> Record:
     return record
 
 
-def _remove_listed(record_file: Path, suffix: str) -> None:
-    """Delete the files ending ``suffix`` that the record in ``record_file`` lists as its outputs."""
+def _remove_listed(record_file: Path, folder: Path, suffix: str) -> None:
+    """Delete the files ending ``suffix`` in ``folder`` that the record in ``record_file`` lists as its outputs.
+
+    Each is found by its name in ``folder``, never by the path the record holds: a copied or moved project's
+    records still hold the paths it was analyzed at, and the files there are another project's."""
     try:
         record = read_yaml(str(record_file)) if record_file.is_file() else None
     except Exception:  # noqa: BLE001 -- nothing to go on
@@ -580,7 +583,7 @@ def _remove_listed(record_file: Path, suffix: str) -> None:
         return
     for name in (record.get("outputs") or {}).get("files") or []:
         if str(name).endswith(suffix):
-            Path(name).unlink(missing_ok=True)
+            (folder / Path(str(name)).name).unlink(missing_ok=True)
 
 
 def _clear_movies(folder: Path) -> None:
@@ -675,7 +678,7 @@ def _analyze(project: Project) -> AnalysisRun:
             skipped.append(part.key)
             continue
         if part.key == "transition_matrices":
-            _remove_listed(part.record, ".csv")
+            _remove_listed(part.record, ctx.folder, ".csv")
         if part.key == "crowd_movies":
             _clear_movies(ctx.folder / CROWD_MOVIES)
         with _without_library_warnings():

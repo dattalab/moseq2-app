@@ -41,6 +41,9 @@ MODEL_NUM_ITER = 7
 MODEL_VAR_NAME = "scores_in_project"
 PCA_CHUNK_SIZE = 777
 
+#: The line a command prints when it runs outside a project; a ``standalone`` command never prints it.
+STANDALONE = "runs outside a project"
+
 
 @contextmanager
 def working_in(folder):

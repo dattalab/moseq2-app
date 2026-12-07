@@ -35,9 +35,13 @@ def test_moseq2_analyze_writes_its_outputs_and_says_where(analyzed):
     lines = _lines(result.output)
 
     assert result.exit_code == 0, result.output
-    assert lines[0].startswith("Warning: The model is out of date ("), lines[0]
-    assert lines[0].endswith(f"To fix it: {MODEL_OUT_OF_DATE_FIX}"), lines[0]
-    assert [line for line in lines if line.startswith("Wrote ")] == [WROTE.format(title=t) for t in PARTS.values()]
+    # said once, before any result is written (the test suite also shows libraries' deprecation warnings, which a
+    # person's command line does not)
+    (stale,) = [i for i, line in enumerate(lines) if line.startswith("Warning: The model is out of date (")]
+    assert lines[stale].endswith(f"To fix it: {MODEL_OUT_OF_DATE_FIX}"), lines[stale]
+    wrote = [i for i, line in enumerate(lines) if line.startswith("Wrote ")]
+    assert stale < wrote[0]
+    assert [lines[i] for i in wrote] == [WROTE.format(title=t) for t in PARTS.values()]
     assert re.fullmatch(
         r"Analyzed 20 recordings in 2 groups \(47 syllables\) in [0-9a-z ]+: 12 results written, 0 already up to "
         rf"date\. They are in {re.escape(str(analyzed.folder))}\.", lines[-1]), lines[-1]

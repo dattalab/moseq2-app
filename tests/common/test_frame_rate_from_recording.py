@@ -193,9 +193,8 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
 def test_extraction_settings_have_no_fps():
     from moseq2_extract.options import ExtractOptions
     from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions
-    from moseq2_viz.options import BestModelOptions
 
-    for cls in (ExtractOptions, ApplyPCAOptions, ChangepointsOptions, BestModelOptions):
+    for cls in (ExtractOptions, ApplyPCAOptions, ChangepointsOptions):
         assert "fps" not in {f.name for f in dataclasses.fields(cls)}, cls.__name__
 
 

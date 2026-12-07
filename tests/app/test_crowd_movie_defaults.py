@@ -185,7 +185,13 @@ def test_crowd_movie_workers_follow_the_cpus_available_to_the_process(affinity, 
     _analyze_crowd_movies(project)
     assert calls[-1]["processes"] == expected
 
-    # a number typed on the command line is used as given, and saved to config.yaml's crowd_movies section
+    # a number typed on the command line is used as given, and saved to config.yaml's crowd_movies section; the
+    # movies are made out of date first, since the number of workers alone does not change what they show
+    from moseq2_common.project import Project
+    from moseq2_common.records import sidecar_path
+    from moseq2_viz.project import CROWD_MOVIES, analysis_folder
+
+    sidecar_path(analysis_folder(Project.at(project)) / CROWD_MOVIES).unlink()
     _analyze_crowd_movies(project, "--processes", "2")
     assert calls[-1]["processes"] == 2
     assert read_yaml(str(project / "config.yaml"))["crowd_movies"]["processes"] == 2

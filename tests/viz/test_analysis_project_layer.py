@@ -135,6 +135,9 @@ def test_changing_groups_redoes_only_what_compares_groups(analyzed, tmp_path, mo
     assert len(changed) == 1 and f"{moved} (amph then, saline now)" in changed[0], reporter.statuses
     assert "Up to date, so not computed again: the syllable dendrogram." in reporter.statuses
     assert "Up to date, so not computed again: the crowd movies." in reporter.statuses
+    # the copy's records name the original's files; the original's are left as they were
+    for group in ("amph", "saline"):
+        assert (analyzed.folder / f"{group}_bigram_transition_matrix.csv").is_file(), group
 
 
 def test_values_match_the_1x_notebook_cells(analyzed):
