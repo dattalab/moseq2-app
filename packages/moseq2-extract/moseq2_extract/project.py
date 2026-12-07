@@ -1098,16 +1098,28 @@ def _run_job(job_file):
 # ------------------------------------------------------------------------------- one recording
 
 
+def _full_path(project: Project, name: str | os.PathLike) -> str:
+    """The full path of a recording named by its path from the working folder or by its path in the project (its
+    session key), as ``extract`` reads the recordings named to it: a relative ``name`` that is no file from the
+    working folder but is one in the project folder is the project's."""
+    path = Path(name)
+    if not path.is_absolute() and not path.exists() and (Path(project.folder) / path).exists():
+        return abspath(Path(project.folder) / path)
+    return abspath(path)
+
+
 def find_roi(project: Project, input_file: str, opts: RoiOptions, *,
              output_dir: str | None = None, reporter: Reporter | None = None) -> steps.FindRoiResult:
     """Find the arena and background of ``input_file`` in ``project``; write the background and arena images.
 
-    They go into ``output_dir`` when given, else into the recording's session folder in the project's
-    ``aggregate_results/``, where ``extract`` writes its outputs. The record lists the recording, then the
-    project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2 1.5.0 project stops with ``OldProjectError``
-    before anything is written.
+    ``input_file`` is the recording's path from the working folder, or its path in the project (its session
+    key); the file layer is given its full path. The images go into ``output_dir`` when given, else into the
+    recording's session folder in the project's ``aggregate_results/``, where ``extract`` writes its outputs.
+    The record lists the recording, then the project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2
+    1.5.0 project stops with ``OldProjectError`` before anything is written.
     """
     check_not_old(project.folder)
+    input_file = _full_path(project, input_file)
     record = start_record("find-roi", opts, [input_file, *settings_files(project)], project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)

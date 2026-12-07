@@ -153,6 +153,21 @@ def test_find_roi_in_a_project_writes_into_the_session_folder_and_records_the_pr
     assert project.bookkeeping_file.read_bytes() == bookkeeping_bytes
 
 
+def test_find_roi_resolves_the_recording_against_the_project_folder(project, tmp_path, monkeypatch):
+    """With the working folder elsewhere, a recording named by its path in the project (its session key)
+    reaches the file layer as its full path in the project, and the images go into its session folder."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    result = call(project, KEY, resolved(project, project.folder / KEY))
+
+    folder = session_outputs(project, KEY).folder
+    assert result.roi_files == [folder / "roi_00.tiff"]
+    assert read_record(folder / "roi_00.tiff")["inputs"][0]["path"] == str(project.folder / KEY)
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_extract_in_a_project_keeps_the_listed_uuid_and_records_the_project(project, monkeypatch):
     list_session(project)
     recording = project.folder / KEY

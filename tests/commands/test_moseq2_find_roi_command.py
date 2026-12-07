@@ -56,6 +56,21 @@ def test_moseq2_find_roi_writes_into_the_session_folder_and_records_the_project(
     assert not project.session_config_file.exists()
 
 
+def test_moseq2_find_roi_hands_the_step_the_recordings_full_path(tmp_path, raw_sessions, monkeypatch):
+    """A recording named relative to the working folder reaches the file layer as its full path, as ``moseq2
+    extract`` hands its recordings on."""
+    project = small_project(tmp_path / "project", raw_sessions)
+    seen = []
+    monkeypatch.setattr("moseq2_extract.steps.find_roi",
+                        lambda input_file, output_dir, opts, **kwargs: seen.append(input_file))
+
+    result = _run(["find-roi", KEY], project.folder)
+
+    assert result.exit_code == 0, result.output
+    assert len(seen) == 1 and Path(seen[0]).is_absolute(), seen
+    assert Path(seen[0]).resolve() == (Path(project.folder) / KEY).resolve()
+
+
 def test_typed_arena_settings_are_saved_to_the_recordings_entry(tmp_path, raw_sessions):
     project = small_project(tmp_path / "project", raw_sessions)
     folder = Path(project.folder)
