@@ -21,6 +21,13 @@ from moseq2_common.records import write_h5_record
 from moseq2_common.yaml import write_yaml
 
 
+def _names(folder) -> list[str]:
+    """The names in ``folder``, leaving out the ``.nfs*`` file an NFS client keeps for a moment when a file is
+    deleted while something else still holds it: the suite's temporary folders can sit on NFS, and such a file
+    is the filesystem's, not one the code under test wrote (it closes each file before deleting it)."""
+    return sorted(p.name for p in folder.iterdir() if not p.name.startswith(".nfs"))
+
+
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 def test_the_reported_size_is_the_size_of_the_training_set(tmp_path, monkeypatch, capsys, dtype):
     """A user reads this number to decide whether training will fit in memory.
@@ -283,7 +290,7 @@ def test_an_interrupted_save_leaves_the_previous_classifier(tmp_path, monkeypatc
     with pytest.raises(KeyboardInterrupt):
         train.save_classifier(object(), str(out))
     assert out.read_bytes() == b"the previous classifier"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["flip_classifier.p.gz"]
+    assert _names(tmp_path) == ["flip_classifier.p.gz"]
     assert written and written[0] != str(out) and written[0].endswith(".gz")
 
 
@@ -304,4 +311,4 @@ def test_an_interrupted_training_set_leaves_no_file(tmp_path, monkeypatch):
     monkeypatch.setattr(train.np, "savez", interrupted)
     with pytest.raises(KeyboardInterrupt):
         train.create_training_dataset(str(index), CleaningOptions())
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["flip-training-frame-ranges.p", "session.h5"]
+    assert _names(tmp_path) == ["flip-training-frame-ranges.p", "session.h5"]
