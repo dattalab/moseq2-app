@@ -20,13 +20,15 @@ from __future__ import annotations
 import click
 
 from moseq2_app.cli import common_options, project_here, run_step, settings_flags, typed_settings
-from moseq2_app.commands.extract import _ARENA, files_from
 from moseq2_common.errors import ExpectedError
-from moseq2_common.options import described_argument, read_settings
+from moseq2_common.options import described_argument, read_settings, setting_fields
 from moseq2_common.project import check_not_old
 from moseq2_extract.options import EXTRACT_STAGE, RoiOptions
 
 ORDER = 20
+
+#: The settings finding an arena takes, in their declaration order (``RoiOptions``).
+ROI_SETTINGS = setting_fields(RoiOptions)
 
 #: What ``moseq2 standalone find-roi`` says to do when ``--output-dir`` is given with several recordings (W22).
 W22_FIX = ("leave out --output-dir to write each recording's outputs into proc/ beside it, or find one recording's "
@@ -39,7 +41,7 @@ W22_FIX = ("leave out --output-dir to write each recording's outputs into proc/ 
     missing="the depth recording to find the arena in: a .dat, .avi, .mkv or .tar.gz file, which in a project sits "
             "in its session's folder. Give its path, for example `moseq2 find-roi session_1/depth.avi` from the "
             "project folder.")
-@settings_flags(RoiOptions, names=_ARENA)
+@settings_flags(RoiOptions, names=ROI_SETTINGS)
 @common_options
 @click.pass_context
 def find_roi(ctx, recording, quiet, debug, **_):
@@ -77,7 +79,7 @@ def find_roi(ctx, recording, quiet, debug, **_):
                    "under any typed as options.")
 @click.option("--output-dir", type=click.Path(), default=None,
               help="The folder for the images of the one recording named, relative to the recording's folder.")
-@settings_flags(RoiOptions, names=("progress_bar", *_ARENA))
+@settings_flags(RoiOptions, names=("progress_bar", *ROI_SETTINGS))
 @common_options
 @click.pass_context
 def standalone_find_roi(ctx, recordings, list_file, config_file, output_dir, quiet, debug, **_):
@@ -86,6 +88,8 @@ def standalone_find_roi(ctx, recordings, list_file, config_file, output_dir, qui
 
     The settings are --config-file's, then the options typed. No project file is read or written.
     """
+    # imported here: moseq2_app.cli imports every module of this package as it starts, this one among them
+    from moseq2_app.commands.extract import files_from
     from moseq2_extract import steps
 
     typed = typed_settings(ctx, (RoiOptions,))
