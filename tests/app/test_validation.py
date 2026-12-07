@@ -1,9 +1,10 @@
-"""The counts behind the extraction QC report.
+"""The counts behind Extraction diagnostics.
 
-``validate_extractions`` turns each of these counts into a percentage of a
-recording's frames and raises a flag at five percent. The suite walks that
-cell in ``extract_modeling/test_07_validate.py``; the tests here hold the
-counts themselves to what they claim to count.
+``check_extractions`` turns each of these counts into a percentage of a
+recording's frames and names the recording at five percent. The suite walks
+that step in ``extract_modeling/test_07_validate.py`` and
+``pipeline/test_diagnostics_step.py``; the tests here hold the counts
+themselves to what they claim to count.
 """
 
 from __future__ import annotations

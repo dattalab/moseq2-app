@@ -1,13 +1,12 @@
 """
-
-The module contains extraction validation functions that test extractions' scalar values timestamps, and position heatmaps.
-
+The tests behind Extraction diagnostics (``moseq2_app.diagnostics.check_extractions``): an outlier test
+across the sessions' mean scalars, and per session the share of frames dropped, with no mouse, with the
+mouse still, with the mouse too small and whose scalars could not be measured.
 """
 import numpy as np
 import pandas as pd
 from copy import deepcopy
 from os.path import exists
-from moseq2_app.util import bcolors
 from sklearn.covariance import EllipticEnvelope
 from moseq2_common.h5 import extraction_labels, h5_to_dict
 from moseq2_common.timestamps import dropped_frames, read_timestamps
@@ -234,61 +233,3 @@ def run_validation_tests(scalar_df, status_dicts):
             status_dicts[s]['corrupted'] = corrupted_percent
 
     return status_dicts
-
-
-def print_validation_results(scalar_df, status_dicts):
-    """
-    Display all the outlier sessions flag names and values. Additionally plots the flagged position heatmap.
-
-    Args:
-    anomaly_dict (dict): Dict object containing specific session flags to print
-    """
-
-    # Run tests
-    anomaly_dict = run_validation_tests(scalar_df, status_dicts)
-
-    n_warnings = 0
-
-    n_sessions = len(anomaly_dict)
-    print_dict = {}
-
-    # Count Errors and warnings
-    for k in anomaly_dict:
-        warning = False
-        for k1, v1 in anomaly_dict[k].items():
-            # v1 is polymorphic; bool for flags when False, dict for metadata
-            # float that represent the percentage for dropped frame, corrupted
-            # stationary, missing and size anomaly when the flags are True
-            if k1 != 'metadata':
-                # v1 is bool when k1 is not metadata 
-                if isinstance(v1, float):
-                    warning = True
-                elif v1:
-                    warning = True
-        
-        # count the number of warnings
-        # add the sessions with warning to print_dict
-        if warning:
-            n_warnings += 1
-            print_dict[k] = anomaly_dict[k]
-
-    print(f'{bcolors.WARNING}{n_warnings}/{n_sessions} were flagged with warning(s).{bcolors.ENDC}')
-    print(f'Sessions with {bcolors.WARNING}"Warning"{bcolors.ENDC} flags may need visually inspection for outliers.\n')
-
-    # Print results
-    for k in print_dict:
-        # Get session name
-        session_name = print_dict[k]['metadata']['SessionName']
-        subject_name = print_dict[k]['metadata']['SubjectName']
-        print(f'{bcolors.BOLD}{bcolors.UNDERLINE}Session: {session_name}; Subject: {subject_name} flags:{bcolors.ENDC}')
-        for k1, v1 in print_dict[k].items():
-            if k1 != 'metadata':
-                # scalar anomaly flag
-                if isinstance(v1, float) and v1:
-                    x = f'{k1} flag raised: {v1*100:.2f}%'
-                    print(f'\t{bcolors.WARNING}Warning: {x}{bcolors.ENDC}')
-                elif v1:
-                    x = f'{k1} flag raised'
-                    print(f'\t{bcolors.WARNING}Warning: {x}{bcolors.ENDC}')
-        # I assume this is printing a new line
-        print()

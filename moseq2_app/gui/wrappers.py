@@ -10,36 +10,10 @@ from moseq2_app.labels import (STOP, WIPE, index_project, read_syllable_labels, 
                                stale_labels_message, stale_syllable_labels, stopped_message)
 from ipywidgets import interactive_output
 from IPython.display import display
-from moseq2_app.gui.progress import get_session_paths
 from moseq2_viz.model.util import (relabel_by_usage, parse_model_results,
                                    compute_syllable_explained_variance)
 from moseq2_app.viz.controller import SyllableLabeler, CrowdMovieComparison
 from moseq2_app.stat.controller import InteractiveTransitionGraph
-from moseq2_app.roi.validation import (make_session_status_dicts, get_scalar_anomaly_sessions,
-                                       get_scalar_df, print_validation_results)
-
-def validate_extractions_wrapper(input_dir):
-    """
-    test the measured scalar values to determine whether some sessions should be flagged and diagnosed before aggregating the sessions.
-
-    Args:
-    input_dir (str): path to parent directory containing all the extracted session folders
-    """
-
-    # Get paths to extracted sessions
-    paths = get_session_paths(input_dir, extracted=True)
-
-    # Make status dictionaries containing all the validation flags, also check for dropped frames
-    status_dicts = make_session_status_dicts(paths)
-
-    # Get scalar dataframe including all sessions
-    scalar_df = get_scalar_df(paths)
-
-    # Flag sessions with mean scalar values that are outside the inter-quartile range (.25-.75)
-    status_dicts = get_scalar_anomaly_sessions(scalar_df, status_dicts)
-
-    # Print Results
-    print_validation_results(scalar_df, status_dicts)
 
 def interactive_syllable_labeler_wrapper(model_path, index, crowd_movie_dir, output_file, fig_dir,
                                          crowd_movie_settings, max_syllables=None, n_explained=99):

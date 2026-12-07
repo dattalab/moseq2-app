@@ -17,9 +17,8 @@ from moseq2_app.stat.controller import InteractiveSyllableStats
 from moseq2_app.stat.view import plot_dendrogram
 from moseq2_app.roi.controller import InteractiveExtractionViewer
 from moseq2_app.util import current_analysis
-from moseq2_app.gui.wrappers import validate_extractions_wrapper, \
-    interactive_syllable_labeler_wrapper, interactive_crowd_movie_comparison_preview_wrapper, \
-    interactive_plot_transition_graph_wrapper
+from moseq2_app.gui.wrappers import interactive_syllable_labeler_wrapper, \
+    interactive_crowd_movie_comparison_preview_wrapper, interactive_plot_transition_graph_wrapper
 
 output_notebook()
 
@@ -152,17 +151,6 @@ def preview_extractions(input_dir, flipped=False):
     selout = widgets.interactive_output(viewer.get_extraction,
                                         {'input_file': viewer.sess_select})
     display(viewer.clear_button, viewer.sess_select, selout)
-
-@filter_warnings
-def validate_extractions(input_dir):
-    """
-    validate extracted sessions and print validation results.
-
-    Args:
-    input_dir (str): Path to parent directory containing extracted sessions folders
-    """
-
-    validate_extractions_wrapper(input_dir)
 
 @filter_warnings
 def interactive_group_setting(project_folder):

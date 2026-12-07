@@ -36,10 +36,7 @@ OPTIONS_MODULES = [
 
 #: Options a step this stage builds later reads, by name, with that step. Each pull request that builds the
 #: step takes its options off this list.
-READ_BY_A_LATER_STEP = {
-    # stage 2's plan, R13 and PR 5: Extraction diagnostics flags a recording whose first frames hold no mouse
-    "mouse_threshold": "Extraction diagnostics",
-}
+READ_BY_A_LATER_STEP: dict[str, str] = {}
 
 
 def _package_dirs():
