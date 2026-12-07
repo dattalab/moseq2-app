@@ -25,6 +25,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -256,6 +257,42 @@ def test_wait_follows_the_jobs_until_they_finish(tmp_path, raw_sessions, fake_sl
     from moseq2_extract import project as extraction
 
     assert [p.plan for p in extraction.plan(project)] == ["done", "done"]
+
+
+def test_a_job_has_not_ended_while_the_queue_still_lists_it(tmp_path, raw_sessions, fake_slurm, monkeypatch):
+    from moseq2_extract import project as extraction
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions)
+    _extract(project)
+    # each job has written how it ended, and its process is still exiting
+    for job in ("1001", "1002"):
+        fake_slurm.set(job, state="RUNNING")
+    _progress(project, TWO[0], job="1001", state="finished", done=5, total=5)
+    _progress(project, TWO[1], job="1002", state="failed", done=1, total=5, message="The recording has no "
+              "timestamps.", fix="put depth_ts.txt beside it.")
+
+    runs = extraction.cluster_runs(project)
+
+    assert {key: (run.state, run.done, run.total) for key, run in runs.items()} == {
+        KEYS[0]: ("running", 5, 5), KEYS[1]: ("running", 1, 5)}
+    assert [p.plan for p in extraction.plan(project)] == ["in progress", "in progress"]
+
+    # `moseq2 extract --wait` follows them until the queue lets them go
+    waits = []
+
+    def the_jobs_leave_the_queue(seconds):
+        waits.append(seconds)
+        fake_slurm.set("1001", state="COMPLETED")
+        fake_slurm.set("1002", state="FAILED", exit_code="1:0")
+
+    monkeypatch.setattr(extraction, "time", SimpleNamespace(sleep=the_jobs_leave_the_queue))
+    run = extraction.follow(project, list(KEYS), reporter=CollectingReporter())
+
+    assert waits == [3.0], "it returned while the queue still listed the jobs"
+    assert run.extracted == [KEYS[0]]
+    assert run.failed[KEYS[1]].message == "The recording has no timestamps."
+    assert fake_slurm.calls("sacct") == [], "a job's progress file says how it ended; sacct is not asked"
 
 
 # ------------------------------------------------------------------------------- failures

@@ -848,32 +848,40 @@ def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) 
     return progress.get("done"), progress.get("total"), progress.get("updated")
 
 
+def _has_ended(progress: Mapping | None) -> bool:
+    """Whether a job's progress file says how it ended: finished, or failed on a problem it names."""
+    return progress is not None and (progress["state"] == "finished"
+                                     or (progress["state"] == "failed" and bool(progress.get("message"))))
+
+
 def cluster_runs(project: Project, *, previous: Mapping[str, RecordingRun] | None = None) -> dict:
     """Where each of ``project``'s submitted recordings stands, by session key (``RecordingRun``).
 
     Read from each recording's submission record and progress file, and from one ``squeue`` and one ``sacct``
-    (``moseq2_common.slurm.job_states``) for the jobs whose progress file has not said how they ended. A
-    progress file that says the job finished, or failed on a problem it names, decides; else SLURM's state does,
-    out of memory and out of time becoming problems that say what to raise (W12, W13), any other failure one that
-    names SLURM's state and the job's log (W14). Where SLURM no longer knows the job (no accounting), a job whose
-    progress file has not been rewritten for ``STALLED_AFTER`` seconds has stopped (W14), and one still writing
-    runs. ``previous``, the runs a call before returned, keeps every count from moving backwards when a
-    progress file reads older than one seen before, or not at all; a run that had ended stays as it ended.
-    No SLURM command runs when no recording has a submission record.
+    (``moseq2_common.slurm.job_states``). A job ``squeue`` lists is queued or running, even when its progress
+    file says how it ended: its process is still exiting. Once the queue no longer lists it, a progress file that
+    says the job finished, or failed on a problem it names, decides; else SLURM's accounting (``sacct``, asked only
+    about these jobs) does, out of memory and out of time becoming problems that say what to raise (W12, W13), any
+    other failure one that names SLURM's state and the job's log (W14). Where SLURM no longer knows the job (no
+    accounting), a job whose progress file has not been rewritten for ``STALLED_AFTER`` seconds has stopped
+    (W14), and one still writing runs. ``previous``, the runs a call before returned, keeps every count from
+    moving backwards when a progress file reads older than one seen before, or not at all; a run that had ended
+    stays as it ended, and its job is not asked about again. No SLURM command runs when no recording has a
+    submission record.
     """
     previous = previous or {}
     submissions = _submissions(project)
-    progress, ask = {}, []
+    progress, ask, account = {}, [], []
     for key, (folder, record) in submissions.items():
         read = read_progress(folder / PROGRESS_FILE)
         progress[key] = read if read is not None and str(read.get("job")) == str(record["job_id"]) else None
         before = previous.get(key)
         settled = before is not None and before.job_id == str(record["job_id"]) and not before.live
-        ended = progress[key] is not None and (progress[key]["state"] == "finished"
-                                               or (progress[key]["state"] == "failed" and progress[key].get("message")))
-        if not (settled or ended or record.get("cancelled")):
+        if not (settled or record.get("cancelled")):
             ask.append(str(record["job_id"]))
-    states = job_states(ask) if ask else {}
+            if not _has_ended(progress[key]):
+                account.append(str(record["job_id"]))
+    states = job_states(ask, accounting=account) if ask else {}
     runs = {}
     for key, (folder, record) in submissions.items():
         job_id = str(record["job_id"])
@@ -886,7 +894,9 @@ def cluster_runs(project: Project, *, previous: Mapping[str, RecordingRun] | Non
         stamp = dict(key=key, job_id=job_id, done=done, total=total, updated=updated,
                      submitted=record.get("submitted"))
         job = states.get(job_id)
-        if read is not None and read["state"] == "finished":
+        if _has_ended(read) and job is not None and job.state in ("queued", "running"):
+            runs[key] = RecordingRun(state=job.state, **stamp)
+        elif read is not None and read["state"] == "finished":
             runs[key] = RecordingRun(state="done", **{**stamp, "done": total if total is not None else done})
         elif read is not None and read["state"] == "failed" and read.get("message"):
             runs[key] = RecordingRun(state="failed", problem=_own_problem(read), **stamp)

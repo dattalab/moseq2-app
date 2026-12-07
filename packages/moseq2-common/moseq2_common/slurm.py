@@ -35,7 +35,7 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 import click
@@ -181,10 +181,11 @@ def _answer(words: Sequence[str]) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def job_states(job_ids: Sequence[str]) -> dict[str, JobState]:
+def job_states(job_ids: Sequence[str], *, accounting: Collection[str] | None = None) -> dict[str, JobState]:
     """How each of ``job_ids`` stands, by id: one ``squeue`` for the jobs queued or running, then one ``sacct``
     for the others. A job neither command knows, because the cluster keeps no accounting, ``sacct`` is not
-    installed or it did not answer, is ``unknown``."""
+    installed or it did not answer, is ``unknown``. ``accounting``, when given, limits the ``sacct`` to those
+    of the jobs: the others, once ``squeue`` no longer lists them, are ``unknown`` without asking."""
     ids = [str(job_id) for job_id in job_ids]
     if not ids:
         return {}
@@ -196,10 +197,11 @@ def job_states(job_ids: Sequence[str]) -> dict[str, JobState]:
             word = parts[1].upper()
             states[parts[0]] = JobState("queued" if word in _QUEUED else "running", word,
                                         _reason(parts[2] if len(parts) > 2 else ""))
-    gone = [job_id for job_id in ids if job_id not in states]
+    asked = set(ids) if accounting is None else {str(job_id) for job_id in accounting}
+    gone = [job_id for job_id in ids if job_id not in states and job_id in asked]
     if gone:
-        accounting = _answer(["sacct", "-n", "-P", "-j", ",".join(gone), "-o", "JobID,State,ExitCode,Reason"])
-        for line in (accounting or "").splitlines():
+        history = _answer(["sacct", "-n", "-P", "-j", ",".join(gone), "-o", "JobID,State,ExitCode,Reason"])
+        for line in (history or "").splitlines():
             parts = line.split("|")
             if len(parts) < 2 or parts[0] not in gone:
                 continue  # a job's steps (1001.batch) and anything else asked for
