@@ -1,4 +1,4 @@
-"""train-pca says before it starts when the training data will not fit in its workers.
+"""Train PCA says before it starts when the training data will not fit in its workers.
 
 ``train_on_subset`` defaults to 1, so a large project trains on every frame:
 178 sessions of about 36,000 frames at 80 x 80 is about 160 GB as float32,
@@ -30,7 +30,7 @@ import pytest
 
 import moseq2_pca.helpers.wrappers as wrappers
 import moseq2_pca.util as util
-from moseq2_pca.cli import train_pca
+from moseq2_pca.options import TrainPCAComputing, TrainPCAOptions, dask_settings
 from moseq2_pca.util import write_yaml
 
 FRAMES = 200
@@ -69,9 +69,9 @@ def workers_have(monkeypatch):
 
 
 def config(tmp_path, **extra):
-    defaults = {p.name: p.default for p in train_pca.params if not p.required}
-    return {**defaults, "cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
-            "dask_cache_path": str(tmp_path / "cache"), **extra}
+    """What Train PCA hands its wrapper at its defaults, on this computer with one dask worker."""
+    defaults = {**TrainPCAOptions().as_dict(), **dask_settings(TrainPCAComputing(cores=1))}
+    return {**defaults, "overwrite_pca_train": True, "dask_cache_path": str(tmp_path / "cache"), **extra}
 
 
 def train(sessions, tmp_path, cfg):
@@ -191,19 +191,22 @@ def test_the_estimate_counts_the_subset(tmp_path, sessions, workers_have, recwar
     assert not memory_warnings(recwarn)
 
 
-def test_the_notebook_cell_gets_the_same_check(tmp_path, sessions, workers_have):
-    """The notebook's PCA cell calls train_pca_command, which reads the project's config.yaml."""
-    from moseq2_pca.gui import train_pca_command
+def test_the_project_step_gets_the_same_check(tmp_path, sessions, workers_have):
+    """Train PCA in a project (``moseq2 train-pca`` and the notebook's step call it) reads its config.yaml."""
+    from moseq2_common.project import Project
+    from moseq2_pca.project import train_pca
 
     workers_have(ESTIMATE / 5)
     config_file = tmp_path / "config.yaml"
-    write_yaml({"pca": {"cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
-                        "dask_cache_path": str(tmp_path / "cache")}}, str(config_file))
+    write_yaml({"pca": {"overwrite_pca_train": True, "dask_cache_path": str(tmp_path / "cache")},
+                "computing": {"train-pca": {"cores": 1}}}, str(config_file))
     from configs import write_bookkeeping
 
     write_bookkeeping(tmp_path, sorted(path.relative_to(tmp_path) for path in sessions.iterdir()))
     with pytest.warns(Warning) as record, pytest.raises(ReachedDask):
-        train_pca_command(str(tmp_path), "pca")
+        train_pca(Project.at(tmp_path))
     message = "\n".join(str(w.message) for w in record if "the dask workers have" in str(w.message))
     assert "15.36 MB" in message
     assert suggested_subset(message) < 1
+    assert "In the notebook's Train PCA step these are Frames to train on" in message
+    assert "on the command line, `moseq2 train-pca` with --train-on-subset" in message

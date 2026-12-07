@@ -56,7 +56,7 @@ def cli():
 
 
 #: Where the PC scores and a fitted model usually are, for the messages of a missing argument.
-_SCORES = "the .h5 apply-pca writes (_pca/pca_scores.h5 in a project)"
+_SCORES = "the .h5 `moseq2 scores-and-changepoints` writes (_pca/pca_scores.h5 in a project)"
 _LEARN_EXAMPLE = "For example, from the project folder: `moseq2-model learn-model _pca/pca_scores.h5 models/model.p`."
 
 

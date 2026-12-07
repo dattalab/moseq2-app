@@ -1,16 +1,13 @@
-"""Cell 13: learn the pose basis the rest of the pipeline works in.
+"""The Train PCA step: learn the pose basis the rest of the pipeline works in.
 
-    pca_filename = 'pca'
-
-    # with update_config(project.config_file, section='pca') as config_data:
-    #     config_data['gaussfilter_space'] = (1.5, 1)
-    #     ...
-
-    train_pca_command(str(project.folder), pca_filename)
+    from moseq2_app.notebook import train_pca
+    train_pca()
 
 Eighty by eighty pixels of mouse is six thousand four hundred numbers a frame,
-far too many to model directly. This cell learns a basis in which a pose is a
-couple of dozen numbers instead, and everything downstream is expressed in it.
+far too many to model directly. The cell opens the Train PCA GUI; pressing its
+button runs ``moseq2_pca.project.train_pca``, which ``moseq2 train-pca`` runs
+too, and learns a basis in which a pose is a couple of dozen numbers instead;
+everything downstream is expressed in it.
 
 The decomposition is computed with ``svd_compressed``, which works by
 projecting onto a random subspace. That draw comes from dask's own generator
@@ -21,7 +18,8 @@ ratios are sorted and sum to at most one, and that the mean is the mean of
 the frames it was trained on, which is the one part of the result that does
 not depend on the random projection.
 
-The figures are written as both png and pdf. Cell 14 displays the pngs.
+The figures are written as both png and pdf, each with the run's record beside
+it.
 """
 
 from __future__ import annotations
@@ -40,7 +38,7 @@ PIXELS = 6400
 #: How many components ``rank`` asks for by default.
 RANK = 25
 
-#: What the cell writes, beyond the figures. A ``train.log`` appears beside
+#: What the step writes, beyond the figures. A ``train.log`` appears beside
 #: them on some runs and is empty when it does, so it is not one of these.
 ARTEFACTS = ("pca.h5",)
 
@@ -153,8 +151,8 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
 
     The h5 carries the settings that shaped the frames going in, which the
     later PCA steps use (its ``settings`` attribute), and the record of the
-    run holds the whole configuration the training ran under. No yaml is
-    written beside it.
+    run holds the whole configuration the training ran under, and where it
+    ran. No yaml is written beside it.
     """
     import io
 
@@ -162,18 +160,18 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
 
     with h5py.File(pca / "pca.h5") as f:
         trained = plain(read_yaml(io.StringIO(f.attrs["settings"])))
-    recorded = read_record(pca / "pca.h5")["options"]
+    record = read_record(pca / "pca.h5")
 
     assert trained["missing_data"] is False
     assert trained["gaussfilter_space"] == [1.5, 1]
     assert trained["medfilter_space"] == [0]
     assert trained["medfilter_time"] == [0]
-    assert recorded["rank"] == RANK
-    assert recorded["nworkers"] == 1
+    assert record["options"]["rank"] == RANK
+    assert (record["notes"]["computing"]["cluster_type"], record["notes"]["computing"]["cores"]) == ("local", 1)
 
 
 def test_the_decomposition_is_recorded_in_the_bookkeeping_file(pca, project):
-    """8. Where cells 15 and 16 find it."""
+    """8. Where Scores and changepoints finds it."""
     from moseq2_common.yaml import read_yaml
 
     assert read_yaml(str(project / "moseq2-project.yaml"))["pca"]["components"] == "_pca/pca.h5"

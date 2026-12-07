@@ -159,8 +159,8 @@ def _figures_written(record, output_file, write, suffix=""):
 #: What to do about each kind of file an analysis step reads, when it is unusable.
 MODEL_ADVICE = ("Fit the model again (moseq2-model learn-model, or the notebook's modeling cell), or give the "
                 "path of a model file that exists.")
-CHANGEPOINTS_ADVICE = ("Compute the changepoints again (moseq2-pca compute-changepoints, or the notebook's "
-                       "changepoints cell), or give the changepoints file it wrote.")
+CHANGEPOINTS_ADVICE = ("Compute the changepoints again (`moseq2 scores-and-changepoints`, or the notebook's "
+                       "Scores and changepoints step), or give the changepoints file it wrote.")
 
 
 def _check(step, index, *files):

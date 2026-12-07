@@ -1,19 +1,13 @@
-"""Cell 14: look at what the decomposition learned.
+"""The figures Train PCA saves: what the decomposition learned.
 
-    from IPython.display import display, Image
-    images = [join(progress_paths['pca_dirname'], 'pca_components.png'),
-              join(progress_paths['pca_dirname'], 'pca_scree.png')]
-    for im in images:
-        display(Image(im))
-
-The thinnest cell in the notebook, and the only one that imports ``display``
-itself rather than calling into moseq2-app. It shows the two figures cell 13
-wrote, so there is nothing of moseq2's to exercise here beyond whether those
-figures are worth showing.
+Train PCA writes two figures into the project's ``_pca/`` beside the
+components, which a person opens to look at what was learned (the GUI draws its
+own charts from the same data), so there is nothing of moseq2's to exercise here
+beyond whether those figures are worth showing.
 
 That is the test. The components plot is a grid of the learned basis, which
 should look like mice; the scree plot is the variance curve a user reads to
-pick ``npcs``. Both are written as png and pdf, and the cell names the pngs.
+pick ``npcs``. Both are written as png and pdf, and a person opens the pngs.
 A figure that exists but is blank passes any check of the filenames, so the
 images are decoded and their content looked at.
 """
@@ -24,23 +18,23 @@ import numpy as np
 import pytest
 from IPython.display import Image
 
-#: The figures the cell names, in the order it shows them.
+#: The figures, components first.
 SHOWN = ("pca_components.png", "pca_scree.png")
 
 
 @pytest.fixture
 def figures(pca):
-    """The two pngs the cell displays, decoded."""
+    """The two pngs, decoded."""
     from PIL import Image as PILImage
 
     return {name: PILImage.open(pca / name).convert("L") for name in SHOWN}
 
 
 def test_both_figures_are_where_the_cell_looks_for_them(pca):
-    """1. The cell names the files by hand, so the names have to match."""
+    """1. The names are fixed, so a person finds them where they always are."""
     for name in SHOWN:
         path = pca / name
-        assert path.exists(), f"the cell would raise on {name}"
+        assert path.exists(), f"no {name} where it always is"
         assert Image(filename=str(path)).data, "the image is empty"
 
 
@@ -55,7 +49,7 @@ def test_the_figures_have_something_drawn_on_them(figures):
     """3. The failure this catches is a blank canvas.
 
     A plotting call that silently drew nothing still writes a valid png of
-    the right size, and the cell still displays it. A user sees white and has
+    the right size, and it still opens. A user sees white and has
     no way to tell whether that is the figure or the bug.
     """
     for name, image in figures.items():

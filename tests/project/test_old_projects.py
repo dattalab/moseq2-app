@@ -3,13 +3,14 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the three command-line programs (``moseq2-pca``,
-``-model`` and ``-viz``), ``moseq2 print-record`` and ``moseq2 find-roi``,
-Setup (``moseq2 setup`` and ``moseq2_extract.project.set_up``, which the
-notebook's Setup step calls), the project layer's config and flip-classifier
-writers and the notebooks' project cell (``moseq2_app.project.start``) stop on
-one before doing anything, naming the file that showed it and the two ways
-forward, and leave every file in it as it was.
+beside it. Every command of the two command-line programs (``moseq2-model``
+and ``moseq2-viz``), ``moseq2 print-record``, ``find-roi``, ``train-pca`` and
+``scores-and-changepoints``, Setup (``moseq2 setup`` and
+``moseq2_extract.project.set_up``, which the notebook's Setup step calls), the
+project layer's config and flip-classifier writers and the notebooks' project
+cell (``moseq2_app.project.start``) stop on one before doing anything, naming
+the file that showed it and the two ways forward, and leave every file in it as
+it was.
 
 A 1.5 notebook run against 1.6.0 stops at its first project cell: each name a
 1.5.0 notebook imports that 1.6.0 removed stops the import with
@@ -107,14 +108,14 @@ def working_in(folder):
 def _groups():
     from moseq2_app.cli import cli as moseq2
     from moseq2_model.cli import cli as model
-    from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2": moseq2, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-model": model, "moseq2-viz": viz}
 
 
 #: The ``moseq2`` commands run here: ``print-record``, which every program has. Its steps are checked on their
-#: own (``moseq2 setup``, ``moseq2 find-roi``), and ``moseq2 standalone`` reads no project.
+#: own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``), and ``moseq2 standalone``
+#: reads no project.
 MOSEQ2_COMMANDS = ("print-record",)
 
 
@@ -191,11 +192,30 @@ def test_moseq2_find_roi_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kin
     assert snapshot(folder) == before
 
 
+@pytest.mark.parametrize("kind", list(OLD_KINDS))
+@pytest.mark.parametrize("command", ["train-pca", "scores-and-changepoints"])
+def test_the_pca_steps_stop_on_a_1_5_project_and_write_nothing(tmp_path, command, kind):
+    """Run in a 1.5.0 project's folder, ``moseq2 train-pca`` and ``scores-and-changepoints`` stop before doing
+    anything, saying what to do."""
+    from moseq2_app.cli import cli as moseq2
+
+    folder = old_project(tmp_path / "project", kind)
+    before = snapshot(folder)
+
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, [command])
+
+    file, reason = OLD_KINDS[kind]
+    assert result.exit_code == 1, result.output
+    assert INSTALL_1_5 in result.output, (result.output, result.exception)
+    assert f"{file} shows that" in result.output and reason in result.output, result.output
+    assert snapshot(folder) == before
+
+
 @pytest.mark.parametrize("option", ["--config-file", "--project-file"])
 def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
     """A 1.5.0 project named by --config-file or --project-file stops the command, run from any folder."""
     from moseq2_model.cli import cli as model
-    from moseq2_pca.cli import cli as pca
 
     folder = old_project(tmp_path / "project", "progress file")
     elsewhere = tmp_path / "elsewhere"
@@ -204,7 +224,8 @@ def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
 
     with working_in(elsewhere):
         if option == "--config-file":
-            result = CliRunner().invoke(pca, ["train-pca", "--config-file", str(folder / "config.yaml")])
+            result = CliRunner().invoke(model, ["learn-model", str(folder / "config.yaml"), "out.p",
+                                                "--config-file", str(folder / "config.yaml")])
         else:
             result = CliRunner().invoke(model, ["apply-model", str(folder / "config.yaml"),
                                                 str(folder / "config.yaml"), "out.p", "--project-file",

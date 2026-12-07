@@ -56,9 +56,6 @@ dependencies = [
     "moseq2-common[video]==1.5.0",
 ]
 
-[project.scripts]
-moseq2-pca = "moseq2_pca.cli:cli"
-
 [build-system]
 requires = ["pdm-backend"]
 build-backend = "pdm.backend"
