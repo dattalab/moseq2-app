@@ -65,13 +65,13 @@ def renders(monkeypatch):
 
 def fit_again(analysis):
     """What fitting the model again leaves behind, as far as any check can tell: the model carrying the
-    record of a new learn-model run, its inputs the project's settings and every session's extraction."""
+    record of a new fit-model run, its inputs the project's settings and every session's extraction."""
     from moseq2_common.bookkeeping import load, session_h5
     from moseq2_common.records import start_record, write_record
 
     project = analysis.project
     sessions = [session_h5(project, s) for s in load(project).sessions.values()]
-    record = start_record("learn-model", {}, [project.config_file, *sessions], project=project)
+    record = start_record("fit-model", {}, [project.config_file, *sessions], project=project)
     write_record(analysis.model, record.finish({"files": [str(analysis.model)]}))
 
 

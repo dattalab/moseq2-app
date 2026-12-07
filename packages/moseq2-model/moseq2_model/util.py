@@ -1,35 +1,28 @@
-"""
-Utility functions for handling loading and saving models and their respective metadata.
-"""
+"""Reading the PC scores, and saving and loading models and their parameters."""
 
 import os
 import re
 import h5py
-import click
 import joblib
 import scipy.io
-import warnings
 import numpy as np
 from copy import deepcopy
 from cytoolz import first
 from collections import OrderedDict
 from moseq2_common.h5 import h5_to_dict
-from moseq2_common.bookkeeping import relative_path
-from moseq2_common.slurm import command_line, job_settings_file, sbatch_command
-from moseq2_model.options import LearnModelOptions
-from moseq2_model.train.models import ARHMM
-from os.path import basename, getctime, join
-from pathlib import Path
 
 
 def load_pcs(filename, var_name="features", load_groups=False, npcs=10):
     """
     Load the Principal Component Scores for modeling.
 
+    The groups come from the caller (a project's ``config.yaml``); ``metadata["groups"]`` is filled here only
+    from what a ``.mat`` or pickled scores file itself carries, and is empty otherwise.
+
     Args:
     filename (str): path to the file that contains PC scores
     var_name (str): key for pc scores in the h5 file
-    load_groups (bool): Load metadata group variable
+    load_groups (bool): read the groups a .mat scores file carries
     npcs (int): Number of PCs to load
 
     Returns:
@@ -78,40 +71,19 @@ def load_pcs(filename, var_name="features", load_groups=False, npcs=10):
         # Reading PCs from h5 file
         with h5py.File(filename, "r") as f:
             if var_name in f:
-                print(f"Found pcs in {var_name}")
                 tmp = f[var_name]
 
                 # Reading in PCs into training dict
                 if isinstance(tmp, h5py.Dataset):
                     data_dict = OrderedDict([(1, tmp[:, :npcs])])
-
                 elif isinstance(tmp, h5py.Group):
-                    # Reading in PCs
                     data_dict = OrderedDict([(k, v[:, :npcs]) for k, v in tmp.items()])
-                    # Optionally loading groups if they
-                    if load_groups:
-                        if "groups" in f:
-                            metadata["groups"] = {
-                                key: f["groups"][i]
-                                for i, key in enumerate(data_dict)
-                                if key in f["metadata"]
-                            }
-                        else:
-                            warnings.warn(
-                                "groups key not found in h5 file, assigning each session to unique group if no moseq2-index.yaml"
-                            )
-                            metadata["groups"] = {
-                                key: i for i, key in enumerate(data_dict)
-                            }
-                    else:
-                        warnings.warn(
-                            "groups not loaded from h5 file. Assigning each session to unique group if no moseq2-index.yaml"
-                        )
-                        metadata["groups"] = {key: i for i, key in enumerate(data_dict)}
                 else:
-                    raise IOError("Could not load data from h5 file")
+                    raise IOError(f"{filename}'s {var_name} holds no scores. Check that it is the scores file "
+                                  "Scores and changepoints wrote, and that var_name names its scores.")
             else:
-                raise IOError(f"Could not find dataset name {var_name} in {filename}")
+                raise IOError(f"{filename} has no {var_name}. Check that it is the scores file Scores and "
+                              "changepoints wrote, and that var_name names its scores (scores, by default).")
 
             # if all the h5 data keys are uuids, use them to store uuid information
             if all(map(is_uuid, data_dict)):
@@ -140,45 +112,6 @@ def is_uuid(string):
     )
     match = regex.match(string)
     return bool(match)
-
-
-def get_current_model(use_checkpoint, all_checkpoints, train_data, model_parameters):
-    """
-    Load the latest model checkpoint of use_checkppoint parameter is True, otherwise instantiate a new model.
-
-    Args:
-    use_checkpoint (bool): flag that indicates whether to load a checkpointed model
-    all_checkpoints (list): list of all found checkpoint paths
-    train_data (OrderedDict): dictionary of uuid-PC score key-value pairs
-    model_parameters (dict): dictionary of required modeling hyperparameters.
-
-    Returns:
-    arhmm (ARHMM): instantiated model object including loaded data
-    itr (int): starting iteration number for the model to begin training from.
-    """
-
-    # Check for available previous modeling checkpoints
-    itr = 0
-    if use_checkpoint and len(all_checkpoints) > 0:
-        # Get latest checkpoint (with respect to save date)
-        latest_checkpoint = max(all_checkpoints, key=getctime)
-        click.echo(f"Loading Checkpoint: {basename(latest_checkpoint)}")
-        try:
-            checkpoint = load_arhmm_checkpoint(latest_checkpoint, train_data)
-            # Get model object
-            arhmm = checkpoint.pop("model")
-            itr = checkpoint.pop("iter")
-            click.echo(f"On iteration {itr}")
-        except (FileNotFoundError, ValueError):
-            click.echo("Loading original checkpoint failed, creating new ARHMM")
-            arhmm = ARHMM(data_dict=train_data, **model_parameters)
-    else:
-        if use_checkpoint:
-            print("No checkpoints found.", end=" ")
-        click.echo("Creating new ARHMM")
-        arhmm = ARHMM(data_dict=train_data, **model_parameters)
-
-    return arhmm, itr
 
 
 def get_loglikelihoods(arhmm, data, groups, separate_trans, normalize=True):
@@ -313,45 +246,6 @@ def dict_to_h5(h5file, export_dict, path="/"):
             raise ValueError(f"Cannot save {type(item)} type")
 
 
-def load_arhmm_checkpoint(filename: str, train_data: dict) -> dict:
-    """
-    Load an arhmm checkpoint and add data into the arhmm model checkpoint.
-
-    Args:
-    filename (str): path that specifies the checkpoint.
-    train_data (OrderedDict): an OrderedDict that contains the training data
-
-    Returns:
-    mdl_dict (dict): a dict containing the model with reloaded data, and associated training data
-    """
-
-    # The checkpoint was written through copy_model, which strips the training
-    # data, so the model can report its parameters but cannot resample until
-    # the sessions are put back.
-    mdl_dict = joblib.load(filename)
-    mdl_dict["model"].attach_data(train_data)
-
-    return mdl_dict
-
-
-def save_arhmm_checkpoint(filename: str, arhmm: dict):
-    """
-    Save an arhmm checkpoint.
-
-    Args:
-    filename (str): path that specifies the checkpoint
-    arhmm (dict): a dictionary containing the arhmm object, training iteration number, log-likelihoods of each training step, and labels for each step.
-    """
-
-    # Getting model object
-    mdl = arhmm.pop("model")
-    arhmm["model"] = copy_model(mdl)
-
-    # Save model
-    print(f"Saving Checkpoint {filename}")
-    joblib.dump(arhmm, filename, compress=("zlib", 5))
-
-
 def load_data_from_matlab(filename, var_name="features", npcs=10):
     """
     Load PC Scores from a specified variable column in a MATLAB file.
@@ -479,159 +373,7 @@ def get_parameters_from_model(model):
     return parameters
 
 
-def count_frames(data_dict=None, input_file=None, var_name="scores"):
-    """
-    Count the total number of frames loaded from the PC scores file.
-
-    Args:
-    data_dict (OrderedDict): Loaded PC scores OrderedDict object.
-    input_file (str): Path to PC Scores file to load data_dict if not already data_dict is None
-    var_name (str): Path within PCA h5 file to load scores from.
-
-    Returns:
-    total_frames (int): total number of counted frames.
-    """
-
-    if data_dict is None and input_file is not None:
-        data_dict, _ = load_pcs(
-            filename=input_file, var_name=var_name, load_groups=True
-        )
-
-    total_frames = 0
-    for v in data_dict.values():
-        idx = (~np.isnan(v)).all(axis=1)
-        total_frames += np.sum(idx)
-    print("The total number of frames:", total_frames)
-    return total_frames
-
-
-def create_command_strings(
-    input_file, output_dir, config_data, kappas, model_name_format="model-{:03d}-{}.p", learn=None, project=None,
-    exclude=None,
-):
-    """
-    Write each kappa's learn-model settings to a job settings file in ``output_dir`` and return the commands that fit them.
-
-    Each fit's settings are every learn-model setting ``config_data`` holds, the
-    rest from ``learn``, with that fit's kappa, written beside its model
-    (``moseq2_common.slurm.job_settings_file``: ``model-000-1000-job.yaml`` for
-    ``model-000-1000.p``) in config.yaml's shape, with a ``job:`` block naming
-    ``project`` and the model; its command runs ``learn-model --config-file`` on
-    that file, with ``--exclude`` for each session of ``exclude`` (``--no-exclude``
-    for an empty list) when the scan was given one.
-
-    Args:
-    input_file (str): Path to PC Scores
-    output_dir (str): Path to directory to save models and their settings files in.
-    config_data (dict): Configuration parameters dict.
-    kappas (list): List of kappa values for model training commands.
-    model_name_format (str): Filename string format string.
-    learn (LearnModelOptions): the learn-model settings ``config_data`` does not hold; None for their defaults.
-    project (moseq2_common.project.Project): the project the settings files name; None outside a project.
-    exclude (list): the sessions to leave out given to the scan; None for config.yaml's exclude, read by each fit.
-
-    Returns:
-    command_string (str): CLI learn-model command strings separated by newline characters
-    """
-    os.makedirs(output_dir, exist_ok=True)
-
-    commands = []
-    for i, k in enumerate(kappas):
-        k = int(k)
-        model_file = join(output_dir, model_name_format.format(i, k))
-        given = {**(learn.settings() if learn is not None else {}), **config_data}
-        settings = LearnModelOptions.resolve(config=given, explicit={"kappa": float(k)})
-        job = {"project": str(Path(project.folder).absolute()) if project is not None else None,
-               "model": relative_path(project, model_file) if project is not None else os.path.abspath(model_file)}
-        settings_file = settings.to_yaml(job_settings_file(output_dir, Path(model_file).stem), job=job)
-        left_out = [] if exclude is None else ["--no-exclude"] if not exclude else \
-            [part for key in exclude for part in ("--exclude", key)]
-        cmd = command_line("moseq2-model", "learn-model", input_file, model_file, "--config-file", settings_file,
-                           *left_out)
-
-        # On SLURM, each fit is its own job
-        if config_data["cluster_type"] == "slurm":
-            ncpus = config_data["ncpus"]
-            cmd = sbatch_command(
-                cmd,
-                ncpus=ncpus if ncpus > 0 else 8,
-                memory=config_data["memory"],
-                partition=config_data["partition"],
-                wall_time=config_data["wall_time"],
-                prefix=config_data["prefix"],
-            )
-        commands.append(cmd)
-
-    # Create and return the command string
-    command_string = "\n".join(commands)
-    command_string = "set -e\n" + command_string
-    return command_string
-
-
-def get_scan_range_kappas(data_dict, config_data):
-    """
-    Get the kappa values to train models on based on the user's selected scanning scale range.
-    Default values will be selected if min/max_kappa are None.
-
-    An example: scan_scale = 'log'; nframes = 1800; min_kappa = 10e3; max_kappa = 10e5; n_models = 10;
-    >>> kappas = [1000, 1668, 2782, 4641, 7742, 12915, 21544, 35938, 59948, 100000]
-
-    Another Exmaple:
-    nframes = 1800
-    'scan_scale': 'linear',
-    'min_kappa': None,
-    'max_kappa': None,
-    'n_models': 10
-    min(kappas) == 18
-    max(kappas) == 18000000
-    >>> kappas == [18, 20016, 40014, 60012, 80010, 100008, 120006, 140004, 160002, 180000]
-
-    Args:
-    data_dict (OrderedDict): Loaded PCA score dictionary.
-    config_data (dict): Configuration parameters dict.
-
-    Returns:
-    kappas (list): list of ints corresponding to the kappa value for each model.
-    """
-
-    nframes = count_frames(data_dict)
-
-    if config_data.get("scan_scale", "log") == "log":
-        # Get log scan range
-        factor = int(np.log10(nframes))
-        if config_data["min_kappa"] is None:
-            min_factor = factor - 2  # Set default value
-        else:
-            min_factor = np.log10(config_data["min_kappa"])
-
-        if config_data["max_kappa"] is None:
-            max_factor = factor + 2  # Set default value
-        else:
-            max_factor = np.log10(config_data["max_kappa"])
-
-        kappas = np.round(
-            np.logspace(min_factor, max_factor, config_data["n_models"])
-        ).astype("int")
-        config_data["min_kappa"] = kappas[0]
-        config_data["max_kappa"] = kappas[-1]
-
-    elif config_data["scan_scale"] == "linear":
-        # Get linear scan range
-        # Handle either of the missing parameters
-        if config_data["min_kappa"] is None:
-            # Choosing a minimum kappa value (AKA value to begin the scan from)
-            # less than the counted number of frames
-            config_data["min_kappa"] = min(
-                nframes, nframes / 1e2
-            )  # default initial kappa value
-        if config_data["max_kappa"] is None:
-            # If no max is specified, max kappa will be 100x the number of frames.
-            config_data["max_kappa"] = max(
-                nframes, nframes * 1e2
-            )  # default initial kappa values
-
-        kappas = np.linspace(
-            config_data["min_kappa"], config_data["max_kappa"], config_data["n_models"]
-        ).astype("int")
-
-    return kappas
+def count_frames(data_dict):
+    """The number of frames in ``data_dict``'s scores (each recording's array of frames by components) that
+    are numbers in every component: the frames a fit is fitted to."""
+    return int(sum(np.sum((~np.isnan(v)).all(axis=1)) for v in data_dict.values()))

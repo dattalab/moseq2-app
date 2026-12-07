@@ -32,6 +32,11 @@ Sessions are handed to jax-moseq as one rectangular array. moseq2 supplies
 per-session arrays of unequal length, so they are padded to the longest and the
 padding is marked invalid, which is the same path a dropped frame already
 takes.
+
+Every array reaches jax-moseq in single precision (float32, ``DTYPE``), JAX's
+own default, which importing this module leaves as it is. ``set_kappa`` changes
+the kappa the next sweep runs with, which is how a fit aims for a syllable
+length (``moseq2_model.train.util.train_model``).
 """
 
 import warnings
@@ -39,16 +44,12 @@ from collections import OrderedDict
 from copy import deepcopy
 from functools import partial
 
-import jax
 import numpy as np
 
-# Every equivalence result to date, and moseq2-model's robust path before the
-# swap, is double precision; jax-moseq defaults to single. This is a
-# process-wide setting, so importing moseq2-model changes JAX's precision for
-# anything else running in the same interpreter.
-jax.config.update("jax_enable_x64", True)
-
 na = np.newaxis
+
+#: The floating-point type every array a fit hands jax-moseq has.
+DTYPE = np.float32
 
 
 def ar_striding(data, nlags):
@@ -217,7 +218,7 @@ class JaxARHMM(object):
         self.latent_dim = first.shape[1]
 
         x, mask, valid = _stack_sessions(data_dict, nlags)
-        self._data = {"x": jnp.asarray(x), "mask": jnp.asarray(mask.astype(float))}
+        self._data = {"x": jnp.asarray(x), "mask": jnp.asarray(mask.astype(DTYPE))}
         # Autoregressive rows per session, which is what a state sequence is
         # indexed by. Dropped frames still occupy a row and still receive a
         # state; they are excluded from the statistics, not from the sequence.
@@ -275,9 +276,9 @@ class JaxARHMM(object):
             "nlags": self.nlags,
             "num_states": self.num_states,
             "nu_0": float(obs_hypparams["nu_0"]),
-            "S_0": jnp.asarray(obs_hypparams["S_0"]),
-            "M_0": jnp.asarray(obs_hypparams["M_0"]),
-            "K_0": jnp.asarray(obs_hypparams["K_0"]),
+            "S_0": jnp.asarray(obs_hypparams["S_0"], dtype=DTYPE),
+            "M_0": jnp.asarray(obs_hypparams["M_0"], dtype=DTYPE),
+            "K_0": jnp.asarray(obs_hypparams["K_0"], dtype=DTYPE),
         }
         out = {"hypparams": {"trans_hypparams": trans, "ar_hypparams": ar}}
         if self._groups is not None:
@@ -361,6 +362,16 @@ class JaxARHMM(object):
         """One Gibbs sweep."""
         self._model = self._module.resample_model(self._data, **self._model)
         self._clear_derived()
+
+    @property
+    def kappa(self):
+        """The kappa the next sweep runs with."""
+        return float(self._model["hypparams"]["trans_hypparams"]["kappa"])
+
+    def set_kappa(self, value):
+        """Run the next sweeps with kappa ``value``: jax-moseq reads it from the hyperparameters on each
+        sweep, so nothing else changes."""
+        self._model["hypparams"]["trans_hypparams"]["kappa"] = float(value)
 
     # -- quantities derived from the current parameters ----------------------
 
@@ -449,39 +460,6 @@ class JaxARHMM(object):
         self._expected_states = out
         return out
 
-    def attach_data(self, data_dict):
-        """Restore the training data to a model loaded from a checkpoint.
-
-        ``copy_model`` strips the data before a checkpoint is written, so a
-        reloaded model can report its parameters but cannot resample until the
-        arrays are put back. The sessions must be the ones the fit ran on:
-        resuming against different data would continue a chain whose state
-        sequences no longer describe it.
-        """
-        import jax.numpy as jnp
-
-        missing = [k for k in self._session_order if k not in data_dict]
-        if missing:
-            raise ValueError(
-                "checkpoint expects sessions absent from the training data: "
-                + ", ".join(map(str, missing[:5]))
-            )
-
-        ordered = OrderedDict((k, data_dict[k]) for k in self._session_order)
-        lengths = [np.asarray(v).shape[0] - self.nlags for v in ordered.values()]
-        if lengths != self._lengths:
-            raise ValueError(
-                "session lengths do not match the checkpoint: expected %r, got %r"
-                % (self._lengths[:5], lengths[:5])
-            )
-
-        x, mask, valid = _stack_sessions(ordered, self.nlags)
-        self._data["x"] = jnp.asarray(x)
-        self._data["mask"] = jnp.asarray(mask.astype(float))
-        self._valid = valid
-        self._clear_derived()
-        return self
-
     def log_likelihood(self, data=None, group_id=None):
         """Marginal log likelihood, with the discrete states summed out.
 
@@ -549,10 +527,9 @@ class JaxARHMM(object):
         """Transition matrix for one group, or the shared one.
 
         A group the fit never saw resolves to the first group's transitions
-        rather than raising. This comes up in ``apply_model``: when the PC score
-        file carries no group information, ``load_pcs`` falls back to numbering
-        the sessions, so a model fitted on named groups is asked for group ``0``.
-        pyhsmm stored these in a ``defaultdict`` and silently manufactured a
+        rather than raising. This comes up in ``apply_model``, when a recording
+        labelled with a model fitted on named groups is in a group the fit did
+        not have. pyhsmm stored these in a ``defaultdict`` and silently manufactured a
         fresh transition distribution *drawn from the prior*, decoding against
         unfitted parameters. Falling back to a fitted group is the same control
         flow with a better answer, and it is what ``_TransDistns`` already does.
@@ -568,10 +545,10 @@ class JaxARHMM(object):
             return pi[self._group_codes.index(group_id)]
         except ValueError:
             warnings.warn(
-                "group {!r} was not present when this model was fitted; "
-                "decoding under group {!r} instead. Supply an index file so "
-                "the sessions carry the groups the model was trained on."
-                .format(group_id, self._group_codes[0])
+                "The model was fitted with each group's own transitions, and has none for group {!r}, so "
+                "recordings in it are labelled with group {!r}'s. Give them one of the groups the model was "
+                "fitted with ({}) to label them with that group's."
+                .format(group_id, self._group_codes[0], ", ".join(map(str, self._group_codes)))
             )
             return pi[0]
 
@@ -579,9 +556,8 @@ class JaxARHMM(object):
         """One session's array as the rectangular batch of one jax-moseq wants."""
         import jax.numpy as jnp
 
-        arr = np.asarray(data, dtype=np.float64)
-        x, mask, _ = _stack_sessions({"_": arr}, self.nlags)
-        return jnp.asarray(x), jnp.asarray(mask.astype(float))
+        x, mask, _ = _stack_sessions({"_": np.asarray(data)}, self.nlags)
+        return jnp.asarray(x), jnp.asarray(mask.astype(DTYPE))
 
     def _base_module(self):
         """The jax-moseq model module, which re-exports gibbs and log_prob.
@@ -682,7 +658,7 @@ def _stack_sessions(data_dict, nlags):
 
     Returns
     -------
-    x : np.ndarray of shape (N, T_max, latent_dim), NaNs zero-filled
+    x : np.ndarray of shape (N, T_max, latent_dim), ``DTYPE``, NaNs zero-filled
     frame_mask : np.ndarray of shape (N, T_max), bool
     strict : np.ndarray of shape (N, T_max - nlags), bool
         Row validity, index-aligned with the sampled state sequences.
@@ -691,7 +667,7 @@ def _stack_sessions(data_dict, nlags):
     t_max = max(np.asarray(data_dict[k]).shape[0] for k in names)
     latent_dim = np.asarray(data_dict[names[0]]).shape[1]
 
-    x = np.zeros((len(names), t_max, latent_dim))
+    x = np.zeros((len(names), t_max, latent_dim), dtype=DTYPE)
     frame_mask = np.zeros((len(names), t_max), dtype=bool)
     strict = np.zeros((len(names), t_max - nlags), dtype=bool)
 

@@ -1,23 +1,24 @@
-"""SLURM: the options ``kappa-scan`` takes, the ``sbatch`` line, submitting jobs, and asking how they stand.
+"""SLURM: the ``sbatch`` line, submitting jobs, and asking how they stand.
 
-``ncpus`` is declared by the command, since its flags, default and help are
-its own. Where extraction runs, on a cluster included, is its block under
-``config.yaml``'s ``computing`` section (``moseq2_common.computing``).
+Where a step runs, on a cluster included, is its block under ``config.yaml``'s
+``computing`` section (``moseq2_common.computing``); the step's project layer
+turns that block into a job.
 
 Each job runs its step from a settings file of its own, written when the job
 is submitted (``Options.to_yaml``), so a later edit to ``config.yaml`` does not
 change a queued job. The file sits in the folder of what the job writes: an
 extraction's in its session's folder in ``aggregate_results/``
-(``extract-job.yaml``), run by ``moseq2 run-job``; a kappa-scan fit's beside its
-model (``model-000-1000-job.yaml``), passed to ``learn-model --config-file``.
-``job_settings_file`` names them.
+(``extract-job.yaml``), a fit's in the project's ``models/`` folder
+(``fit-job.yaml``), each run by ``moseq2 run-job``. ``job_settings_file`` names
+them.
 
 A job runs MoSeq2 through the Python that submitted it (``job_command``), so it
 finds the MoSeq2 the notebook or terminal runs whatever its ``PATH`` holds.
 Every word of a job's command is quoted for the shell (``command_line``), and
 the command is quoted again as ``--wrap``'s one argument (``sbatch_command``),
 so a path with spaces or backslashes (``C:\\Users\\Jane Doe\\OneDrive``)
-reaches the job as it was written.
+reaches the job as it was written. A job that asks for GPUs asks with
+``--gres=gpu:<n>``.
 
 ``submit`` runs ``sbatch --parsable`` and returns the job's id; a refusal is a
 ``SubmitError`` carrying what ``sbatch`` said. ``job_states`` asks how jobs stand
@@ -38,36 +39,14 @@ import sys
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
-import click
-
 from moseq2_common.errors import ExpectedError
-from moseq2_common.options import Options, option
 
-__all__ = ["JobState", "SlurmOptions", "SubmitError", "cancel", "command_line", "job_command", "job_settings_file",
-           "job_states", "sbatch_command", "submit"]
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class SlurmOptions(Options):
-    cluster_type: str = option(
-        "local", "--cluster-type", type=click.Choice(["local", "slurm"]),
-        help="Platform to train models on",
-    )
-    prefix: str = option(
-        "", "--prefix", type=str,
-        help="Batch command string to prefix model training command (slurm only).",
-    )
-    memory: str = option("5GB", "--memory", type=str, help="RAM (slurm only)")
-    wall_time: str = option("3:00:00", "--wall-time", type=str, help="Wall time (slurm only)")
-    partition: str = option("short", "--partition", type=str, help="Partition name (slurm only)")
-    get_cmd: bool = option(True, "--get-cmd/--no-get-cmd", is_flag=True, setting=False,
-                           help="Print the commands after writing them to the script.")
-    run_cmd: bool = option(False, "--run-cmd", is_flag=True, setting=False,
-                           help="Run the commands written to the script.")
+__all__ = ["JobState", "SubmitError", "cancel", "command_line", "job_command", "job_settings_file", "job_states",
+           "sbatch_command", "submit"]
 
 
 def job_settings_file(folder: str | os.PathLike, name: str) -> Path:
-    """The settings file of the job named ``name`` (``extract``, or a model's file name without ``.p``) in ``folder``."""
+    """The settings file of the job named ``name`` (``extract``, ``fit``) in ``folder``: ``<name>-job.yaml``."""
     return Path(folder) / f"{name}-job.yaml"
 
 
@@ -86,18 +65,21 @@ def job_command(*words: object) -> str:
 
 
 def sbatch_command(command: str, *, ncpus: int, memory: str, partition: str, wall_time: str, prefix: str,
-                   name: str | None = None, log: str | os.PathLike | None = None, parsable: bool = False) -> str:
+                   name: str | None = None, log: str | os.PathLike | None = None, parsable: bool = False,
+                   gpus: int = 0) -> str:
     """The ``sbatch`` line that runs ``command``, with ``prefix`` (shell commands of the user's) before it in the job.
 
     ``command`` is shell text, its paths quoted (``command_line``); the job's whole command is quoted
     as ``--wrap``'s one argument. ``parsable`` asks sbatch to answer with the job id alone, ``name`` is the
-    job's name in the queue and ``log`` the file its output goes to.
+    job's name in the queue, ``log`` the file its output goes to, and ``gpus`` above 0 asks for that many GPUs
+    (``--gres=gpu:<gpus>``).
     """
     return command_line(*_sbatch_words(command, ncpus=ncpus, memory=memory, partition=partition,
-                                       wall_time=wall_time, prefix=prefix, name=name, log=log, parsable=parsable))
+                                       wall_time=wall_time, prefix=prefix, name=name, log=log, parsable=parsable,
+                                       gpus=gpus))
 
 
-def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name, log, parsable) -> list[str]:
+def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name, log, parsable, gpus=0) -> list[str]:
     words = ["sbatch"]
     if parsable:
         words.append("--parsable")
@@ -105,8 +87,10 @@ def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name,
         words += ["-J", name]
     if log is not None:
         words += ["-o", str(log)]
-    return [*words, "-c", str(ncpus), f"--mem={memory}", "-p", partition, "-t", wall_time,
-            "--wrap", f"{prefix}{command}"]
+    words += ["-c", str(ncpus), f"--mem={memory}", "-p", partition, "-t", wall_time]
+    if gpus:
+        words.append(f"--gres=gpu:{int(gpus)}")
+    return [*words, "--wrap", f"{prefix}{command}"]
 
 
 # ------------------------------------------------------------------------------- submitting and asking
@@ -130,13 +114,14 @@ def _run(words: Sequence[str]) -> subprocess.CompletedProcess:
 
 
 def submit(command: str, *, cpus: int, memory: str, partition: str, wall_time: str, prefix: str, name: str,
-           log: str | os.PathLike) -> str:
-    """Submit ``command`` as a job: ``sbatch_command(..., name=name, log=log, parsable=True)``. The job's id.
+           log: str | os.PathLike, gpus: int = 0) -> str:
+    """Submit ``command`` as a job: ``sbatch_command(..., name=name, log=log, parsable=True, gpus=gpus)``. The
+    job's id.
 
     A refusal, or an ``sbatch`` that cannot be run, raises ``SubmitError`` with what it said as ``answer``.
     """
     words = _sbatch_words(command, ncpus=cpus, memory=memory, partition=partition, wall_time=wall_time,
-                          prefix=prefix, name=name, log=log, parsable=True)
+                          prefix=prefix, name=name, log=log, parsable=True, gpus=gpus)
     try:
         done = _run(words)
     except (OSError, subprocess.TimeoutExpired) as error:

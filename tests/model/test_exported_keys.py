@@ -1,9 +1,9 @@
 """Which session each exported label sequence belongs to.
 
-``learn-model`` saves ``labels``, one syllable sequence per modeled session,
-and ``keys``, the sessions they belong to, in the same order. With
-``--hold-out`` a fold of sessions is set aside and the rest are trained in
-shuffled order, so ``keys`` has to follow the order the model trained in for
+A fit saves ``labels``, one syllable sequence per modeled session, and
+``keys``, the sessions they belong to, in the same order. With ``--hold-out``
+a fold of sessions is set aside and the rest are trained in shuffled order, so
+``keys`` has to follow the order the model trained in for
 ``zip(keys, labels)`` to pair each session with its own syllables. Held-out
 sessions have no labels and are listed in ``hold_out_list`` instead.
 
@@ -19,14 +19,14 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-from moseq2_model.cli import cli
+from moseq2_app.cli import cli
 
 LENGTHS = {"s0": 120, "s1": 140, "s2": 160, "s3": 180, "s4": 200}
 
 
 @pytest.fixture(scope="module")
 def fitted(tmp_path_factory):
-    """A one-iteration fit of five sessions with one held out."""
+    """A one-round fit of five sessions with one held out."""
     folder = tmp_path_factory.mktemp("fit")
     rng = np.random.default_rng(0)
     with h5py.File(folder / "pca_scores.h5", "w") as f:
@@ -34,10 +34,10 @@ def fitted(tmp_path_factory):
             f[f"scores/{key}"] = rng.normal(size=(n, 10)).astype("float32")
             f[f"scores_idx/{key}"] = np.arange(n, dtype="float32")
     result = CliRunner().invoke(cli, [
-        "learn-model", str(folder / "pca_scores.h5"), str(folder / "model.p"),
-        "--hold-out", "--hold-out-seed", "0", "-n", "1",
-        "--save-model", "False", "-p", "False", "-c", "1",
-    ])
+        "standalone", "fit-model", str(folder / "pca_scores.h5"), "-o", str(folder / "model.p"),
+        "--hold-out", "--hold-out-seed", "0", "-n", "10", "--save-model", "False", "--target-duration", "0.3",
+        "--max-states", "10",
+    ], prog_name="moseq2")
     assert result.exit_code == 0, result.output
     return joblib.load(folder / "model.p")
 

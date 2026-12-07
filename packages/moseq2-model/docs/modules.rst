@@ -1,17 +1,26 @@
 moseq2\_model Package
 =====================
 
-CLI Module
+Fitting in a Project Module
+----------------------------
+
+.. automodule:: moseq2_model.project
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+Fitting on Files Module
 ------------------------
 
-.. click:: moseq2_model.cli:cli
-    :prog: moseq2-model
-    :show-nested:
+.. automodule:: moseq2_model.steps
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
-GUI Module
+Settings Module
 ------------------------
 
-.. automodule:: moseq2_model.gui
+.. automodule:: moseq2_model.options
    :members:
    :undoc-members:
    :show-inheritance:

@@ -4,8 +4,9 @@ The same project, copied twice, is taken through the pipeline once on the
 command line and once through the notebook's functions: extraction of every
 recording (``moseq2 extract`` and the Extract GUI), which lists them as the
 project's sessions, the two PCA steps (``moseq2 train-pca`` and
-``scores-and-changepoints``, and their GUIs), fitting a model, applying it and
-picking the best model. After each step the two outputs must hold the same
+``scores-and-changepoints``, and their GUIs), fitting a model (``moseq2
+fit-model`` and ``moseq2_model.project.fit_model``, which the notebook's Fit
+model step calls) and picking the best model. After each step the two outputs must hold the same
 data, and their records the same run, apart from the times, the front end and
 the command typed. Each step's random draws are seeded alike on both sides (the
 sessions' uuids, PCA's compressed SVD, the changepoints' random projections), so
@@ -242,28 +243,14 @@ def model_contents(path, root):
     return plain({k: v for k, v in joblib.load(path).items() if k != "model"}, root)
 
 
-def test_learn_model(projects, seeded):
-    from moseq2_model.gui import learn_model_command
+def test_fit_model(projects, seeded):
+    from moseq2_common.project import Project
+    from moseq2_model.project import fit_model
 
-    both(seeded, projects,
-         lambda root: cli("model", "learn-model", root / "_pca" / "pca_scores.h5", root / "models" / "model.p",
-                          "--config-file", root / "config.yaml", cwd=root),
-         lambda root: learn_model_command(str(root)))
+    both(seeded, projects, lambda root: cli("app", "fit-model", cwd=root),
+         lambda root: fit_model(Project.at(root)))
     same(*[model_contents(projects[f] / "models" / "model.p", projects[f]) for f in FRONT_ENDS], "model.p")
     same_record(projects, "models/model.p")
-    bookkeeping(projects)
-
-
-def test_apply_model(projects, seeded):
-    from moseq2_model.gui import apply_model_command
-
-    both(seeded, projects,
-         lambda root: cli("model", "apply-model", root / "models" / "model.p", root / "_pca" / "pca_scores.h5",
-                          root / "applied_models" / "model.p", cwd=root),
-         lambda root: apply_model_command(str(root), str(root / "models" / "model.p")))
-    same(*[model_contents(projects[f] / "applied_models" / "model.p", projects[f]) for f in FRONT_ENDS],
-         "applied_models/model.p")
-    same_record(projects, "applied_models/model.p")
     bookkeeping(projects)
 
 

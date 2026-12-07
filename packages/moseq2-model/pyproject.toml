@@ -36,10 +36,10 @@ requires-python = ">=3.10"
 dependencies = [
     # Each floor is the oldest version the CI suite has passed with.
 
-    # The model itself, including the robust AR-HMM work this package fits
-    # through (robust x separate_trans, the robust evaluation surface,
-    # stateseq_marginals and stateseq_mode), which first shipped in 0.3.5.
-    "jax-moseq>=0.3.8",
+    # The model itself. 0.3.13 is the first release whose robust AR-HMM
+    # resamples its AR parameters in float32 without going NaN, and this
+    # package fits the robust model in float32.
+    "jax-moseq>=0.3.13",
     "jax>=0.6.2",
     "numpy>=2.2.6",
     "scipy>=1.15.3",
@@ -53,9 +53,6 @@ dependencies = [
     # same version, from the same tag.
     "moseq2-common==1.5.0",
 ]
-
-[project.scripts]
-moseq2-model = "moseq2_model.cli:cli"
 
 [build-system]
 requires = ["pdm-backend"]

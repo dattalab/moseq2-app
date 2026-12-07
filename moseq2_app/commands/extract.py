@@ -14,7 +14,8 @@ what is neither done nor in progress; ``--wait`` follows the jobs until they end
 (on the command line, or listed one per line in ``--files-from``) with one set
 of settings (``--config-file``'s, then the flags), each into ``proc/`` beside
 it, reading and writing no project file (``moseq2_extract.steps.extract``).
-``moseq2 run-job`` is what an extraction job on a cluster runs.
+``moseq2 run-job`` is what a cluster job runs: an extraction, or a fit
+(``job_step``), the step its settings file's ``job:`` block names.
 """
 
 from __future__ import annotations
@@ -291,14 +292,28 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
     _end(run_step(work, quiet=quiet, debug=debug))
 
 
+def job_step(job_file) -> str:
+    """The step a job settings file runs: its ``job:`` block's ``step`` (``extract`` or ``fit-model``), ``extract``
+    when it names none."""
+    try:
+        data = read_yaml(str(job_file))
+    except Exception:  # noqa: BLE001 -- the step reading it says what is wrong with the file
+        return "extract"
+    job = data.get("job") if isinstance(data, dict) else None
+    return str(job.get("step") or "extract") if isinstance(job, dict) else "extract"
+
+
 @click.command("run-job")
 @click.argument("job_file", type=click.Path(exists=True, dir_okay=False))
 @common_options
 def run_job(job_file, quiet, debug):
-    """Extract the recording a cluster job's settings file names, as the job does."""
-    from moseq2_extract import project as extraction
+    """Run the step a job's settings file names, as the job does: extract its recording, or fit the model."""
+    if job_step(job_file) == "fit-model":
+        from moseq2_model import project as step
+    else:
+        from moseq2_extract import project as step
 
-    run_step(lambda reporter: extraction.run_job(job_file, reporter=reporter), quiet=quiet, debug=debug)
+    run_step(lambda reporter: step.run_job(job_file, reporter=reporter), quiet=quiet, debug=debug)
 
 
 @click.command("convert-raw-to-avi", short_help="Compress a raw .dat recording into an .avi about 8 times smaller.")

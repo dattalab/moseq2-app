@@ -196,10 +196,9 @@ def test_no_record_field_names_the_user_or_the_machine(project):
 
 def _clis():
     from moseq2_app.cli import cli as moseq2
-    from moseq2_model.cli import cli as model
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2": moseq2, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-viz": viz}
 
 
 @pytest.mark.parametrize("given", ["h5", "folder", "key"])
@@ -266,16 +265,16 @@ def test_a_written_input_is_named_by_its_run(tmp_path):
 
     model = tmp_path / "model.p"
     model.write_bytes(b"a model")
-    write_record(model, start_record("learn-model", {}, []).finish({}))
+    write_record(model, start_record("fit-model", {}, []).finish({}))
     fitted = run_of(model)
-    assert set(fitted) == {"step", "started", "ended"} and fitted["step"] == "learn-model"
+    assert set(fitted) == {"step", "started", "ended"} and fitted["step"] == "fit-model"
 
     entry = start_record("make-df", {}, [model]).finish({})["inputs"][0]
     assert entry["run"] == fitted
     os.utime(model, (1e9, 1e9))
     assert unchanged(entry, model)
 
-    write_record(model, start_record("learn-model", {}, []).finish({}))
+    write_record(model, start_record("fit-model", {}, []).finish({}))
     assert run_of(model) != fitted
     assert not unchanged(entry, model)
 

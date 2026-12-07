@@ -3,9 +3,8 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the two command-line programs (``moseq2-model``
-and ``moseq2-viz``), ``moseq2 print-record``, ``find-roi``, ``train-pca`` and
-``scores-and-changepoints``, Setup (``moseq2 setup`` and
+beside it. Every command of the ``moseq2-viz`` program, ``moseq2 print-record``,
+``find-roi``, ``train-pca``, ``scores-and-changepoints`` and ``fit-model``, Setup (``moseq2 setup`` and
 ``moseq2_extract.project.set_up``, which the notebook's Setup step calls), the
 project layer's config and flip-classifier writers and the notebooks' project
 cell (``moseq2_app.project.start``) stop on one before doing anything, naming
@@ -107,14 +106,14 @@ def working_in(folder):
 
 def _groups():
     from moseq2_app.cli import cli as moseq2
-    from moseq2_model.cli import cli as model
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2": moseq2, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-viz": viz}
 
 
 #: The ``moseq2`` commands run here: ``print-record``, which every program has. Its steps are checked on their
-#: own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``), and ``moseq2 standalone``
+#: own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``, ``fit-model``), and
+#: ``moseq2 standalone``
 #: reads no project.
 MOSEQ2_COMMANDS = ("print-record",)
 
@@ -193,6 +192,25 @@ def test_moseq2_find_roi_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kin
 
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))
+def test_fit_model_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
+    """Run in a 1.5.0 project's folder, ``moseq2 fit-model`` stops before saving a setting typed or fitting
+    anything, saying what to do."""
+    from moseq2_app.cli import cli as moseq2
+
+    folder = old_project(tmp_path / "project", kind)
+    before = snapshot(folder)
+
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, ["fit-model", "--num-iter", "10"])
+
+    file, reason = OLD_KINDS[kind]
+    assert result.exit_code == 1, result.output
+    assert INSTALL_1_5 in result.output, (result.output, result.exception)
+    assert f"{file} shows that" in result.output and reason in result.output, result.output
+    assert snapshot(folder) == before
+
+
+@pytest.mark.parametrize("kind", list(OLD_KINDS))
 @pytest.mark.parametrize("command", ["train-pca", "scores-and-changepoints"])
 def test_the_pca_steps_stop_on_a_1_5_project_and_write_nothing(tmp_path, command, kind):
     """Run in a 1.5.0 project's folder, ``moseq2 train-pca`` and ``scores-and-changepoints`` stop before doing
@@ -212,10 +230,10 @@ def test_the_pca_steps_stop_on_a_1_5_project_and_write_nothing(tmp_path, command
     assert snapshot(folder) == before
 
 
-@pytest.mark.parametrize("option", ["--config-file", "--project-file"])
+@pytest.mark.parametrize("option", ["--project-file"])
 def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
-    """A 1.5.0 project named by --config-file or --project-file stops the command, run from any folder."""
-    from moseq2_model.cli import cli as model
+    """A 1.5.0 project named by --project-file stops the command, run from any folder."""
+    from moseq2_viz.cli import cli as viz
 
     folder = old_project(tmp_path / "project", "progress file")
     elsewhere = tmp_path / "elsewhere"
@@ -223,13 +241,7 @@ def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
     before = snapshot(folder)
 
     with working_in(elsewhere):
-        if option == "--config-file":
-            result = CliRunner().invoke(model, ["learn-model", str(folder / "config.yaml"), "out.p",
-                                                "--config-file", str(folder / "config.yaml")])
-        else:
-            result = CliRunner().invoke(model, ["apply-model", str(folder / "config.yaml"),
-                                                str(folder / "config.yaml"), "out.p", "--project-file",
-                                                str(folder / "moseq2-project.yaml")])
+        result = CliRunner().invoke(viz, ["plot-stats", option, str(folder / "moseq2-project.yaml")])
 
     assert result.exit_code != 0
     assert INSTALL_1_5 in result.output, result.output

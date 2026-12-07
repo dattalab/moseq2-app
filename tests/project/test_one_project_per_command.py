@@ -7,8 +7,10 @@ folder it runs in. That one project gives the command its settings (its
 outputs in, and the default places of those outputs: ``crowd_movies/`` for
 ``make-crowd-movies`` and ``moseq_df.csv`` for ``make-df``. The line saying a
 command runs outside a project is printed only when there is no project. The
-``moseq2`` PCA steps run in the project folder itself; their ``standalone`` forms
-write into the folder they run in.
+``moseq2`` PCA steps and ``fit-model`` run in the project folder itself; the PCA
+steps' ``standalone`` forms write into the folder they run in, and ``moseq2
+standalone fit-model`` and ``apply-model`` take their settings from the
+``--config-file`` named and read no project.
 
 Each command here is run from a folder other than the project, pointed at the
 project with ``--project-file`` or ``--config-file``, with its step stood in for
@@ -153,54 +155,36 @@ def test_get_best_model_records_in_the_project_it_is_pointed_at(project, elsewhe
 
 @pytest.fixture
 def model(monkeypatch):
-    import moseq2_model.cli as cli
+    """``moseq2``, with the model's fit and apply stood in for by recorders of what they were given."""
+    import moseq2_model.steps as steps
+    from moseq2_app.cli import cli
 
     calls = {}
-    for name in ("learn_model", "kappa_scan", "apply_model"):
-        monkeypatch.setattr(cli.steps, name, _called(calls, name))
-    return cli.cli, calls
+    for name in ("fit_model", "apply_model"):
+        monkeypatch.setattr(steps, name, _called(calls, name))
+    return cli, calls
 
 
-def _project_of(kwargs):
-    return Path(kwargs["project"].folder) if kwargs.get("project") is not None else None
-
-
-@pytest.mark.parametrize("pointer", ["--project-file", "--config-file"])
-def test_learn_model_uses_the_project_it_is_pointed_at(pointer, project, elsewhere, model):
+def test_standalone_fit_model_takes_the_settings_of_the_config_file_named(project, elsewhere, model):
     cli, calls = model
-    target = project / (BOOKKEEPING if pointer == "--project-file" else "config.yaml")
-    result = run(cli, "learn-model", project / "scores.h5", elsewhere / "model.p", pointer, target, cwd=elsewhere)
+    run(cli, "standalone", "fit-model", project / "scores.h5", "-o", elsewhere / "model.p", "--config-file",
+        project / "config.yaml", "--target-duration", "0.3", cwd=elsewhere)
 
-    (_, _, opts), kwargs = calls["learn_model"]
+    (scores, output, opts), kwargs = calls["fit_model"]
     assert opts.num_iter == MODEL_NUM_ITER
-    assert _project_of(kwargs) == project
-    assert [f["key"] for f in kwargs["index"]["files"]] == [SESSION]
-    assert STANDALONE not in result.output
+    assert (Path(scores), Path(output)) == (project / "scores.h5", elsewhere / "model.p")
+    # every recording in the scores file, in one group: no project's sessions or groups
+    assert kwargs.get("sessions") is None and kwargs.get("groups") is None
 
 
-def test_kappa_scan_uses_the_project_it_is_pointed_at(project, elsewhere, model):
+def test_standalone_apply_model_takes_the_settings_of_the_config_file_named(project, elsewhere, model):
     cli, calls = model
-    result = run(cli, "kappa-scan", project / "scores.h5", project / "models", "--project-file",
-                 project / BOOKKEEPING, cwd=elsewhere)
-
-    (_, _, opts), kwargs = calls["kappa_scan"]
-    assert opts.num_iter == MODEL_NUM_ITER
-    assert kwargs["learn"].num_iter == MODEL_NUM_ITER
-    assert _project_of(kwargs) == project
-    assert [f["key"] for f in kwargs["index"]["files"]] == [SESSION]
-    assert STANDALONE not in result.output
-
-
-def test_apply_model_uses_the_project_it_is_pointed_at(project, elsewhere, model):
-    cli, calls = model
-    result = run(cli, "apply-model", project / "model.p", project / "scores.h5", project / "applied.h5",
-                 "--project-file", project / BOOKKEEPING, cwd=elsewhere)
+    run(cli, "standalone", "apply-model", project / "model.p", project / "scores.h5", "-o", elsewhere / "applied.p",
+        "--config-file", project / "config.yaml", cwd=elsewhere)
 
     (_, _, _, opts), kwargs = calls["apply_model"]
     assert opts.var_name == MODEL_VAR_NAME
-    assert _project_of(kwargs) == project
-    assert [f["key"] for f in kwargs["index"]["files"]] == [SESSION]
-    assert STANDALONE not in result.output
+    assert kwargs.get("sessions") is None and kwargs.get("groups") is None
 
 
 # ------------------------------------------------------------------ pca

@@ -1,18 +1,16 @@
-"""Cell 18: fit the AR-HMM.
+"""Fit model: fit the robust AR-HMM, as ``moseq2 fit-model`` runs it in the project folder.
 
-    from moseq2_model.gui import learn_model_command
+    moseq2 fit-model
 
-    learn_model_command(str(project.folder), model_name, run_cmd=True)
-
-Two lines, and everything the notebook has done so far feeds them. The model
-reads the PC scores, fits an autoregressive hidden Markov model over them,
-and labels every frame with the syllable it was in.
+Everything the pipeline has done so far feeds it. The model reads the PC
+scores, fits an autoregressive hidden Markov model over them, and labels every
+frame with the syllable it was in.
 
 The sampler is stochastic and nothing here seeds it, so the labels differ run
 to run and no value in the result is worth comparing against a stored one.
 What is worth checking is everything the sampler is not free to change: how
 many labels come back, which range they fall in, which parameters the fit
-actually ran with, and whether the groups and uuids the earlier cells
+actually ran with, and whether the groups and uuids the earlier steps
 established survived into the model. This follows what keypoint-moseq does
 with its own sampler, where the model's structure and hyperparameters are
 snapshotted and its states are only checked for being in range.
@@ -61,7 +59,7 @@ def fitted(model):
 
 
 def test_the_model_is_written_where_the_cell_said(model, project):
-    """1. The cell's output."""
+    """1. The step's output."""
     assert model == project / "models" / "model.p"
     assert model.stat().st_size > 0
 
@@ -85,7 +83,7 @@ def test_every_frame_of_every_recording_is_labelled(fitted, grouped):
 def test_the_syllables_are_within_the_cap(fitted):
     """3. The model may not invent a syllable it was not allowed.
 
-    ``max_states`` is what cell 17 set. A label at or past it would mean the
+    ``max_states`` is what the ``model`` section set. A label at or past it would mean the
     labels and the transition matrix disagree about how many syllables exist.
     """
     labelled = np.concatenate(
@@ -115,8 +113,8 @@ def test_the_opening_frames_are_left_unlabelled(fitted):
         assert (labels[nlags:] >= 0).all(), uuid
 
 
-def test_the_fit_used_the_parameters_cell_17_set(fitted):
-    """5. The contract between cell 17 and this one.
+def test_the_fit_used_the_parameters_the_model_section_set(fitted):
+    """5. The contract between config.yaml's ``model`` section and the fit.
 
     The model records what it ran with, which is the only way to tell a
     configuration that was read from one that was silently defaulted.
@@ -129,14 +127,24 @@ def test_the_fit_used_the_parameters_cell_17_set(fitted):
     assert parameters["nlags"] > 0
 
 
-def test_leaving_kappa_unset_means_the_length_of_the_data(fitted):
-    """6. What ``kappa = None`` resolves to.
+def test_leaving_kappa_unset_aims_for_the_changepoints(fitted, project):
+    """6. What ``kappa: null`` and ``target_duration: null`` resolve to.
 
-    The notebook says kappa defaults to the number of frames in the dataset.
-    Four recordings of six hundred frames is twenty-four hundred, and that is
-    what the model was fit with.
+    Kappa starts at the number of frames in the dataset, four recordings of
+    six hundred frames, and moves after every round toward syllables that last
+    the median time between the changepoints. The fit notes the kappa each
+    round ran with, and the length it aimed for in frames.
     """
-    assert fitted["model_parameters"]["kappa"] == FRAMES * len(RECORDINGS)
+    from moseq2_common.project import Project
+    from moseq2_model.project import target_duration
+
+    rounds = fitted["kappa_history"]
+    assert len(rounds) == MODEL_SETTINGS["num_iter"]
+    assert rounds[0] == FRAMES * len(RECORDINGS)
+    assert len(set(rounds)) > 1, "kappa never moved"
+    run = fitted["run_parameters"]
+    assert run["target_frames"] == pytest.approx(target_duration(Project.at(project)) * run["fps"])
+    assert run["fps"] == pytest.approx(30, abs=1)
 
 
 def test_asking_for_a_robust_model_gets_one(fitted):
@@ -154,7 +162,7 @@ def test_the_model_works_in_the_number_of_components_it_was_given(fitted):
     """8. ``npcs`` reaches the sampler.
 
     The whitening the model applies is sized by the number of components, so
-    it is where a mismatch between cell 17 and the fit would show.
+    it is where a mismatch between the ``model`` section and the fit would show.
     """
     npcs = MODEL_SETTINGS["npcs"]
     whitening = fitted["whitening_parameters"]
@@ -165,7 +173,7 @@ def test_the_model_works_in_the_number_of_components_it_was_given(fitted):
 
 
 def test_the_groups_from_the_index_reach_the_model(fitted, grouped):
-    """9. What cell 10 did has to survive this far.
+    """9. What assigning groups did has to survive this far.
 
     The analysis notebook compares syllable usage between conditions by
     reading the groups off the model. If they arrived as 'default' the

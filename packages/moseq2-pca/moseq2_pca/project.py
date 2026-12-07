@@ -62,10 +62,11 @@ import h5py
 import numpy as np
 
 from moseq2_common import capture, records, report
+from moseq2_common.changepoints import read_changepoints
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
 from moseq2_common.options import Options, read_config, read_settings, save_settings
-from moseq2_common.project import Project, check_not_old, settings_files, step_lock
+from moseq2_common.project import Project, StepStatus, check_not_old, settings_files, step_lock
 from moseq2_common.records import Record, read_record, unchanged
 from moseq2_common.report import Reporter, reporting
 from moseq2_pca import steps
@@ -100,15 +101,6 @@ class ScoresResult:
     scores_file: Path | None
     #: The changepoints file; None when none was written.
     changepoints_file: Path | None
-
-
-@dataclass(frozen=True)
-class StepStatus:
-    #: ``none`` (not run yet), ``current`` (up to date), ``stale`` (out of date) or ``blocked`` (waiting for the
-    #: step before it).
-    state: str
-    #: What the GUI says about it.
-    text: str
 
 
 # ------------------------------------------------------------------------------- sessions and records
@@ -575,11 +567,9 @@ def _scores_results(project: Project) -> dict:
     scores_file, changepoints_file = _scores_path(project), _changepoints_path(project)
     if not scores_file.is_file() or not changepoints_file.is_file():
         return {}
-    with h5py.File(changepoints_file, "r") as f:
-        changes = {uuid: f["cps"][uuid][()].reshape(-1) for uuid in f.get("cps", {})}
-        rates = {uuid: float(f["cps"][uuid].attrs.get("fps", 0)) for uuid in f.get("cps", {})}
-        shared = float(f["metadata/fps"][()]) if "metadata/fps" in f else None
-    durations = np.concatenate([np.diff(c) for c in changes.values()]) if changes else np.array([])
+    found = read_changepoints(changepoints_file)
+    changes = found.times
+    durations = found.durations()
     if durations.size == 0:
         return {}
     hist, _ = np.histogram(durations, bins=DURATION_EDGES)
@@ -591,7 +581,7 @@ def _scores_results(project: Project) -> dict:
     if not candidates:
         return results
     uuid = candidates[0]
-    rate = rates.get(uuid) or shared or 30.0
+    rate = found.rate_of(uuid) or 30.0
     with h5py.File(scores_file, "r") as f:
         scores = f["scores"][uuid][()]
     window = int(min(len(scores), round(EXAMPLE_SECONDS * rate)))

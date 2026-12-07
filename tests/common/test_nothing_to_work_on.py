@@ -75,6 +75,10 @@ MOSEQ2 = [
     (["standalone", "train-pca"], ["Name at least one extraction", "--files-from"]),
     (["standalone", "scores-and-changepoints"], ["--pca-file"]),
     (["standalone", "clip-scores"], ["SCORES_FILE", "_pca/pca_scores.h5"]),
+    (["fit-model"], ["`moseq2 fit-model` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
+    (["standalone", "fit-model"], ["SCORES", "PC scores", "_pca/pca_scores.h5"]),
+    (["standalone", "apply-model"], ["MODEL", "models/model.p"]),
+    (["standalone", "count-frames"], ["SCORES", "PC scores", "_pca/pca_scores.h5"]),
 ]
 
 
@@ -100,26 +104,14 @@ def test_standalone_scores_without_components_say_which_option_takes_them(empty)
     assert written(empty) == ["results.h5"]
 
 
-# ---------------------------------------------------------------- moseq2-model
+def test_standalone_apply_model_given_a_model_says_what_scores_it_needs(empty):
+    (empty / "model.p").write_bytes(b"0")
 
-MODEL = [
-    ("count-frames", [], ["INPUT_FILE", "PC scores", "_pca/pca_scores.h5"]),
-    ("learn-model", [], ["INPUT_FILE", "PC scores", "_pca/pca_scores.h5"]),
-    ("learn-model", ["scores.h5"], ["DEST_FILE", "models/model.p"]),
-    ("apply-model", [], ["MODEL_FILE", "models/model.p"]),
-    ("kappa-scan", [], ["INPUT_FILE", "PC scores", "_pca/pca_scores.h5"]),
-]
+    message = stops(run("app", ["standalone", "apply-model", str(empty / "model.p")]))
 
-
-@pytest.mark.parametrize("command, args, expected", MODEL, ids=[" ".join([c, *a]) for c, a, _ in MODEL])
-def test_model_commands_missing_an_argument_say_what_it_is(empty, command, args, expected):
-    for arg in args:  # an argument given must exist
-        with h5py.File(empty / arg, "w"):
-            pass
-    message = stops(run("model", [command, *args]))
-    for text in expected:
+    for text in ("SCORES", "PC scores", "_pca/pca_scores.h5"):
         assert text in message, (text, message)
-    assert written(empty) == sorted(args)
+    assert written(empty) == ["model.p"]
 
 
 # ---------------------------------------------------------------- moseq2-viz
@@ -133,7 +125,7 @@ VIZ = [
     ("make-crowd-movies", [], ["MODEL_PATH", "models/model.p"]),
     ("plot-transition-graph", [], ["MODEL_FIT", "models/model.p"]),
     ("plot-stats", [], ["MODEL_FIT", "models/model.p"]),
-    ("get-best-model", [], ["MODEL_DIR", "kappa-scan"]),
+    ("get-best-model", [], ["MODEL_DIR", "`moseq2 fit-model`"]),
 ]
 
 

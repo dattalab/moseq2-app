@@ -13,19 +13,19 @@ command line left the index without them, so ``make-df`` stopped), extracting
 again, which lists the sessions again, keeps the scores and the groups (1.5.0's
 aggregation rewrote the index), the scores read the components the project
 records, and no step run without settings typed writes ``config.yaml`` (1.5.0's
-PCA steps wrote their output paths into it). The viz commands and ``learn-model``, ``apply-model`` and ``kappa-scan``
-take their sessions from the project (``--project-file``, by default the
-working folder's ``moseq2-project.yaml``), and a viz command run outside a
-project stops, naming the folder it looked in.
-A kappa-scan fit runs from its job settings file and never writes the
-bookkeeping file. The notebook's functions take the project folder and read
-the bookkeeping file on every call, and a step GUI reads it at every run.
+PCA steps wrote their output paths into it). The viz commands take their
+sessions from the project (``--project-file``, by default the working folder's
+``moseq2-project.yaml``), and a viz command run outside a project stops, naming
+the folder it looked in. ``moseq2 fit-model`` fits the project's sessions and
+records its model as the project's; ``moseq2 standalone fit-model`` never
+writes the bookkeeping file. The notebook's functions take the project folder
+and read the bookkeeping file on every call, and a step GUI reads it at every
+run.
 """
 
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
@@ -73,12 +73,6 @@ def moseq2_cli():
     return cli
 
 
-def model_cli():
-    from moseq2_model.cli import cli
-
-    return cli
-
-
 def viz_cli():
     from moseq2_viz.cli import cli
 
@@ -115,8 +109,8 @@ def cli_project(tmp_path_factory, raw_sessions):
     pca_dir = root / "_pca"
     for command in ("train-pca", "scores-and-changepoints"):
         ok(moseq2_cli(), command, "--cores", 1, cwd=root)
-    ok(model_cli(), "learn-model", pca_dir / "pca_scores.h5", root / "models" / "model.p", "--num-iter", "5",
-       cwd=root)
+    ok(moseq2_cli(), "fit-model", "--num-iter", "10", cwd=root)
+    assert (pca_dir / "pca_scores.h5").is_file() and (root / "models" / "model.p").is_file()
     return root
 
 
@@ -355,30 +349,18 @@ def test_a_refit_model_is_what_the_analysis_reads(project_copy):
         np.testing.assert_array_equal(got, want)
 
 
-def test_a_kappa_scan_job_writes_no_bookkeeping_file(project_copy, monkeypatch):
-    """Each kappa-scan fit runs from its job file, takes the project's sessions, and writes no bookkeeping."""
-    import moseq2_model.steps as model_steps
-
+def test_a_standalone_fit_writes_no_bookkeeping_file(project_copy):
+    """``moseq2 standalone fit-model``, run in the project folder on the project's scores, reads and writes no
+    project file: the project's model stays the one ``moseq2 fit-model`` made."""
     bookkeeping_before = (project_copy / BOOKKEEPING).read_bytes()
     models = project_copy / "scan"
-    ok(model_cli(), "kappa-scan", project_copy / "_pca" / "pca_scores.h5", models, "--n-models", "2",
-       "--no-get-cmd", cwd=project_copy)
 
-    fits = []
-    monkeypatch.setattr(model_steps, "learn_model_wrapper",
-                        lambda input_file, dest_file, config: fits.append(config.get("index")))
-    commands = [line for line in (models / "train_out.sh").read_text().splitlines()
-                if line.startswith("moseq2-model learn-model ")]
-    assert len(commands) == 2
-    elsewhere = project_copy.parent
-    for line in commands:
-        ok(model_cli(), *shlex.split(line)[1:], cwd=elsewhere)
+    ok(moseq2_cli(), "standalone", "fit-model", "_pca/pca_scores.h5", "-o", models / "model_kappa_100.p",
+       "--config-file", "config.yaml", "--kappa", "100", cwd=project_copy)
 
+    assert (models / "model_kappa_100.p").is_file()
     assert not (models / BOOKKEEPING).exists()
     assert (project_copy / BOOKKEEPING).read_bytes() == bookkeeping_before
-    for index in fits:
-        assert isinstance(index, dict)
-        assert sorted(f["metadata"]["SessionName"] for f in index["files"]) == sorted(RECORDINGS)
 
 
 # ------------------------------------------------------------------ outside a project

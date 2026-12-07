@@ -27,7 +27,7 @@ from moseq2_common.yaml import write_yaml
 
 @pytest.fixture
 def several_models(tmp_path):
-    """A project holding two fitted models, and a third fit by a kappa-scan job, which records nothing.
+    """A project holding two fitted models, and a third fit by `moseq2 standalone fit-model`, which records nothing.
 
     The model files are placeholders: the cell reads no model data, only
     the name on the file.
@@ -101,4 +101,4 @@ def test_a_project_with_no_model_yet_says_how_to_get_one(tmp_path):
         choose_model(str(tmp_path))
     message = str(caught.value)
     assert str(Path(tmp_path) / "moseq2-project.yaml") in message
-    assert "learn-model" in message
+    assert "`moseq2 fit-model`" in message

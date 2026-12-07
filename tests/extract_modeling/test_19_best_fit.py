@@ -16,7 +16,8 @@ The chosen model is recorded as the project's current model in
 two notebooks, and the only one whose output is a decision rather than a file.
 
 With a single model in the folder the comparison is vacuous, so the chain
-fits a second at a kappa far from the first. That is what a user comparing
+fits a second beside it with ``moseq2 standalone fit-model``, holding kappa at
+100, far from where the project's fit took it. That is what a user comparing
 kappas would have in front of them.
 """
 
@@ -31,7 +32,8 @@ import pytest
 
 from moseq2_viz.gui import get_best_fit_model
 
-from conftest import SECOND_KAPPA
+#: The kappa the second model is held at, so the comparison has a real choice to make.
+SECOND_KAPPA = 100
 
 #: The objectives the notebook names. The first is the default; the comment
 #: in the cell says to switch to the third when choosing a final model.
@@ -41,6 +43,31 @@ DEFAULT_OBJECTIVE = OBJECTIVES[0]
 
 #: Written beside the models, one row per model compared.
 STATS = "model_kappa_scan_stats.csv"
+
+
+@pytest.fixture(scope="session")
+def two_models(project, configured, model):
+    """A second model beside the project's, fit by ``moseq2 standalone fit-model`` on the same scores with the same
+    ``model`` section, but with kappa held at ``SECOND_KAPPA``."""
+    import os
+
+    from click.testing import CliRunner
+
+    from moseq2_app.cli import cli
+
+    second = model.parent / f"model_kappa_{SECOND_KAPPA}.p"
+    before = os.getcwd()
+    os.chdir(project)
+    try:
+        result = CliRunner().invoke(
+            cli, ["standalone", "fit-model", "_pca/pca_scores.h5", "-o", str(second), "--config-file",
+                  str(configured), "--kappa", str(SECOND_KAPPA)], prog_name="moseq2")
+    finally:
+        os.chdir(before)
+    if result.exit_code != 0:
+        raise RuntimeError(f"`moseq2 standalone fit-model` exited {result.exit_code}: {result.output}") \
+            from result.exception
+    return {"model.p": model, second.name: second}
 
 
 @pytest.fixture(scope="session")
@@ -77,9 +104,11 @@ def test_both_models_were_compared(comparison, two_models, project):
 
     assert len(stats) == len(two_models)
     assert sorted(stats["file_name"]) == sorted(str(p) for p in two_models.values())
-    assert sorted(stats["model_kappa"]) == sorted(
-        [float(SECOND_KAPPA), float(2400)]
-    )
+    import joblib
+
+    kappas = {str(path): float(joblib.load(path)["model_parameters"]["kappa"]) for path in two_models.values()}
+    assert kappas[str(two_models[f"model_kappa_{SECOND_KAPPA}.p"])] == SECOND_KAPPA
+    assert sorted(stats["model_kappa"]) == pytest.approx(sorted(kappas.values()))
 
 
 def test_each_model_is_measured_against_the_changepoints(comparison, project):
