@@ -1,6 +1,6 @@
 import click
 from pathlib import Path
-from moseq2_app.steps import train_flip_classifier
+from moseq2_app.steps import train_flip_classifier_from_files
 from moseq2_common.options import ConfigFileError
 from moseq2_common.project import OldProjectError
 
@@ -28,7 +28,7 @@ def main(data_index_path, prefix, classifier_type, config_file):
     print(f"Training {classifier_type} classifier")
     try:
         # each session cleaned as extraction cleans its recording, or with extraction's defaults
-        train_flip_classifier(
+        train_flip_classifier_from_files(
             data_index_path,
             Path(data_index_path).with_name(f"{prefix}{classifier_type}_flip_classifier.p"),
             config_file,

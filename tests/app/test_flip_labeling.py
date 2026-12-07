@@ -1,17 +1,19 @@
 """Labeling frames and training a flip classifier, as the notebook does it.
 
-The Flip-Classifier-Training notebook opens a labeling widget on the
-``aggregate_results/`` folder the extraction notebook wrote. A user picks a
-session, moves to a frame, clicks Start Range, steps Forward, and clicks
-Facing Left or Facing Right. The widget holds each finished range until the
-user clicks Save Labels or runs the save cell, which writes them to
-``flip-training-frame-ranges.p`` beside that folder. The training cell trains a
-classifier on the frames the file names, each session's cleaned with the
-settings its recording is extracted with, from the extraction config.
+The Flip-Classifier-Training notebook runs in the project folder and opens a
+labeling widget on the project's extractions. A user picks a session, moves
+to a frame, clicks Start Range, steps Forward, and clicks Facing Left or
+Facing Right. The widget holds each finished range until the user clicks Save
+Labels or runs the save cell, which writes them to
+``flip-training-frame-ranges.p`` in the project folder. The training cell
+trains a classifier on the frames the file names, each session's cleaned with
+the settings its recording is extracted with, from the project's config.yaml,
+and saves it in the project folder.
 
-These tests run the notebook's own cells, with only the three paths a user
-types replaced, against the extraction chain's output copied into the test's
-own folder. The cells that would change the extractions in place are not run.
+These tests run the notebook's own cells in a copy of the extraction chain's
+project: its config.yaml, its sessions as extraction listed them, and their
+extractions. The cells that would change the extractions in place are not
+run.
 """
 
 from __future__ import annotations
@@ -48,55 +50,31 @@ def press(button):
     button._process_event(None)
 
 
-def fill_in(source, **paths):
-    """``source`` with the value of each named assignment replaced by its path,
-    which is how a user fills in the placeholder paths before running a cell."""
-    for name, value in paths.items():
-        # a function, not a string: re.subn reads a replacement string as a
-        # template and turns each escaped backslash in the repr back into one
-        assignment = f"{name} = {str(value)!r}"
-        source, count = re.subn(
-            rf"^{name} = .*$", lambda _: assignment, source, flags=re.MULTILINE
-        )
-        assert count == 1, f"the cell no longer assigns {name}"
-    return source
-
-
-def run_cell(number, namespace, **paths):
-    """Run one of the notebook's code cells in ``namespace``, its ``paths`` filled in."""
-    exec(fill_in(code_cell(NOTEBOOK, number), **paths), namespace)
+def run_cell(number, namespace):
+    """Run one of the notebook's code cells in ``namespace``, in the working folder."""
+    exec(code_cell(NOTEBOOK, number), namespace)
     return namespace
 
 
-def test_a_windows_path_is_filled_in_as_typed():
-    """On Windows every path holds backslashes, which must reach the cell as written."""
-    path = r"C:\Users\runneradmin\AppData\Local\Temp\project0\config.yaml"
-    namespace = {}
-    exec(fill_in("config_path = ''\n", config_path=path), namespace)
-    assert namespace["config_path"] == path
-
-
-def open_notebook(tmp_path, configured):
+def open_notebook():
     """Run the notebook's first two cells in a fresh namespace, as after a restart."""
-    namespace = run_cell(
-        SETUP,
-        {},
-        config_path=configured,
-        input_dir=tmp_path / "aggregate_results",
-        model_path=tmp_path / "flip-classifier.pkl",
-    )
+    namespace = run_cell(SETUP, {})
     run_cell(SHOW, namespace)
     return namespace
 
 
 @pytest.fixture
-def notebook(tmp_path, aggregated, configured):
-    """The notebook after its first cell, pointed at a copy of the extractions."""
+def notebook(tmp_path, monkeypatch, aggregated, bookkeeping_as_aggregated, configured):
+    """The notebook after its first two cells, opened in ``tmp_path``: a copy of the chain's project with its
+    config.yaml, its sessions as extraction listed them and their extractions."""
     import panel as pn
 
     pn.extension()
     shutil.copytree(aggregated.parent / "aggregate_results", tmp_path / "aggregate_results")
-    return open_notebook(tmp_path, configured)
+    shutil.copy2(bookkeeping_as_aggregated, tmp_path / "moseq2-project.yaml")
+    shutil.copy2(configured, tmp_path / "config.yaml")
+    monkeypatch.chdir(tmp_path)
+    return open_notebook()
 
 
 def label(widget, session, start, stop, left):
@@ -132,7 +110,7 @@ def test_labeled_ranges_reach_the_trained_classifier(notebook, tmp_path):
 
     with h5py.File(widget.sessions[sessions[0]], "r") as f:
         frames = f["frames"][:20]
-    flips = get_flips(frames, flip_file=str(tmp_path / "flip-classifier.pkl"))
+    flips = get_flips(frames, flip_file=str(tmp_path / "flip_classifier_trained.pkl"))
     assert flips.shape == (20,)
 
 
@@ -218,8 +196,7 @@ def test_flip_training_cleans_frames_as_extraction_does(notebook, tmp_path, conf
     config = dict(whole["extract"])
     if front_end == "notebook":
         config.update(CLEANING)
-        notebook["config_path"] = str(tmp_path / "config.yaml")
-        write_yaml({**whole, "extract": config}, notebook["config_path"])
+        write_yaml({**whole, "extract": config}, str(tmp_path / "config.yaml"))
         run_cell(TRAIN, notebook)
     elif front_end == "script_config_file":
         config.update(CLEANING)
@@ -295,7 +272,7 @@ def test_saved_labels_are_back_after_a_restart(notebook, tmp_path, configured):
     before = saved_ranges(widget)
     assert before == {sessions[0]: [(False, 10, 40)], sessions[-1]: [(True, 100, 120)]}
 
-    restarted = open_notebook(tmp_path, configured)
+    restarted = open_notebook()
     widget = restarted["FF"]
     assert widget.curr_total_selected_frames == 50
     assert len(widget.selected_ranges.options) == 2
@@ -318,7 +295,7 @@ def test_an_unsaved_range_is_not_written(notebook, tmp_path, configured):
     label(widget, sessions[0], 50, 60, left=True)
     assert saved_ranges(widget) == {sessions[0]: [(False, 10, 40)]}
 
-    widget = open_notebook(tmp_path, configured)["FF"]
+    widget = open_notebook()["FF"]
     assert widget.curr_total_selected_frames == 30
     assert saved_ranges(widget) == {sessions[0]: [(False, 10, 40)]}
 
@@ -378,7 +355,7 @@ def test_ranges_for_a_session_no_longer_shown_are_named(notebook, tmp_path, conf
     with open(widget.training_data_path, "wb") as f:
         pickle.dump((paths, ranges), f)
 
-    widget = open_notebook(tmp_path, configured)["FF"]
+    widget = open_notebook()["FF"]
     printed = capsys.readouterr().out
     assert "gone_results_00.h5" in printed
     assert str(gone) in printed
@@ -406,9 +383,7 @@ def test_training_cleans_with_the_config_parameters(notebook, tmp_path, configur
 
     config = yaml.safe_load(configured.read_text())
     config["extract"]["cable_filter_iters"] = 2
-    eroding = tmp_path / "config.yaml"
-    eroding.write_text(yaml.safe_dump(config))
-    notebook["config_path"] = str(eroding)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
 
     widget = notebook["FF"]
     session = list(widget.sessions)[0]
@@ -564,7 +539,7 @@ def test_flip_labels_for_a_flipped_extraction_are_not_attached(notebook, tmp_pat
     with h5py.File(h5, "a") as f:
         _note_flip_correction(f, classifier, {"chunk_size": 4000, "chunk_overlap": 0, "smoothing": 51})
 
-    widget = open_notebook(tmp_path, configured)["FF"]
+    widget = open_notebook()["FF"]
     assert widget.curr_total_selected_frames == 0, "ranges for the unflipped frames were attached"
     flipped_on = datetime.fromisoformat(run_of(h5)["flip_corrected"]).strftime("%Y-%m-%d %H:%M")
     assert f"and {h5} was flipped by a flip classifier on {flipped_on}." in html.unescape(
@@ -592,7 +567,7 @@ def test_flip_labels_for_a_changed_extraction_are_not_attached_silently(notebook
     labelled_on = extracted_on(h5)
     extracted_again(h5)
 
-    reopened = open_notebook(tmp_path, configured)
+    reopened = open_notebook()
     widget = reopened["FF"]
     assert widget.curr_total_selected_frames == 0, "ranges for the old frames were attached"
     shown = widget.labels_check.object
@@ -608,7 +583,7 @@ def test_flip_labels_for_a_changed_extraction_are_not_attached_silently(notebook
         run_cell(SAVE, reopened)
     assert labels.read_bytes() == kept
 
-    reopened = open_notebook(tmp_path, configured)
+    reopened = open_notebook()
     widget = reopened["FF"]
     choice = {b.name: b for b in widget.show().select(pn.widgets.Button)}
     press(choice["Wipe labels and continue"])

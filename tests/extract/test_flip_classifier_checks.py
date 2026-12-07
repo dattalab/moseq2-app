@@ -38,7 +38,7 @@ from moseq2_extract.options import ExtractOptions
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory):
     """A classifier trained on 20 x 20 frames, cleaned with extraction's default settings."""
-    from moseq2_app.steps import train_flip_classifier
+    from moseq2_app.steps import train_flip_classifier_from_files
 
     root = tmp_path_factory.mktemp("flip")
     rng = np.random.default_rng(0)
@@ -51,7 +51,7 @@ def trained(tmp_path_factory):
     index = root / "flip-training-frame-ranges.p"
     with index.open("wb") as f:
         pickle.dump(({"session": str(session)}, {"session": [(False, range(0, 30))]}), f)
-    return str(train_flip_classifier(str(index), str(root / "flip.p")).classifier)
+    return str(train_flip_classifier_from_files(str(index), str(root / "flip.p")).classifier)
 
 
 def settings(**changes):
