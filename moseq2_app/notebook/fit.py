@@ -1,0 +1,368 @@
+"""Step 7, Fit model, as a GUI: whether the model is up to date, its results, the target syllable length, and
+where fitting runs.
+
+``fit_model()`` opens it on the project in the notebook's folder. Opening it
+reads the project and writes nothing: "Status" is
+``moseq2_app.status.step_status`` (not run yet, up to date, out of date and why,
+waiting for Scores and changepoints while that is not up to date, or how far a
+running fit has got, W43); "Results", once there is a model, what
+``moseq2_model.project.fit_results`` gives: how many syllables cover 99% of the
+frames, how long syllables last, a few seconds of one recording as a syllable
+strip and how often each syllable is used. "The model" holds the target
+syllable length, which starts at the median time between the changepoints;
+"Where it runs" and "More settings" show the project's saved settings, each
+declared once, with its control, in ``moseq2_model.options``.
+
+Pressing the button starts ``moseq2_model.project.start`` with the settings
+changed on the page, which it saves first, as ``moseq2 fit-model`` saves the
+options typed. A target left at the changepoints' median is not saved, so the
+fit keeps aiming for whatever their median is when it runs. The fit runs
+outside the notebook's kernel, in a child process of its own on this computer
+or as a SLURM job, so closing the notebook or restarting its kernel leaves it
+running (W44). While the page shows a fit running, it asks every few seconds
+(``poll``) where the fit stands (``moseq2_model.project.fit_run``): its round,
+with a bar, and the fit's latest line about syllable length. Stop ends it
+(``moseq2_model.project.stop``) and the model from before is kept (W45). When
+the fit ends, every GUI open on the project reads it again, so the results and
+the later steps' status follow.
+
+A GUI opened while a fit is queued or running follows it, wherever it was
+started; one opened after the latest fit died (killed for memory, a cluster
+job that failed) shows why in its problem panel, with the fix (W46, W12 to
+W14).
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
+from moseq2_common import capture
+from moseq2_common.computing import available_cores
+from moseq2_common.errors import ExpectedError
+from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
+from moseq2_common.project import Project
+from moseq2_model.options import MODEL_STAGE, FitComputing, FitOptions
+
+__all__ = ["FitWidget", "fit_model"]
+
+#: The settings each section shows: the model's, where it runs, then the folded ones.
+THE_MODEL = ("target_duration",)
+WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time", "gpus")
+MORE_SETTINGS = ("num_iter", "robust")
+
+#: What "Where it runs" says under its title (W44).
+RUNS_APART = ("Fitting runs apart from this notebook: closing it or restarting its kernel leaves the fit running, "
+              "and this step picks it up again when you run the cell.")
+
+#: The choices of a cluster fit's time per job: from the frames and rounds (``auto``), or hours (Claude's drafts).
+WALL_TIMES = (("auto", "From the recordings and rounds"), (2, "2 hours"), (6, "6 hours"), (12, "12 hours"),
+              (24, "24 hours"), (48, "48 hours"))
+
+#: Where a run happens, as the ``run`` trait says it.
+CLUSTER = "the cluster"
+HERE = "this computer"
+
+#: How often, in seconds, ``wait`` asks where the fit stands.
+WAIT_POLL = 0.5
+
+
+def _time_choices(current) -> list[dict]:
+    """The time per job's choices (``WALL_TIMES``), with ``current`` (as the control shows it) added when they
+    lack it."""
+    choices = [{"value": value, "label": label} for value, label in WALL_TIMES]
+    if current is not None and all(choice["value"] != current for choice in choices):
+        if not isinstance(current, (int, float)):
+            label = str(current)
+        else:
+            label = "1 hour" if current == 1 else f"{current:g} hours"
+        choices.append({"value": current, "label": label})
+    return choices
+
+
+def _hint(median: float | None) -> str:
+    """The note under the target syllable length: where its starting value comes from (the prototype's)."""
+    if median is None:
+        return ""
+    return f"From Scores and changepoints: the mouse switches movement about every {median:.1f} s."
+
+
+def _changepoints_median(project: Project) -> float | None:
+    """The median time between the project's changepoints, in seconds; None when it has none that can be read."""
+    from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path
+    from moseq2_common.changepoints import read_changepoints
+
+    try:
+        stored = load(project).pca.get("changepoints")
+    except BookkeepingError:
+        stored = None
+    path = Path(resolve_path(project, stored)) if stored else Path(project.folder) / "_pca" / "changepoints.h5"
+    try:
+        return read_changepoints(path).median() if path.is_file() else None
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+class FitWidget(RunningStep):
+    """The Fit model step's GUI (module docstring)."""
+
+    STEP = "fit-model"
+    PHASE = "modeling"
+    _esm = static_text("kit.js", "steps.js", "fit.js")
+
+    def __init__(self, project: Project | None = None):
+        super().__init__(project)
+        self.refresh()
+
+    # ---- reading the project
+    def _labels(self) -> dict:
+        from moseq2_common.bookkeeping import load
+
+        try:
+            keys = list(load(self.project).sessions)
+        except Exception:  # noqa: BLE001 -- a project that lists no sessions yet names none
+            keys = []
+        return session_labels(keys)
+
+    def _read_settings(self) -> tuple[dict, list]:
+        """The saved settings as the controls show them, and the sections showing them."""
+        from moseq2_model import project as model
+
+        config = self.project.config_file
+        computing = FitComputing.resolve(read_settings(config, FitComputing, stage_classes=()))
+        if computing.cores is None:
+            computing = FitComputing.resolve(explicit={**computing.as_dict(), "cores": available_cores()})
+        opts = FitOptions.resolve(read_settings(config, FitOptions, stage_classes=MODEL_STAGE))
+        median = _changepoints_median(self.project)
+        saved = {**to_gui(computing, WHERE_IT_RUNS), **to_gui(opts, THE_MODEL + MORE_SETTINGS)}
+        if saved["target_duration"] is None and median is not None:
+            saved["target_duration"] = round(median, 2)
+
+        target, = gui_fields(FitOptions, THE_MODEL, saved)
+        hint = _hint(median)
+        if hint:
+            target["hint"] = hint
+        if opts.kappa is not None:
+            target.update(note=model.kappa_line(self.project, opts.kappa), note_warn=True)
+
+        # the time per job's choices are this step's (WALL_TIMES), with the saved time added when they lack it
+        where = gui_fields(FitComputing, WHERE_IT_RUNS, {k: v for k, v in saved.items() if k != "wall_time"})
+        cores = available_cores()
+        for field in where:
+            if field["key"] == "cores":
+                field.update(max=cores, unit=f"of {cores}")
+            if field["key"] == "wall_time":
+                field["choices"] = _time_choices(saved.get("wall_time"))
+        more = gui_fields(FitOptions, MORE_SETTINGS, saved)
+        sections = [
+            {"title": "The model", "fields": [target]},
+            {"title": "Where it runs", "note": RUNS_APART, "fields": where},
+            {"title": "More settings", "fold": True, "fields": more},
+        ]
+        return saved, sections
+
+    def _read(self) -> None:
+        from moseq2_app.status import step_status
+        from moseq2_model import project as model
+
+        saved, sections = self._read_settings()
+        self.sections = sections
+        self.saved = saved
+        labels = self._labels()
+        name = lambda key: labels.get(key, key)  # noqa: E731
+        state = step_status(self.project, self.STEP, label=name)
+        self.status = {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
+        results = model.fit_results(self.project)
+        if results.get("strip"):
+            results["strip"] = {**results["strip"], "session": name(results["strip"]["session"])}
+        self.results = results
+        self._pick_up()
+
+    def _pick_up(self) -> None:
+        """When nothing has run in this GUI yet, show the project's latest fit: while it is queued or running, as a
+        run going on; when it died, as a run that failed, with why in the problem panel."""
+        from moseq2_model import project as model
+
+        with self._lock:
+            if self.run.get("state") != "idle" or not self._finished.is_set():
+                return
+        fit = model.fit_run(self.project)
+        if fit is None or not (fit.live or fit.state == "failed"):
+            return
+        with self._lock:
+            if self.run.get("state") != "idle":
+                return
+            if fit.live:
+                self._show(fit)
+            else:
+                self.run = {"state": "failed", "where": self._place(fit), "items": {}, "finished_at": ""}
+        if not fit.live and fit.problem is not None:
+            self.report_problem(fit.problem)
+
+    # ---- following a fit
+    @staticmethod
+    def _place(fit) -> str:
+        return CLUSTER if fit.job_id else HERE
+
+    def _stage(self) -> str:
+        """The fit's latest line about how long syllables last, from its progress file; empty before the first."""
+        from moseq2_common.report import read_progress
+        from moseq2_model import project as model
+        from moseq2_model.train.util import FIT_BAR
+
+        progress = read_progress(Path(self.project.folder) / model.PROGRESS_FILE) or {}
+        stage = str(progress.get("stage") or "")
+        return "" if stage == FIT_BAR else stage
+
+    def _show(self, fit) -> None:
+        """Show the live fit ``fit``: the run going on, and the status saying how far it has got."""
+        from moseq2_app.status import fit_running_text
+
+        self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
+                    "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {}}
+        self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}
+
+    def _following(self) -> bool:
+        """Whether this GUI shows a fit going on that its start has handed over (nothing is still starting)."""
+        with self._lock:
+            return self.run.get("state") == "running" and self._finished.is_set()
+
+    def poll(self) -> None:
+        """Read where the fit shown stands and show it; the page asks every few seconds while it shows one running.
+        When the fit has ended, every GUI open on the project reads it again."""
+        if not self._following():
+            return
+        from moseq2_model import project as model
+
+        fit = model.fit_run(self.project)
+        if fit is not None and fit.live:
+            with self._lock:
+                self._show(fit)
+            return
+        self._show_end(fit)
+
+    def _on_poll(self, _content: Mapping) -> None:
+        self.poll()
+
+    def _show_end(self, fit) -> None:
+        """Show the fit ``fit`` as it ended: finished, stopped (W45) or failed (its problem), then have every GUI
+        open on the project read it again."""
+        with self._lock:
+            run = {"state": "finished", "where": self.run.get("where", HERE), "items": {},
+                   "finished_at": time.strftime("%H:%M")}
+            if fit is None:
+                run["state"] = "idle"
+            elif fit.state == "stopped":
+                run["state"] = "stopped"
+            elif fit.state == "failed":
+                run["state"] = "failed"
+            self.run = run
+        if fit is not None and fit.state == "stopped":
+            self.report_problem(self._stopped(fit))
+        elif fit is not None and fit.state == "failed" and fit.problem is not None:
+            self.report_problem(fit.problem)
+        from moseq2_app.notebook import _state
+
+        _state.changed(self.project)
+
+    def _stopped(self, fit) -> ExpectedError:
+        """W45: what the panel says once the fit ``fit`` is stopped."""
+        from moseq2_model import project as model
+
+        kept = ("The model from before is kept." if (Path(self.project.folder) / model.MODEL_FILE).is_file()
+                else "There was no model before.")
+        return ExpectedError(f"Stopped at {time.strftime('%H:%M')}, at round {fit.done or 0} of {fit.total}. {kept}",
+                             fix="press Fit the model to start again.")
+
+    def stop(self) -> None:
+        """Stop the fit: one going on, at once (``moseq2_model.project.stop``); one still starting, as soon as it
+        has started."""
+        if not self._following():
+            super().stop()
+            return
+        self._stop_fit()
+
+    def _stop_fit(self) -> None:
+        from moseq2_model import project as model
+
+        fit = model.stop(self.project)
+        if fit is None:  # it ended before the stop reached it
+            self._show_end(model.fit_run(self.project))
+            return
+        self._show_end(fit if fit.state == "stopped" else _as_stopped(fit))
+
+    def wait(self, timeout: float | None = None) -> dict:
+        """Wait for the fit to end (or ``timeout`` seconds), following it as the page does; the ``run`` dict."""
+        end = None if timeout is None else time.monotonic() + timeout
+        self._finished.wait(timeout)
+        while self._following() and (end is None or time.monotonic() < end):
+            self.poll()
+            if self._following():
+                time.sleep(WAIT_POLL)
+        with self._lock:
+            return dict(self.run)
+
+    # ---- starting
+    def start(self, settings: Mapping | None = None) -> None:
+        """Start a fit with ``settings`` (as the button sends them); ignored while this GUI shows one going on."""
+        with self._lock:
+            if self.run.get("state") == "running":
+                return
+        super().start(settings)
+
+    def _where(self, settings: Mapping) -> str:
+        cluster_type = settings.get("cluster_type", self.saved.get("cluster_type"))
+        return CLUSTER if cluster_type == "slurm" else HERE
+
+    def _typed(self, settings: Mapping) -> dict:
+        """The settings the page changed from the saved ones, in their own form. A dropdown sends its choice as
+        text ("6"), so each is first matched back to the choice's own value (6 hours, not "6", which SLURM would
+        read as minutes)."""
+        choices = {field["key"]: field["choices"] for section in self.sections for field in section["fields"]
+                   if field["type"] == "choice"}
+
+        def own(key, value):
+            return next((choice["value"] for choice in choices.get(key, ()) if str(choice["value"]) == str(value)),
+                        value)
+
+        settings = {key: own(key, value) for key, value in settings.items()}
+        changed = {key: value for key, value in settings.items() if key in self.saved and self.saved[key] != value}
+        return {**from_gui(FitComputing, {k: v for k, v in changed.items() if k in WHERE_IT_RUNS}),
+                **from_gui(FitOptions, {k: v for k, v in changed.items() if k in THE_MODEL + MORE_SETTINGS})}
+
+    def _work(self, settings: Mapping, reporter):
+        from moseq2_model import project as model
+
+        return model.start(self.project, settings=self._typed(settings), reporter=reporter)
+
+    def _finish(self, outcome: capture.Outcome) -> dict:
+        run = super()._finish(outcome)
+        fit = outcome.value
+        if outcome.error is not None or fit is None:
+            return run
+        if fit.live:
+            with self._lock:
+                self._show(fit)
+                run = dict(self.run)
+            if self._stopping.is_set():  # Stop was pressed while the fit was starting
+                self._stop_fit()
+                with self._lock:
+                    return dict(self.run)
+            return run
+        self._show_end(fit)
+        with self._lock:
+            return dict(self.run)
+
+
+def _as_stopped(fit):
+    """``fit`` (as ``stop`` found it, queued or running) as the stop leaves it."""
+    from dataclasses import replace
+
+    return replace(fit, state="stopped")
+
+
+def fit_model() -> FitWidget:
+    """Open Fit model: whether it's up to date, its results, the target syllable length, and where it runs."""
+    return FitWidget()
