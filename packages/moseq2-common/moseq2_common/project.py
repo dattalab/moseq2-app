@@ -21,7 +21,7 @@ copied elsewhere still finds them.
 Groups are a setting: ``config.yaml``'s top-level ``groups`` maps each session
 key to its group, and its ``exclude`` lists the sessions every step after
 extraction leaves out. ``write_groups`` is their one writer, used by
-``add-group`` and the notebook's group widget. A key in ``groups``, ``exclude``
+``moseq2 assign-groups`` and the notebook's Assign groups step. A key in ``groups``, ``exclude``
 or ``session_config.yaml`` that names no session of the project is a warning
 (``check_session_names``), never an error.
 
@@ -257,8 +257,8 @@ def read_groups(project: Project) -> dict[str, str]:
     if not isinstance(groups, Mapping):
         raise ConfigFileError(
             f"{project.config_file}'s `groups` holds {type(groups).__name__}, not one `session: group` line per "
-            "session. Correct it, or delete it and set the groups again with the notebook's group widget or "
-            "`moseq2-viz add-group`."
+            "session. Correct it, or delete it and set the groups again with `moseq2 assign-groups` (or the "
+            "notebook's Assign groups step)."
         )
     return {str(key): str(value) for key, value in groups.items()}
 
@@ -407,7 +407,8 @@ LOCK_FOLDER = ".moseq2"
 
 #: Each step as messages name it.
 _STEP_NAMES = {"extract": "Extract", "check-extractions": "Extraction diagnostics", "train-pca": "Train PCA",
-               "scores-and-changepoints": "Scores and changepoints", "fit-model": "Fit model"}
+               "scores-and-changepoints": "Scores and changepoints", "fit-model": "Fit model",
+               "analyze": "Analysis"}
 
 #: Where a run was started, as ``step_lock``'s ``where`` gives it, in a message's words.
 _STARTED_WHERE = {"notebook": "in another notebook", "command line": "on the command line",

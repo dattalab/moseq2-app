@@ -2,7 +2,7 @@
 
     stats_df = pd.read_parquet(made.stats_file)
 
-``make-df``'s step, run in cell 4, writes these beside the table:
+``moseq2 analyze`` writes these beside cell 4's table:
 ``compute_behavioral_statistics`` grouped by group and uuid, syllables
 numbered by usage, usage as a share of each session. The cell reads them;
 its comment shows a user how to compute them grouped another way.

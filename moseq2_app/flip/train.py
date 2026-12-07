@@ -58,7 +58,7 @@ def default_classifier_path(project: Project) -> Path:
 
 def _load_frame_ranges(data_index_path: Path):
     """The saved frame ranges: ({session: .h5 path}, {session: [(left, frames), ...]}). What they were made
-    for is in their record beside the file (``moseq2_app.labels``), the labeling widget's to check."""
+    for is in their record beside the file (``moseq2_viz.labels``), the labeling widget's to check."""
     if not data_index_path.exists():
         raise FileNotFoundError(
             f"No saved flip labels at {data_index_path}: the file does not exist. "

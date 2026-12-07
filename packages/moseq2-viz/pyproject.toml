@@ -74,9 +74,6 @@ dependencies = [
 # build, so it stays opt-in.
 graphviz = ["pygraphviz"]
 
-[project.scripts]
-moseq2-viz = "moseq2_viz.cli:cli"
-
 [build-system]
 requires = ["pdm-backend"]
 build-backend = "pdm.backend"

@@ -3,8 +3,8 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the ``moseq2-viz`` program, ``moseq2 print-record``,
-``find-roi``, ``train-pca``, ``scores-and-changepoints`` and ``fit-model``, Setup (``moseq2 setup`` and
+beside it. ``moseq2 print-record``, ``find-roi``, ``train-pca``,
+``scores-and-changepoints``, ``fit-model`` and ``analyze``, Setup (``moseq2 setup`` and
 ``moseq2_extract.project.set_up``, which the notebook's Setup step calls), the
 project layer's config and flip-classifier writers and the notebooks' project
 cell (``moseq2_app.project.start``) stop on one before doing anything, naming
@@ -106,16 +106,14 @@ def working_in(folder):
 
 def _groups():
     from moseq2_app.cli import cli as moseq2
-    from moseq2_viz.cli import cli as viz
 
-    return {"moseq2": moseq2, "moseq2-viz": viz}
+    return {"moseq2": moseq2}
 
 
-#: The ``moseq2`` commands run here: ``print-record``, which every program has. Its steps are checked on their
-#: own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``, ``fit-model``), and
-#: ``moseq2 standalone``
-#: reads no project.
-MOSEQ2_COMMANDS = ("print-record",)
+#: The ``moseq2`` commands run here with only what they require: ``print-record`` and ``analyze``. The other
+#: steps are checked on their own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``,
+#: ``fit-model``), and ``moseq2 standalone`` reads no project.
+MOSEQ2_COMMANDS = ("analyze", "print-record")
 
 
 def _commands():
@@ -135,11 +133,6 @@ def _value(param: click.Parameter) -> list[str]:
     else:
         value = "x"
     return [value] * (param.nargs if param.nargs > 0 else 1)
-
-
-#: Options given beyond the required ones. Without ``--value``, click rejects add-group's default for it
-#: (``Value must be an iterable``) while parsing, before the command runs.
-EXTRA_ARGUMENTS = {("moseq2-viz", "add-group"): ["--value", "x"]}
 
 
 def required_arguments(command: click.Command) -> list[str]:
@@ -162,8 +155,7 @@ def test_every_command_stops_on_a_1_5_project_and_writes_nothing(tmp_path, progr
     group = _groups()[program]
 
     with working_in(folder):
-        result = CliRunner().invoke(group, [command, *required_arguments(group.commands[command]),
-                                            *EXTRA_ARGUMENTS.get((program, command), [])])
+        result = CliRunner().invoke(group, [command, *required_arguments(group.commands[command])])
 
     file, reason = OLD_KINDS[kind]
     assert result.exit_code != 0, result.output
@@ -228,26 +220,6 @@ def test_the_pca_steps_stop_on_a_1_5_project_and_write_nothing(tmp_path, command
     assert INSTALL_1_5 in result.output, (result.output, result.exception)
     assert f"{file} shows that" in result.output and reason in result.output, result.output
     assert snapshot(folder) == before
-
-
-@pytest.mark.parametrize("option", ["--project-file"])
-def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
-    """A 1.5.0 project named by --project-file stops the command, run from any folder."""
-    from moseq2_viz.cli import cli as viz
-
-    folder = old_project(tmp_path / "project", "progress file")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    before = snapshot(folder)
-
-    with working_in(elsewhere):
-        result = CliRunner().invoke(viz, ["plot-stats", option, str(folder / "moseq2-project.yaml")])
-
-    assert result.exit_code != 0
-    assert INSTALL_1_5 in result.output, result.output
-    assert "progress.yaml shows that" in result.output
-    assert snapshot(folder) == before
-    assert list(elsewhere.iterdir()) == []
 
 
 def test_help_still_answers_in_a_1_5_project(tmp_path):

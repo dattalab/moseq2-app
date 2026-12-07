@@ -21,7 +21,6 @@ import h5py
 import joblib
 import numpy as np
 import pytest
-from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_yaml
 from reporting import CollectingReporter
@@ -214,22 +213,3 @@ def test_an_arena_entry_for_a_recording_not_yet_aggregated_is_not_a_warning(proj
         f"{project / 'session_config.yaml'} names cohort3/elsewhere/depth.avi, which is not a recording in this "
         "project. It is ignored; correct or delete the entry if the recording moved."
     ]
-
-
-def test_add_group_without_value_matches_its_default(project):
-    """``add-group`` with no ``-v`` matches its default value, ``Mouse``, instead of stopping under click 8.5."""
-    from moseq2_viz.cli import cli
-
-    for i, (key, _, _, _) in enumerate(SESSIONS):
-        folder = project / "aggregate_results" / f"s{i}"
-        folder.mkdir(parents=True)
-        with h5py.File(folder / "results.h5", "w") as f:
-            f["metadata/acquisition/SubjectName"] = "Mouse" if i == 0 else "rat"
-            f["metadata/acquisition/SessionName"] = f"s{i}"
-
-    result = CliRunner().invoke(cli, ["add-group", "-k", "SubjectName", "-g", "chosen", "-e",
-                                      "--project-file", str(project / "moseq2-project.yaml")],
-                                catch_exceptions=False)
-
-    assert result.exit_code == 0, result.output
-    assert read_yaml(str(project / "config.yaml"))["groups"] == {**GROUPS, SESSIONS[0][0]: "chosen"}

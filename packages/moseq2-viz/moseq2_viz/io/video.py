@@ -5,10 +5,10 @@ Helper functions for handling crowd movie file writing and video metadata mainte
 import warnings
 import h5py
 from os.path import join
-from tqdm.auto import tqdm
 import multiprocessing as mp
 from functools import partial
 import moseq2_common.video
+from moseq2_common import report
 from moseq2_common.timestamps import frame_rate
 from moseq2_viz.viz import make_crowd_matrix
 from cytoolz.itertoolz import first
@@ -50,10 +50,13 @@ def check_video_parameters(index: dict) -> dict:
 
 
 def write_crowd_movies(
-    sorted_index, config_data, ordering, labels, label_uuids, output_dir
+    sorted_index, config_data, ordering, labels, label_uuids, output_dir, label="Rendering crowd movies"
 ):
     """
-    Create crowd movies for each syllable.
+    Create a crowd movie of each syllable in ``config_data["crowd_syllables"]``, in that order.
+
+    Each movie is written as it is done and advances the step's progress bar by one (``moseq2_common.report``);
+    a stop asked for between movies (``report.checkpoint``) ends the render, the movies done kept.
 
     Args:
     sorted_index (dict): dictionary of sorted index data.
@@ -63,6 +66,10 @@ def write_crowd_movies(
     labels (numpy ndarray): list of syllable usages
     label_uuids (list): list of session uuids each series of labels belongs to.
     output_dir (str): path directory where all the movies are written.
+    label (str): the progress bar's label.
+
+    Returns:
+    (list): the movies written, in order.
     """
     progress_bar = config_data.get("progress_bar", False)
 
@@ -136,25 +143,24 @@ def write_crowd_movies(
         namer=namer,
     )
 
-    # parallel process the crowd movies for all syllables. The workers start
+    # parallel process the crowd movies for all syllables, most used first. The workers start
     # fresh ("spawn", as they always do on macOS and Windows) rather than as
     # forked copies of the caller: a fork copies the threads of JAX and
     # OpenBLAS mid-flight, and with the OpenBLAS SciPy 1.17 bundles the
     # caller's next multithreaded LAPACK call then deadlocks.
-    with mp.get_context("spawn").Pool(config_data.get("processes")) as pool:
-        # Compute crowd matrices
+    syllables = list(config_data["crowd_syllables"])
+    written = []
+    with mp.get_context("spawn").Pool(config_data.get("processes")) as pool, \
+            report.progress(label, len(syllables), unit="syllable") as bar:
+        # Compute crowd matrices; imap hands each movie back in order as soon as it and those before it are done
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return list(
-                tqdm(
-                    filter(
-                        lambda x: x is not None,
-                        pool.imap(make_matrix, config_data["crowd_syllables"]),
-                    ),
-                    desc="Writing crowd movies",
-                    total=len(config_data["crowd_syllables"]),
-                )
-            )
+            for path in pool.imap(make_matrix, syllables):
+                if path is not None:
+                    written.append(path)
+                bar.advance()
+                report.checkpoint()
+    return written
 
 
 def _fname_formatter(syll, format, output_dir, ordering, count):

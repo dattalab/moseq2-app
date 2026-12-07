@@ -1,13 +1,12 @@
 """The settings of each analysis step, declared once.
 
-One class per command. Each field carries its default, its command-line flags,
-its click type and its help text; ``cli.py`` generates the commands' options
-from these classes, and ``steps.py`` takes an instance. The files a step works
-on (the commands' arguments, ``--output-file`` and ``--output-dir``) are not
-settings: they are the steps' arguments and plain options in ``cli.py``.
+One class per step of the file layer (``moseq2_viz.steps``). Each field carries
+its default, its command-line flags, its click type and its help text.
 
 ``CrowdMovieOptions`` reads ``config.yaml``'s ``crowd_movies`` section
-(``CROWD_MOVIE_STAGE``); the other classes have no section.
+(``CROWD_MOVIE_STAGE``); ``moseq2 analyze`` takes its settings as options and saves
+them there. The other classes have no section: ``moseq2 analyze`` draws its
+figures at their defaults.
 """
 
 from __future__ import annotations
@@ -18,31 +17,6 @@ from dataclasses import dataclass
 import click
 
 from moseq2_common.options import Options, option
-
-
-@dataclass(frozen=True, kw_only=True)
-class AddGroupOptions(Options):
-    """``add-group``."""
-
-    key: str = option("SubjectName", "--key", "-k", type=str,
-                      help="metadata field to search for value to match")
-    value: tuple | str = option(("Mouse",), "--value", "-v", type=str, multiple=True, help="Value to match for")
-    group: str = option("Group1", "--group", "-g", type=str, help="Group name to set")
-    exact: bool = option(False, "--exact", "-e", type=bool, is_flag=True, help="Exact match only")
-    lowercase: bool = option(False, "--lowercase", type=bool, is_flag=True,
-                             help="Set metadata info to lower case for matching")
-    negative: bool = option(False, "-n", "--negative", type=bool, is_flag=True,
-                            help="Negative match (everything that does not match is included)")
-
-
-@dataclass(frozen=True, kw_only=True)
-class BestModelOptions(Options):
-    """``get-best-model``."""
-
-    plot_all: bool = option(False, "--plot-all", is_flag=True, help="Plot all included model results")
-    ext: str = option("p", "--ext", type=str, help="Model extensions to look for in input directory")
-    objective: str = option("duration (mean match)", "--objective", type=str,
-                            help="The objective finds the best model when comparing with model-free changepoints")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -70,7 +44,7 @@ def available_cpus() -> int:
 
 @dataclass(frozen=True, kw_only=True)
 class CrowdMovieOptions(SyllableCoverageOptions):
-    """``make-crowd-movies``, the syllable labeler and the crowd-movie comparison tool.
+    """The crowd movies: ``moseq2_viz.steps.make_crowd_movies``, which ``moseq2 analyze`` runs.
 
     ``processes`` left as None becomes the number of CPUs available to the process
     (``available_cpus``).
@@ -125,7 +99,7 @@ class CrowdMovieOptions(SyllableCoverageOptions):
 
 @dataclass(frozen=True, kw_only=True)
 class ScalarSummaryOptions(Options):
-    """``plot-scalar-summary``."""
+    """``moseq2_viz.steps.plot_scalar_summary``."""
 
     colors: tuple | None = option(None, "-c", "--colors", type=str, multiple=True,
                                   help="Colors to plot groups with.")
@@ -133,7 +107,7 @@ class ScalarSummaryOptions(Options):
 
 @dataclass(frozen=True, kw_only=True)
 class HeatmapOptions(Options):
-    """``plot-group-position-heatmaps`` and ``plot-verbose-position-heatmaps``."""
+    """``moseq2_viz.steps.plot_group_position_heatmaps`` and ``plot_verbose_position_heatmaps``."""
 
     normalize: bool = option(False, "--normalize", type=bool, is_flag=True,
                              help="normalize the PDF so that min and max values range from 0-1")
@@ -141,7 +115,7 @@ class HeatmapOptions(Options):
 
 @dataclass(frozen=True, kw_only=True)
 class TransitionGraphOptions(SyllableCoverageOptions):
-    """``plot-transition-graph``."""
+    """``moseq2_viz.steps.plot_transition_graph``."""
 
     group: tuple | None = option(None, "-g", "--group", type=str, multiple=True,
                                  help="the groups to include in the transition graph")
@@ -164,7 +138,7 @@ class TransitionGraphOptions(SyllableCoverageOptions):
 
 @dataclass(frozen=True, kw_only=True)
 class StatsPlotOptions(SyllableCoverageOptions):
-    """``plot-stats``."""
+    """``moseq2_viz.steps.plot_stats``."""
 
     stat: str = option("usage", "--stat", type=str, help="Statistic to plot")
     sort: bool = option(True, "--sort", type=bool, help="Sort syllables by usage")

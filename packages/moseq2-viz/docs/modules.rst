@@ -1,17 +1,34 @@
 moseq2\_viz package
 ===================
 
-CLI Module
-----------------------
+Analysis in a Project Module
+-----------------------------
 
-.. click:: moseq2_viz.cli:cli
-    :prog: moseq2-viz
-    :show-nested:
+.. automodule:: moseq2_viz.project
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
-GUI Module
-----------------------
+Analysis on Files Module
+-------------------------
 
-.. automodule:: moseq2_viz.gui
+.. automodule:: moseq2_viz.steps
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+Settings Module
+------------------------
+
+.. automodule:: moseq2_viz.options
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+Syllable Names Module
+------------------------
+
+.. automodule:: moseq2_viz.labels
    :members:
    :undoc-members:
    :show-inheritance:

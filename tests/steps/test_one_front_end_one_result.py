@@ -6,15 +6,17 @@ recording (``moseq2 extract`` and the Extract GUI), which lists them as the
 project's sessions, the two PCA steps (``moseq2 train-pca`` and
 ``scores-and-changepoints``, and their GUIs), fitting a model (``moseq2
 fit-model`` and ``moseq2_model.project.fit_model``, which the notebook's Fit
-model step calls) and picking the best model. After each step the two outputs must hold the same
-data, and their records the same run, apart from the times, the front end and
-the command typed. Each step's random draws are seeded alike on both sides (the
-sessions' uuids, PCA's compressed SVD, the changepoints' random projections), so
-a difference is a difference in what the front ends handed the step.
+model step calls) and the analysis (``moseq2 analyze`` and
+``moseq2_viz.project.analyze``, which the notebook's Analysis step calls). After
+each step the two outputs must hold the same data, and their records the same
+run, apart from the times, the front end and the command typed. Each step's
+random draws are seeded alike on both sides (the sessions' uuids, PCA's
+compressed SVD, the changepoints' random projections), so a difference is a
+difference in what the front ends handed the step.
 
 The ``.h5`` outputs are compared dataset by dataset, the model files key by key,
-and the records field by field with each project's folder written as
-``<project>``.
+the analysis tables column by column, and the records field by field with each
+project's folder written as ``<project>``.
 """
 
 from __future__ import annotations
@@ -254,15 +256,24 @@ def test_fit_model(projects, seeded):
     bookkeeping(projects)
 
 
-def test_get_best_model(projects, seeded, monkeypatch):
-    import matplotlib.figure
+def table_contents(path, root):
+    """A table's columns, strings with the project folder written as ``<project>``."""
+    import pandas as pd
 
-    from moseq2_viz.gui import get_best_fit_model
+    table = pd.read_parquet(path)
+    return {column: ([plain(v, root) for v in table[column]] if table[column].dtype == object
+                     else table[column].to_numpy()) for column in table.columns}
 
-    monkeypatch.setattr(matplotlib.figure.Figure, "show", lambda *a, **k: None)
-    both(seeded, projects,
-         lambda root: cli("viz", "get-best-model", root / "models", root / "_pca" / "changepoints.h5",
-                          root / "plots" / "model_vs_pc_changepoints", cwd=root),
-         lambda root: get_best_fit_model(str(root)))
-    same_record(projects, "plots/model_vs_pc_changepoints")
+
+def test_analyze(projects, seeded):
+    from moseq2_common.project import Project
+    from moseq2_viz.project import analyze
+
+    both(seeded, projects, lambda root: cli("app", "analyze", cwd=root), lambda root: analyze(Project.at(root)))
+    for table in ("moseq_df", "stats_df"):
+        same(*[table_contents(projects[f] / "models" / "model" / f"{table}.parquet", projects[f])
+               for f in FRONT_ENDS], table)
+    for output in ("models/model/moseq_df.parquet", "models/model/plots/syllable_dendrogram",
+                   "models/model/crowd_movies"):
+        same_record(projects, output)
     bookkeeping(projects)

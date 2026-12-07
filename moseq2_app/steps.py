@@ -36,6 +36,14 @@ def syllable_movie_options(opts: CrowdMovieOptions, syllables: Sequence[int]) ->
                      f"and {syllables} is neither. Pass one syllable, or range(n).")
 
 
+def index_inputs(index: dict) -> tuple[list[str], str, dict[str, str]]:
+    """What ``index`` (``moseq2_common.bookkeeping.session_index``) gives the analysis file layer
+    (``moseq2_viz.steps``): the extractions, the PC scores file, and each recording's group by uuid."""
+    files = index["files"]
+    return ([entry["path"][0] for entry in files], index.get("pca_path") or "",
+            {entry["uuid"]: entry["group"] for entry in files})
+
+
 def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, opts: CrowdMovieOptions, *,
                            syllables: Sequence[int]) -> dict:
     """
@@ -54,8 +62,9 @@ def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, o
     Returns:
     (dict): the movies written, ``{"all": [...]}`` or one list per group or session.
     """
-    return viz_steps.make_crowd_movies(index, model_path, crowd_movie_dir,
-                                       syllable_movie_options(opts, syllables)).movies
+    extractions, scores, groups = index_inputs(index)
+    return viz_steps.make_crowd_movies(model_path, extractions, scores, crowd_movie_dir,
+                                       syllable_movie_options(opts, syllables), groups=groups).movies
 
 
 @dataclass(frozen=True)

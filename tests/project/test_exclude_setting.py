@@ -1,16 +1,14 @@
 """``exclude`` is a setting of every step after extraction.
 
-Its default is the running project's ``config.yaml`` ``exclude``. For the
-analysis steps, a list typed for one run (``--exclude KEY``, repeatable, on the
-command line; ``exclude=`` on the step function) replaces that list for that
-run, and ``--no-exclude`` (``exclude=[]``) leaves no session out; typing both is
-an error saying to pick one. ``exclude=None`` means ``config.yaml``'s list. Each
-run prints one line naming the list it used, when the list is not empty or was
-typed, and the run's record names the sessions used. The PCA steps and Fit
-model read ``config.yaml``'s list only: a recording is left out of them in
-Setup.
+Its default is the running project's ``config.yaml`` ``exclude``. A list given
+to ``session_index`` (``exclude=``) replaces that list for that call, and
+``exclude=[]`` leaves no session out; ``exclude=None`` means ``config.yaml``'s
+list. Each call prints one line naming the list it used, when the list is not
+empty or was given, and a run's record names the sessions used. The steps
+(the PCA steps, Fit model and Analysis) read ``config.yaml``'s list only: a
+recording is left out of them in Setup.
 
-A typed key that names no session stops the run, since a typo would otherwise
+A key given that names no session stops the run, since a typo would otherwise
 quietly keep the session in.
 
 The progress display flags an output computed with a session the current
@@ -176,47 +174,6 @@ def test_groups_given_replace_config_yaml_s_groups(project):
 
 
 # ------------------------------------------------------------------ the command line
-
-
-@pytest.fixture
-def viz(monkeypatch):
-    import moseq2_viz.cli as cli
-
-    calls = {}
-
-    def plot_stats(index, *args, **kwargs):
-        calls["index"] = index
-
-    monkeypatch.setattr(cli.steps, "plot_stats", plot_stats)
-    return cli.cli, calls
-
-
-def test_typed_exclude_replaces_config_yaml_s_list(project, viz):
-    cli, calls = viz
-    result = invoke(cli, "plot-stats", "--exclude", BEE, "--exclude", CAT, cwd=project)
-
-    assert result.exit_code == 0, result.output
-    assert keys(calls["index"]) == [ANT]
-    assert result.output.count("Leaving out") == 1
-
-
-def test_no_exclude_leaves_no_session_out(project, viz):
-    cli, calls = viz
-    result = invoke(cli, "plot-stats", "--no-exclude", cwd=project)
-
-    assert result.exit_code == 0, result.output
-    assert keys(calls["index"]) == [ANT, BEE, CAT]
-    assert result.output.count("Leaving out no session") == 1
-
-
-def test_both_typed_is_an_error_saying_to_pick_one(project, viz):
-    cli, calls = viz
-    result = invoke(cli, "plot-stats", "--no-exclude", "--exclude", BEE, cwd=project)
-
-    assert result.exit_code == 2, result.output
-    message = " ".join(result.output.split())
-    assert "--no-exclude" in message and "--exclude" in message and "one" in message
-    assert "index" not in calls
 
 
 def test_fit_model_leaves_out_config_yaml_s_list(project, monkeypatch):

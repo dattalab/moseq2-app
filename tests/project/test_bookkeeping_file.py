@@ -9,16 +9,14 @@ project moved or copied elsewhere runs its next step.
 
 A step run inside a project records what it wrote there, and the next step
 reads it there: ``moseq2 scores-and-changepoints`` records its scores (1.5.0's
-command line left the index without them, so ``make-df`` stopped), extracting
+command line left the index without them, so its analysis stopped), extracting
 again, which lists the sessions again, keeps the scores and the groups (1.5.0's
 aggregation rewrote the index), the scores read the components the project
 records, and no step run without settings typed writes ``config.yaml`` (1.5.0's
-PCA steps wrote their output paths into it). The viz commands take their
-sessions from the project (``--project-file``, by default the working folder's
-``moseq2-project.yaml``), and a viz command run outside a project stops, naming
-the folder it looked in. ``moseq2 fit-model`` fits the project's sessions and
-records its model as the project's; ``moseq2 standalone fit-model`` never
-writes the bookkeeping file. The notebook's functions take the project folder
+PCA steps wrote their output paths into it). ``moseq2 fit-model`` fits the
+project's sessions and records its model as the project's; ``moseq2 standalone
+fit-model`` never writes the bookkeeping file. ``moseq2 analyze`` analyzes the
+project's model and sessions, run in the project folder. The notebook's functions take the project folder
 and read the bookkeeping file on every call, and a step GUI reads it at every
 run.
 """
@@ -69,12 +67,6 @@ def ok(cli, *args, cwd):
 
 def moseq2_cli():
     from moseq2_app.cli import cli
-
-    return cli
-
-
-def viz_cli():
-    from moseq2_viz.cli import cli
 
     return cli
 
@@ -178,17 +170,15 @@ def session_index(root):
 # ------------------------------------------------------------------ the command line, step to step
 
 
-def test_command_line_apply_pca_reaches_make_df(cli_project, tmp_path):
-    """make-df, run in the project with no index, reads the scores `moseq2 scores-and-changepoints` recorded
-    (L1)."""
-    output = tmp_path / "moseq_df.csv"
-
-    result = run(viz_cli(), "make-df", cli_project / "models" / "model.p", "--output-file", output, cwd=cli_project)
-
-    assert result.exit_code == 0, result.output
+def test_command_line_scores_reach_the_analysis(project_copy):
+    """``moseq2 analyze``, run in the project, reads the scores `moseq2 scores-and-changepoints` recorded and the
+    model `moseq2 fit-model` made (L1)."""
     import pandas as pd
 
-    df = pd.read_csv(output)
+    result = run(moseq2_cli(), "analyze", cwd=project_copy)
+
+    assert result.exit_code == 0, result.output
+    df = pd.read_csv(project_copy / "models" / "model" / "moseq_df.csv")
     assert sorted(df["SessionName"].unique()) == sorted(RECORDINGS)
     assert df["labels (original)"].notna().any()
 
@@ -202,8 +192,9 @@ def test_extracting_again_keeps_the_scores(project_copy, monkeypatch):
 
 
 def test_extracting_again_keeps_groups(project_copy, monkeypatch):
-    """add-group writes config.yaml's groups; extracting again leaves them, and the sessions carry them."""
-    ok(viz_cli(), "add-group", "-k", "SessionName", "-v", "saline_example_0", "-g", "saline", cwd=project_copy)
+    """``moseq2 assign-groups`` writes config.yaml's groups; extracting again leaves them, and the sessions carry
+    them."""
+    ok(moseq2_cli(), "assign-groups", "saline_example_0/depth.avi", "saline", cwd=project_copy)
     config_before = (project_copy / "config.yaml").read_bytes()
 
     extract_again(project_copy, monkeypatch)
@@ -313,11 +304,11 @@ def test_a_moved_project_runs_its_next_step(cli_project, tmp_path):
     stored = (moved / BOOKKEEPING).read_text()
     assert str(cli_project) not in stored
 
-    output = tmp_path / "moseq_df.csv"
-    result = run(viz_cli(), "make-df", moved / "models" / "model.p", "--output-file", output, cwd=moved)
+    result = run(moseq2_cli(), "analyze", cwd=moved)
 
     assert result.exit_code == 0, result.output
-    assert output.is_file()
+    record = read_yaml(str(moved / "models" / "model" / "moseq_df.yaml"))
+    assert all(Path(entry["path"]).is_relative_to(moved) for entry in record["inputs"]), record["inputs"]
     index = session_index(moved)
     assert all(Path(f["path"][0]).is_relative_to(moved) for f in index["files"])
     assert Path(index["pca_path"]).is_relative_to(moved)
@@ -361,36 +352,3 @@ def test_a_standalone_fit_writes_no_bookkeeping_file(project_copy):
     assert (models / "model_kappa_100.p").is_file()
     assert not (models / BOOKKEEPING).exists()
     assert (project_copy / BOOKKEEPING).read_bytes() == bookkeeping_before
-
-
-# ------------------------------------------------------------------ outside a project
-
-
-VIZ_COMMANDS = {
-    "make-df": ["MODEL"],
-    "make-crowd-movies": ["MODEL"],
-    "plot-scalar-summary": [],
-    "plot-group-position-heatmaps": [],
-    "plot-verbose-position-heatmaps": [],
-    "plot-transition-graph": ["MODEL"],
-    "plot-stats": ["MODEL"],
-}
-
-
-@pytest.mark.parametrize("command", VIZ_COMMANDS)
-def test_viz_commands_without_a_project_stop_naming_the_folder(command, tmp_path):
-    """W5: the command names the folder it looked in and the option that points it at a project."""
-    folder = tmp_path / "not a project"
-    folder.mkdir()
-    model = tmp_path / "model.p"
-    model.touch()
-    arguments = [model if argument == "MODEL" else argument for argument in VIZ_COMMANDS[command]]
-
-    result = run(viz_cli(), command, *arguments, cwd=folder)
-
-    assert result.exit_code != 0
-    message = " ".join(result.output.split())
-    assert str(folder) in message
-    assert BOOKKEEPING in message
-    assert "--project-file" in message
-    assert list(folder.iterdir()) == []

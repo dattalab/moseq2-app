@@ -1,0 +1,891 @@
+"""Analysis in a project: the project layer.
+
+``analyze(project)`` is the Analysis step, which ``moseq2 analyze`` calls. It
+analyzes the project's model (the current model ``moseq2-project.yaml`` names,
+``models/model.p`` as Fit model writes it) for the included recordings the model
+labels, each in the group ``config.yaml`` gives it, and writes everything into
+the model's analysis folder (``analysis_folder``: ``models/model/``):
+
+- ``moseq_df`` and ``stats_df``, each as ``.parquet`` and ``.csv``;
+- each group's transition matrix and syllable counts (``.csv``);
+- figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record: the
+  fingerprints, the syllable dendrogram, the transition matrices, the share of
+  frames by group and the transition grids (the charts the notebook's Analysis
+  step draws, from ``analysis_results``), and the figures 1.x's plotting
+  commands drew (scalar summary, group and per-recording position heatmaps,
+  transition graph, usage plot);
+- a crowd movie of each syllable (``crowd_movies/``), most used first.
+
+The analysis covers the syllables that, most used first, label 99% of the frames
+(``covering``); syllables are numbered by how often they are used everywhere in
+it (1.x's "usage sort").
+
+It works in parts (``PARTS``), each written with its record beside its main
+output, by the file layer (``moseq2_viz.steps``). In order, each part is skipped
+when its record shows it up to date: written from the same model and
+extractions, matched by the run that wrote them or their content and never by
+file time, with the same settings and, for a part that uses the groups, the same
+group for each recording. The run says, part by part, what it wrote and what it
+skipped. Changing a recording's group redoes every part but the dendrogram and
+the crowd movies (unless those are rendered per group); fitting the model again
+redoes them all.
+
+Before any work it saves the crowd-movie settings typed for the run to
+``config.yaml``'s ``crowd_movies`` section, stops when the project has no model
+(W47), and holds the step's lock (``step_lock``). With every recording in one
+group it warns and leaves out the share of frames by group (W48); it names the
+recordings whose group changed since the model was fitted, and leaves syllable
+names given for another fit of the model out of the figures, saying so (W50). It
+ends with W49.
+
+``status`` says whether the analysis is up to date, and why not (W51);
+``analysis_results`` is what the notebook's Analysis step draws; ``crowd_movie``
+finds a syllable's crowd movie.
+
+The file layer is reached through its module (``steps.make_df``), never by a name
+imported from it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import time
+import warnings
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from os.path import abspath
+from pathlib import Path
+
+import numpy as np
+
+from moseq2_common import capture, report
+from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, session_index, sessions_folder
+from moseq2_common.errors import ExpectedError
+from moseq2_common.options import read_settings, save_settings, setting_fields
+from moseq2_common.project import Project, StepStatus, check_not_old, step_lock
+from moseq2_common.records import Record, check_inputs, fingerprint, record_text, run_of, start_record
+from moseq2_common.report import Reporter, reporting
+from moseq2_common.yaml import read_yaml
+from moseq2_viz import labels as syllable_labels
+from moseq2_viz import steps
+from moseq2_viz.options import (CROWD_MOVIE_STAGE, CrowdMovieOptions, HeatmapOptions, ScalarSummaryOptions,
+                                StatsPlotOptions, TransitionGraphOptions)
+
+__all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "GROUP_CHART", "MODEL_FILE", "NAMES_FILE", "PARTS", "PLOTS", "SHARE",
+           "TRANSITION_CHART", "AnalysisRun", "analysis_folder", "analysis_results", "analyze", "covering",
+           "crowd_movie", "model_file", "status"]
+
+#: Where Fit model writes the project's model, for a project whose ``moseq2-project.yaml`` names none.
+MODEL_FILE = "models/model.p"
+#: The share of the frames the analysis's syllables, most used first, label.
+SHARE = 0.99
+#: How many syllables, most used first, the share-of-frames chart and the transition grids show.
+GROUP_CHART = 12
+TRANSITION_CHART = 8
+#: In the analysis folder: the figures, the crowd movies, and the syllable names the notebook saves.
+PLOTS = "plots"
+CROWD_MOVIES = "crowd_movies"
+NAMES_FILE = "syll_info.yaml"
+
+#: The crowd-movie settings ``analyze`` takes: every one but those that choose and number the syllables, which are
+#: the analysis's (the syllables labelling 99% of the frames, numbered by use).
+ANALYZE_SETTINGS = tuple(name for name in setting_fields(CrowdMovieOptions)
+                         if name not in ("max_syllable", "n_explained", "specific_syllable", "sort", "count"))
+
+#: The parts of the analysis, in the order they are written, each as the run names it.
+PARTS = {
+    "statistics": "the syllable statistics (moseq_df and stats_df)",
+    "transition_matrices": "the transition matrices",
+    "fingerprints": "the fingerprints",
+    "dendrogram": "the syllable dendrogram",
+    "share_of_frames": "the share of frames by group",
+    "transition_grids": "the transition grids",
+    "scalar_summary": "the scalar summary",
+    "group_heatmaps": "the group position heatmaps",
+    "recording_heatmaps": "the position heatmap of each recording",
+    "transition_graph": "the transition graph",
+    "usage": "the usage plot",
+    "crowd_movies": "the crowd movies",
+}
+
+
+@dataclass(frozen=True)
+class AnalysisRun:
+    """What ``analyze`` did."""
+
+    folder: Path
+    #: The recordings analyzed, by session key, and their groups.
+    recordings: list[str]
+    groups: list[str]
+    #: How many syllables the analysis covers.
+    syllables: int
+    #: The parts written and those skipped as up to date (``PARTS`` keys).
+    written: list[str]
+    skipped: list[str]
+    seconds: float
+
+
+# ------------------------------------------------------------------------------- wording
+
+#: W47: no model to analyze.
+NO_MODEL = "`moseq2 analyze` analyzes the project's model, and this project has none yet."
+NO_MODEL_FIX = "fit one with `moseq2 fit-model` (or the notebook's Fit model step) first."
+#: W48: every recording in one group.
+ONE_GROUP = ("Every recording is in group {group}, so there are no groups to compare, and the group comparisons are "
+             "left out.")
+ONE_GROUP_FIX = ("give the recordings their groups with `moseq2 assign-groups` (or the notebook's Assign groups "
+                 "step), then run `moseq2 analyze` again.")
+#: W48: Fit model out of date (said by ``moseq2 analyze``; the notebook's step waits instead).
+MODEL_OUT_OF_DATE = ("The model is out of date ({reason}), so these results describe the recordings as they were when "
+                     "it was fitted.")
+MODEL_OUT_OF_DATE_FIX = "run `moseq2 fit-model`, then `moseq2 analyze` again."
+#: W49: the closing line.
+CLOSING = ("Analyzed {recordings} in {groups} ({syllables} syllables) in {duration}: {written} written, {skipped} "
+           "already up to date. They are in {folder}.")
+#: W50: syllable names given for another fit.
+EARLIER_NAMES = ("The syllable names were given for the model fitted {date} and are left out of the figures. Clear "
+                 "them in the notebook's Analysis step to name this model's syllables.")
+OTHER_NAMES = ("The syllable names were given for another model and are left out of the figures. Clear them in the "
+               "notebook's Analysis step to name this model's syllables.")
+#: The recordings whose group changed since the fit (said before the analysis).
+GROUPS_CHANGED = ("{n} sessions are in a different group now than when {model} was fit: {listed}. The analysis uses "
+                  "the groups in config.yaml.")
+#: Each part as it is written or skipped (Claude's drafts).
+WROTE = "Wrote {title}."
+SKIPPED = "Up to date, so not computed again: {title}."
+#: The model labels none of the included recordings (Claude's draft).
+NOTHING_LABELLED = ("The model labels none of the {n} recordings this project includes, so there is nothing to "
+                    "analyze: it was fitted to other recordings.")
+NOTHING_LABELLED_FIX = "fit the model to these recordings with `moseq2 fit-model`, then run `moseq2 analyze` again."
+#: W51: the step's status.
+NOT_RUN = "Not run yet."
+CURRENT = "Up to date: {recordings} in {groups}, {when}."
+MODEL_AGAIN = "Out of date: the model was fitted again since it ran."
+GROUPS_AGAIN = "Out of date: groups changed since it ran ({keys})."
+WAITING = "Waiting for Fit model, which hasn't been run yet. Run it first."
+#: The step's other out-of-date statuses (Claude's drafts, after W43's).
+LEFT_OUT = "Out of date: {keys} {verb} left out after it ran."
+INCLUDED = "Out of date: {keys} {verb} included again since it ran."
+EXTRACTED_AGAIN = "Out of date: recordings were extracted again since it ran."
+SETTINGS_AGAIN = "Out of date: its settings changed since it ran ({names})."
+SCORES_AGAIN = "Out of date: Scores and changepoints ran again since it ran."
+NAMES_AGAIN = "Out of date: the syllable names changed since it ran."
+UNFINISHED = "Out of date: it stopped before it finished, or some of its results are missing."
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _were(keys: Sequence[str]) -> str:
+    return "was" if len(keys) == 1 else "were"
+
+
+# ------------------------------------------------------------------------------- where things are
+
+
+def model_file(project: Project) -> Path | None:
+    """The project's model: the current model ``moseq2-project.yaml`` names, else ``MODEL_FILE``; None when that
+    file does not exist."""
+    try:
+        current = load(project).models.get("current")
+    except BookkeepingError:
+        current = None
+    path = resolve_path(project, current) if current else Path(project.folder) / MODEL_FILE
+    return path if path.is_file() else None
+
+
+def analysis_folder(project: Project) -> Path:
+    """The folder the project's model is analyzed into: the one ``moseq2-project.yaml`` names for the current model,
+    else the model's path without its extension (``models/model/`` for ``models/model.p``)."""
+    try:
+        models = load(project).models
+    except BookkeepingError:
+        models = {}
+    current = models.get("current") or MODEL_FILE
+    stored = (models.get("analysis") or {}).get(current)
+    return resolve_path(project, stored if stored else os.path.splitext(current)[0])
+
+
+def _scores_file(project: Project) -> Path:
+    try:
+        stored = load(project).pca.get("scores")
+    except BookkeepingError:
+        stored = None
+    return resolve_path(project, stored) if stored else Path(project.folder) / "_pca" / "pca_scores.h5"
+
+
+def covering(labels: Sequence[np.ndarray], share: float = SHARE) -> int:
+    """How many syllables, most used first, label ``share`` of the frames ``labels`` label (labels below 0 are no
+    syllable)."""
+    found = [np.asarray(item) for item in labels]
+    values = np.concatenate([item[item >= 0] for item in found]) if found else np.array([], dtype=int)
+    if values.size == 0:
+        return 0
+    counts = np.sort(np.bincount(values.astype(int)))[::-1]
+    return int(min(np.searchsorted(np.cumsum(counts) / counts.sum(), share) + 1, np.count_nonzero(counts)))
+
+
+# ------------------------------------------------------------------------------- what the analysis reads
+
+
+@dataclass
+class _Context:
+    project: Project
+    folder: Path
+    model: Path
+    scores: Path
+    #: The recordings analyzed, by session key, in recording order, with their uuid, group and extraction.
+    keys: list[str]
+    uuids: dict[str, str]
+    groups: dict[str, str]
+    extractions: list[Path]
+    #: The model: its labels numbered by use (by the uuid each labels), each new number's original, its fps.
+    labels: dict[str, np.ndarray]
+    ordering: list[int]
+    fps: float
+    fitted_groups: dict[str, str]
+    syllables: int
+    #: The syllable names to draw, and the names file when they are drawn.
+    names: dict[int, str]
+    names_file: Path | None
+    #: Why the names file is not drawn: None when it is, or there is none.
+    names_problem: str | None
+
+    @property
+    def by_uuid(self) -> dict[str, str]:
+        return {self.uuids[key]: self.groups[key] for key in self.keys}
+
+    @property
+    def group_names(self) -> list[str]:
+        return sorted(set(self.groups.values()))
+
+
+def _index(project: Project, *, quiet: bool) -> dict:
+    """``session_index(project)``; what reading it prints (recordings left out, names that are not recordings)
+    becomes status lines of the running step, or nothing when ``quiet``."""
+    sessions_folder(project)  # stops, saying why, when moseq2-project.yaml lists no sessions or can't be read
+    printed = io.StringIO()
+    capture.install()
+    with capture.captured(report.current(), printed):  # this thread's printing only
+        index = session_index(project)
+    if not quiet:
+        for line in printed.getvalue().splitlines():
+            if line.strip():
+                report.current().status(line)
+    return index
+
+
+def _load_model(path: Path) -> tuple[dict[str, np.ndarray], list[int], float, dict[str, str]]:
+    """The model's labels numbered by use, by uuid; each number's original; the model's fps; the group each
+    recording was fitted in."""
+    from moseq2_viz.model.util import parse_model_results, relabel_by_usage
+
+    model = parse_model_results(str(path))
+    uuids = [str(uuid) for uuid in model.get("train_list", model["keys"])]
+    labels, ordering = relabel_by_usage([np.asarray(item) for item in model["labels"]], count="usage")
+    fps = float((model.get("run_parameters") or {}).get("fps") or 30.0)
+    fitted = {str(uuid): str(group) for uuid, group in ((model.get("metadata") or {}).get("groups") or {}).items()}
+    return dict(zip(uuids, labels)), [int(s) for s in ordering], fps, fitted
+
+
+def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None]:
+    """The syllable names saved in the analysis folder that fit ``model``, and their file; with names given for
+    another fit, none and what to say about them (W50)."""
+    path = folder / NAMES_FILE
+    if not path.is_file():
+        return {}, None, None
+    if syllable_labels.stale_syllable_labels(path, model, project) is not None:
+        entry = (syllable_labels.labelled_in(path) or [{}])[0]
+        ended = (entry.get("run") or {}).get("ended")
+        if ended:
+            return {}, None, EARLIER_NAMES.format(date=datetime.fromisoformat(str(ended)).strftime("%Y-%m-%d"))
+        return {}, None, OTHER_NAMES
+    try:
+        saved = syllable_labels.read_syllable_labels(path)
+    except Exception:  # noqa: BLE001 -- a names file that can't be read names nothing
+        return {}, None, None
+    names = {}
+    for key, value in saved.items():
+        label = value.get("label") if isinstance(value, Mapping) else value
+        with contextlib.suppress(TypeError, ValueError):
+            if label:
+                names[int(key)] = str(label)
+    return names, (path if names else None), None
+
+
+def _context(project: Project, *, quiet: bool) -> _Context:
+    """What the analysis of ``project`` reads; W47 without a model."""
+    model = model_file(project)
+    if model is None:
+        raise ExpectedError(NO_MODEL, fix=NO_MODEL_FIX)
+    index = _index(project, quiet=quiet)
+    labels, ordering, fps, fitted = _load_model(model)
+    files = [entry for entry in index["files"] if str(entry["uuid"]) in labels]
+    if not files:
+        raise ExpectedError(NOTHING_LABELLED.format(n=len(index["files"])), fix=NOTHING_LABELLED_FIX)
+    folder = analysis_folder(project)
+    names, names_file, problem = _names(folder, model, project)
+    return _Context(
+        project=project, folder=folder, model=model, scores=_scores_file(project),
+        keys=[entry["key"] for entry in files], uuids={entry["key"]: str(entry["uuid"]) for entry in files},
+        groups={entry["key"]: str(entry["group"]) for entry in files},
+        extractions=[Path(entry["path"][0]) for entry in files],
+        labels=labels, ordering=ordering, fps=fps, fitted_groups=fitted,
+        syllables=covering(list(labels.values())), names=names, names_file=names_file, names_problem=problem)
+
+
+def _crowd_options(project: Project, typed: Mapping | None = None) -> CrowdMovieOptions:
+    config = read_settings(project.config_file, CrowdMovieOptions, stage_classes=CROWD_MOVIE_STAGE)
+    return CrowdMovieOptions.resolve(config=config, explicit=dict(typed or {}))
+
+
+# ------------------------------------------------------------------------------- the parts
+
+
+@dataclass
+class _Part:
+    key: str
+    #: The record written with the part's outputs, which says what they were made from.
+    record: Path
+    outputs: list[Path]
+    inputs: list[Path]
+    options: dict
+    #: Whether the part uses the recordings' groups.
+    uses_groups: bool
+    run: Callable[[Record], object]
+    #: Settings that say how the part is made, not what it shows.
+    not_compared: tuple = ()
+
+    @property
+    def title(self) -> str:
+        return PARTS[self.key]
+
+
+def _figure(stem: Path) -> list[Path]:
+    return [stem.with_name(f"{stem.name}.png"), stem.with_name(f"{stem.name}.pdf")]
+
+
+def _parts(ctx: _Context, crowd: CrowdMovieOptions) -> list[_Part]:
+    """The parts of the analysis for ``ctx``, in order; the share of frames by group only with groups to compare."""
+    folder, plots = ctx.folder, ctx.folder / PLOTS
+    model, scores, extractions, groups, n = ctx.model, ctx.scores, ctx.extractions, ctx.by_uuid, ctx.syllables
+    recordings = [model, *extractions]
+    group_names = ctx.group_names
+    matrices = [folder / f"{group}_{steps.TRANSITION_NORMALIZE}_transition_matrix.csv" for group in group_names]
+    counts = [folder / f"{group}_syllable_counts.csv" for group in group_names]
+    tables = [folder / f"{stem}.{ext}" for stem in ("moseq_df", "stats_df") for ext in ("parquet", "csv")]
+    dendrogram_inputs = [model, scores, *extractions, *([ctx.names_file] if ctx.names_file else [])]
+    movies = replace(crowd, max_syllable=n, specific_syllable=None, sort=True, count="usage")
+    parts = [
+        _Part("statistics", folder / "moseq_df.yaml", tables, [model, scores, *extractions], dict(steps.STATISTICS),
+              True, lambda record: steps.make_df(model, extractions, scores, folder, groups=groups, record=record)),
+        _Part("transition_matrices", plots / "transition_matrices.yaml",
+              [*matrices, *counts, *_figure(plots / "transition_matrices")], recordings,
+              {"normalize": steps.TRANSITION_NORMALIZE, "max_syllable": n}, True,
+              lambda record: steps.transition_matrices(model, extractions, folder, plots / "transition_matrices",
+                                                       max_syllable=n, groups=groups, record=record)),
+        _Part("fingerprints", plots / "moseq_fingerprint.yaml", _figure(plots / "moseq_fingerprint"),
+              [folder / "moseq_df.parquet", folder / "stats_df.parquet"], dict(steps.FINGERPRINT), True,
+              lambda record: steps.fingerprints(folder / "moseq_df.parquet", folder / "stats_df.parquet",
+                                                plots / "moseq_fingerprint", record=record)),
+        _Part("dendrogram", plots / "syllable_dendrogram.yaml", _figure(plots / "syllable_dendrogram"),
+              dendrogram_inputs, {"distance": "ar[init]", "linkage": "complete", "max_syllable": n,
+                                  "names": bool(ctx.names)}, False,
+              lambda record: steps.dendrogram(model, extractions, scores, plots / "syllable_dendrogram",
+                                              max_syllable=n, names=ctx.names, record=record)),
+        _Part("share_of_frames", plots / "share_of_frames.yaml", _figure(plots / "share_of_frames"), recordings,
+              {"syllables": n, "shown": GROUP_CHART}, True,
+              lambda record: _share_of_frames(_results(ctx), plots / "share_of_frames", record)),
+        _Part("transition_grids", plots / "transitions_most_used.yaml", _figure(plots / "transitions_most_used"),
+              recordings, {"syllables": n, "shown": TRANSITION_CHART}, True,
+              lambda record: _transition_grids(_results(ctx), plots / "transitions_most_used", record)),
+        _Part("scalar_summary", plots / "scalars_summary.yaml", _figure(plots / "scalars_summary"), recordings,
+              ScalarSummaryOptions().as_dict(), True,
+              lambda record: steps.plot_scalar_summary(extractions, plots / "scalars", ScalarSummaryOptions(),
+                                                       groups=groups, record=record)),
+        _Part("group_heatmaps", plots / "group_heat_map.yaml", _figure(plots / "group_heat_map"), recordings,
+              HeatmapOptions().as_dict(), True,
+              lambda record: steps.plot_group_position_heatmaps(extractions, plots / "group_heat_map",
+                                                                HeatmapOptions(), groups=groups, record=record)),
+        _Part("recording_heatmaps", plots / "session_heat_map.yaml", _figure(plots / "session_heat_map"), recordings,
+              HeatmapOptions().as_dict(), True,
+              lambda record: steps.plot_verbose_position_heatmaps(extractions, plots / "session_heat_map",
+                                                                  HeatmapOptions(), groups=groups, record=record)),
+        _Part("transition_graph", plots / "transitions.yaml", _figure(plots / "transitions"), recordings,
+              TransitionGraphOptions(max_syllable=n).as_dict(), True,
+              lambda record: steps.plot_transition_graph(model, extractions, plots / "transitions",
+                                                         TransitionGraphOptions(max_syllable=n), groups=groups,
+                                                         record=record)),
+        _Part("usage", plots / "syll_stat.yaml", _figure(plots / "syll_stat"), [model, scores, *extractions],
+              StatsPlotOptions(max_syllable=n).as_dict(), True,
+              lambda record: steps.plot_stats(model, extractions, scores, plots / "syll_stat",
+                                              StatsPlotOptions(max_syllable=n), groups=groups, record=record)),
+        _Part("crowd_movies", folder / f"{CROWD_MOVIES}.yaml", [folder / CROWD_MOVIES], [model, scores, *extractions],
+              movies.as_dict(), crowd.separate_by == "groups",
+              lambda record: steps.make_crowd_movies(model, extractions, scores, folder / CROWD_MOVIES, movies,
+                                                     groups=groups, syllables=range(n), record=record),
+              not_compared=steps.NOT_COMPARED),
+    ]
+    if len(group_names) < 2:
+        parts = [part for part in parts if part.key != "share_of_frames"]
+    return parts
+
+
+# ------------------------------------------------------------------------------- whether a part is up to date
+
+
+def _relative(project: Project, path) -> str | None:
+    try:
+        return Path(os.path.relpath(abspath(path), Path(project.folder).resolve())).as_posix()
+    except ValueError:
+        return None
+
+
+def _entry_for(entries: Sequence[Mapping], project: Project, path) -> Mapping | None:
+    """The input among ``entries`` that is ``path``: by its path relative to the project, else its absolute path."""
+    relative, absolute = _relative(project, path), abspath(path)
+    for item in entries:
+        if (relative is not None and item.get("relative_path") == relative) or item.get("path") == absolute:
+            return item
+    return None
+
+
+class _Identities:
+    """Each input's run (``run_of``) and, only when needed, its content (``fingerprint``), read once per check."""
+
+    def __init__(self):
+        self._runs, self._prints = {}, {}
+
+    def unchanged(self, entry: Mapping, path: Path) -> bool:
+        """``moseq2_common.records.unchanged``, with each file read once."""
+        key = abspath(path)
+        if key not in self._runs:
+            self._runs[key] = run_of(path)
+        run = self._runs[key]
+        if run is not None or entry.get("run") is not None:
+            return run == entry.get("run")
+        recorded = entry.get("fingerprint")
+        if not isinstance(recorded, Mapping):
+            return False
+        if key not in self._prints:
+            self._prints[key] = fingerprint(path)
+        now = self._prints[key]
+        return (now["size"], now["sha256"]) == (recorded.get("size"), recorded.get("sha256"))
+
+
+def _as_recorded(values: Mapping) -> dict:
+    """``values`` as a record holds them once read back (tuples as lists, paths as text)."""
+    return read_yaml(io.StringIO(record_text(dict(values)))) or {}
+
+
+def _changes(ctx: _Context, part: _Part, identities: _Identities) -> list[tuple[str, object]]:
+    """Why ``part`` is not up to date, as (kind, detail) pairs; empty when it is.
+
+    Kinds: ``none`` (no record), ``missing`` (an output or the record can't be found or read), ``model``,
+    ``left out`` and ``included`` (keys), ``extracted`` (a recording's extraction rewritten), ``scores``,
+    ``names``, ``inputs`` (another part's output, rewritten), ``settings`` (names) and ``groups`` (keys).
+    """
+    if not part.record.is_file():
+        return [("none", None)]
+    try:
+        record = read_yaml(str(part.record))
+    except Exception:  # noqa: BLE001 -- a record that can't be read records nothing
+        record = None
+    if not isinstance(record, Mapping) or any(not path.exists() for path in part.outputs):
+        return [("missing", None)]
+    entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
+    notes = record.get("notes") or {}
+    found: list[tuple[str, object]] = []
+    then = [str(key) for key in notes.get("sessions") or []]
+    gone = [key for key in then if key not in ctx.keys]
+    back = [key for key in ctx.keys if key not in then]
+    if gone:
+        found.append(("left out", gone))
+    if back:
+        found.append(("included", back))
+    kinds = {abspath(ctx.model): "model", abspath(ctx.scores): "scores"}
+    kinds.update({abspath(h5): "extracted" for h5 in ctx.extractions})
+    if ctx.names_file is not None:
+        kinds[abspath(ctx.names_file)] = "names"
+    for path in part.inputs:
+        entry = _entry_for(entries, ctx.project, path)
+        kind = kinds.get(abspath(path), "inputs")
+        if entry is None:
+            if kind == "extracted" and (gone or back):
+                continue  # said as left out or included
+            found.append((kind, None))
+        elif not path.exists() or not identities.unchanged(entry, path):
+            found.append((kind, None))
+    if len(entries) > len(part.inputs) and not (gone or back):
+        recorded_names = any(_entry_for([item], ctx.project, ctx.folder / NAMES_FILE) for item in entries)
+        found.append(("names" if recorded_names else "inputs", None))
+    recorded, now = record.get("options") or {}, _as_recorded(part.options)
+    changed = sorted(name for name in set(recorded) | set(now)
+                     if name not in part.not_compared and recorded.get(name) != now.get(name))
+    if changed:
+        found.append(("settings", changed))
+    if part.uses_groups:
+        fitted = {str(key): str(value) for key, value in (notes.get("groups") or {}).items()}
+        moved = [key for key in ctx.keys if key in fitted and fitted[key] != ctx.groups[key]]
+        if moved:
+            found.append(("groups", moved))
+    return found
+
+
+def _status_text(changes: Sequence[tuple[str, object]]) -> str:
+    """W51's out-of-date line for the first change that says most."""
+    kinds = {kind: detail for kind, detail in reversed(list(changes))}
+    if "model" in kinds:
+        return MODEL_AGAIN
+    if "left out" in kinds:
+        keys = kinds["left out"]
+        return LEFT_OUT.format(keys=", ".join(keys), verb=_were(keys))
+    if "included" in kinds:
+        keys = kinds["included"]
+        return INCLUDED.format(keys=", ".join(keys), verb=_were(keys))
+    if "groups" in kinds:
+        return GROUPS_AGAIN.format(keys=", ".join(kinds["groups"]))
+    if "extracted" in kinds:
+        return EXTRACTED_AGAIN
+    if "scores" in kinds:
+        return SCORES_AGAIN
+    if "settings" in kinds:
+        return SETTINGS_AGAIN.format(names=", ".join(kinds["settings"]))
+    if "names" in kinds:
+        return NAMES_AGAIN
+    return UNFINISHED
+
+
+def _start(ctx: _Context, part: _Part) -> Record:
+    record = start_record("analyze", part.options, part.inputs, project=ctx.project)
+    record.note("part", part.key)
+    record.note("sessions", list(ctx.keys))
+    record.note("syllables", ctx.syllables)
+    if part.uses_groups:
+        record.note("groups", dict(ctx.groups))
+    return record
+
+
+def _remove_listed(record_file: Path, suffix: str) -> None:
+    """Delete the files ending ``suffix`` that the record in ``record_file`` lists as its outputs."""
+    try:
+        record = read_yaml(str(record_file)) if record_file.is_file() else None
+    except Exception:  # noqa: BLE001 -- nothing to go on
+        return
+    if not isinstance(record, Mapping):
+        return
+    for name in (record.get("outputs") or {}).get("files") or []:
+        if str(name).endswith(suffix):
+            Path(name).unlink(missing_ok=True)
+
+
+def _clear_movies(folder: Path) -> None:
+    """Delete the crowd movies an earlier render left in ``folder`` and its folders (``syllable_*.mp4``), so none
+    numbered by an earlier model stays beside the new ones."""
+    if folder.is_dir():
+        for movie in [*folder.glob("syllable_*.mp4"), *folder.glob("*/syllable_*.mp4")]:
+            movie.unlink(missing_ok=True)
+
+
+def _remove_figure(stem: Path) -> None:
+    for suffix in (".png", ".pdf", ".yaml"):
+        stem.with_name(f"{stem.name}{suffix}").unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _without_library_warnings():
+    """Library warnings (pandas, seaborn, numpy's means of nothing) raised while a part is drawn stay out of the
+    run's warnings, which are the step's own."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        yield
+
+
+# ------------------------------------------------------------------------------- analyze
+
+
+def _check_typed(typed: Mapping) -> None:
+    unknown = sorted(set(typed) - set(ANALYZE_SETTINGS))
+    if unknown:
+        raise TypeError(f"Analysis has no setting {', '.join(map(repr, unknown))}. Its settings are: "
+                        f"{', '.join(ANALYZE_SETTINGS)}.")
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(round(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+    if seconds >= 60:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return f"{seconds} s"
+
+
+def _group_changes_line(ctx: _Context) -> str | None:
+    """Today's line naming the recordings whose group changed since the model was fitted; None when none did."""
+    moved = [(key, ctx.fitted_groups[ctx.uuids[key]], ctx.groups[key]) for key in ctx.keys
+             if ctx.uuids[key] in ctx.fitted_groups and ctx.fitted_groups[ctx.uuids[key]] != ctx.groups[key]]
+    if not moved:
+        return None
+    listed = ", ".join(f"{key} ({then} then, {now} now)" for key, then, now in moved)
+    return GROUPS_CHANGED.format(n=len(moved), model=ctx.model, listed=listed)
+
+
+def analyze(project: Project, *, settings: Mapping | None = None, reporter: Reporter | None = None) -> AnalysisRun:
+    """Analysis in ``project`` (module docstring): every part not up to date written into the analysis folder, in
+    order. A stop asked for between parts or crowd movies (``checkpoint``) ends the run; the parts written are
+    kept, each with its record."""
+    typed = dict(settings or {})
+    _check_typed(typed)
+    with reporting(reporter):
+        check_not_old(project.folder)
+        if typed:
+            save_settings(project, CrowdMovieOptions, typed)
+        if model_file(project) is None:
+            raise ExpectedError(NO_MODEL, fix=NO_MODEL_FIX)
+        with step_lock(project, "analyze"):
+            return _analyze(project)
+
+
+def _analyze(project: Project) -> AnalysisRun:
+    started = time.monotonic()
+    out = report.current()
+    ctx = _context(project, quiet=False)
+    check_inputs("Analysis", {ctx.scores: steps.SCORES_ADVICE})
+    crowd = _crowd_options(project)
+    line = _group_changes_line(ctx)
+    if line:
+        out.status(line)
+    groups = ctx.group_names
+    if len(groups) < 2:
+        out.warning(f"{ONE_GROUP.format(group=groups[0])} To fix it: {ONE_GROUP_FIX}")
+        _remove_figure(ctx.folder / PLOTS / "share_of_frames")
+    if ctx.names_problem:
+        out.warning(ctx.names_problem)
+    ctx.folder.mkdir(parents=True, exist_ok=True)
+    written, skipped = [], []
+    identities = _Identities()
+    for part in _parts(ctx, crowd):
+        report.checkpoint()
+        if not _changes(ctx, part, identities):
+            out.status(SKIPPED.format(title=part.title))
+            skipped.append(part.key)
+            continue
+        if part.key == "transition_matrices":
+            _remove_listed(part.record, ".csv")
+        if part.key == "crowd_movies":
+            _clear_movies(ctx.folder / CROWD_MOVIES)
+        with _without_library_warnings():
+            part.run(_start(ctx, part))
+        identities = _Identities()  # what this part wrote may be the next one's input
+        out.status(WROTE.format(title=part.title))
+        written.append(part.key)
+    seconds = time.monotonic() - started
+    out.status(CLOSING.format(recordings=_count(len(ctx.keys), "recording"), groups=_count(len(groups), "group"),
+                              syllables=ctx.syllables, duration=_duration(seconds),
+                              written=_count(len(written), "result"), skipped=len(skipped), folder=ctx.folder))
+    return AnalysisRun(folder=ctx.folder, recordings=list(ctx.keys), groups=groups, syllables=ctx.syllables,
+                       written=written, skipped=skipped, seconds=seconds)
+
+
+# ------------------------------------------------------------------------------- status
+
+
+def _stamp(ended) -> str:
+    when = datetime.fromisoformat(str(ended))
+    return f"{when:%Y-%m-%d} at {when:%H:%M}"
+
+
+def status(project: Project, *, label: Callable[[str], str] | None = None) -> StepStatus:
+    """Whether the analysis of the project's model is up to date, and why not (W51).
+
+    Waiting without a model; not run yet when no part has a record; out of date when a part is (the model fitted
+    again, recordings left out or included, groups changed, recordings extracted or scores computed again, settings
+    changed, a part missing); else up to date. ``label`` names each recording in the text (its key when None).
+    That Fit model itself is out of date is Fit model's status to say.
+    """
+    label = label or (lambda key: key)
+    if model_file(project) is None:
+        return StepStatus("blocked", WAITING)
+    try:
+        ctx = _context(project, quiet=True)
+        parts = _parts(ctx, _crowd_options(project))
+    except (ExpectedError, OSError, KeyError, ValueError, TypeError, EOFError):
+        return StepStatus("stale", UNFINISHED)
+    identities = _Identities()
+    found = {part.key: _changes(ctx, part, identities) for part in parts}
+    if all(changes == [("none", None)] for changes in found.values()):
+        return StepStatus("none", NOT_RUN)
+    stale = [change for changes in found.values() for change in changes]
+    if stale:
+        labelled = [(kind, [label(key) for key in detail] if kind in ("left out", "included", "groups") else detail)
+                    for kind, detail in stale]
+        return StepStatus("stale", _status_text(labelled))
+    ended = []
+    for part in parts:
+        with contextlib.suppress(Exception):
+            ended.append(datetime.fromisoformat(str(read_yaml(str(part.record))["ended"])))
+    when = _stamp(max(ended)) if ended else ""
+    return StepStatus("current", CURRENT.format(recordings=_count(len(ctx.keys), "recording"),
+                                                groups=_count(len(ctx.group_names), "group"), when=when))
+
+
+# ------------------------------------------------------------------------------- results and figures
+
+
+def _runs(labels: np.ndarray) -> list[tuple[int, int]]:
+    """Each run of one label in ``labels``, as (label, frames), labels below 0 left out."""
+    labels = np.asarray(labels)
+    labels = labels[labels >= 0]
+    if labels.size == 0:
+        return []
+    change = np.flatnonzero(np.diff(labels)) + 1
+    return [(int(part[0]), len(part)) for part in np.split(labels, change)]
+
+
+def _sem(values: np.ndarray) -> np.ndarray:
+    """The standard error of the mean of each column (n - 1 in the standard deviation; 0 for one row)."""
+    if len(values) < 2:
+        return np.zeros(values.shape[1])
+    return values.std(axis=0, ddof=1) / np.sqrt(len(values))
+
+
+def _results(ctx: _Context) -> dict:
+    n, fps = ctx.syllables, ctx.fps
+    shares = {group: [] for group in ctx.group_names}
+    lengths: dict[int, list[int]] = {s: [] for s in range(n)}
+    shown = list(range(min(TRANSITION_CHART, n)))
+    place = {s: i for i, s in enumerate(shown)}
+    counts = {group: np.zeros((len(shown), len(shown))) for group in ctx.group_names}
+    for key in ctx.keys:
+        labels = ctx.labels[ctx.uuids[key]]
+        frames = labels[labels >= 0].astype(int)
+        share = np.bincount(frames, minlength=max(n, 1))[:n] / max(len(frames), 1)
+        shares[ctx.groups[key]].append(share)
+        runs = _runs(labels)
+        for syllable, length in runs:
+            if syllable < n:
+                lengths[syllable].append(length)
+        sequence = [syllable for syllable, _ in runs]
+        for a, b in zip(sequence[:-1], sequence[1:]):
+            if a in place and b in place:
+                counts[ctx.groups[key]][place[a], place[b]] += 1
+    usage = {}
+    for group, rows in shares.items():
+        values = np.array(rows)
+        usage[group] = {"mean": values.mean(axis=0).tolist(), "sem": _sem(values).tolist(), "n": len(rows)}
+    transitions = {group: (matrix / np.maximum(matrix.sum(axis=1, keepdims=True), 1)).tolist()
+                   for group, matrix in counts.items()}
+    return {
+        "groups": ctx.group_names,
+        "syllables": list(range(n)),
+        "original": ctx.ordering[:n],
+        "usage": usage,
+        "durations": [float(np.median(lengths[s]) / fps) if lengths[s] else 0.0 for s in range(n)],
+        "transition_syllables": shown,
+        "transitions": transitions,
+        "sessions": len(ctx.keys),
+        "names": {s: name for s, name in ctx.names.items() if s < n},
+        "fps": fps,
+    }
+
+
+def analysis_results(project: Project) -> dict:
+    """What the notebook's Analysis step draws, for the project's model and the groups in ``config.yaml`` now.
+
+    ``groups`` (sorted); ``syllables``, the numbers of those that, most used first, label 99% of the frames, and
+    ``original``, each one's number in the model; ``usage``, each group's share of frames per syllable over its
+    recordings (``mean``, ``sem``, ``n`` recordings); ``durations``, each syllable's median length in seconds;
+    ``transitions``, each group's transitions among the ``TRANSITION_CHART`` most used
+    (``transition_syllables``), each row the share of that syllable's transitions to each other one;
+    ``sessions``, how many recordings; ``names``, the syllable names that fit this model; ``fps``. Empty when
+    there is no model, or none that can be read.
+    """
+    try:
+        return _results(_context(project, quiet=True))
+    except (ExpectedError, OSError, KeyError, ValueError, TypeError, EOFError):
+        return {}
+
+
+def _plain_axes(axes) -> None:
+    for side in ("top", "right"):
+        axes.spines[side].set_visible(False)
+
+
+def _share_of_frames(results: Mapping, stem: Path, record: Record) -> list[Path]:
+    """The share of frames by group chart: the ``GROUP_CHART`` most used syllables, a bar per group with its
+    standard error."""
+    from matplotlib.figure import Figure
+
+    from moseq2_common.figures import save_figure
+
+    shown = results["syllables"][:GROUP_CHART]
+    groups = results["groups"]
+    width = 0.8 / max(len(groups), 1)
+    figure = Figure(figsize=(max(6, 0.6 * len(shown) * max(len(groups), 1)), 3.5))
+    axes = figure.add_subplot()
+    x = np.arange(len(shown))
+    for i, group in enumerate(groups):
+        usage = results["usage"][group]
+        axes.bar(x + (i - (len(groups) - 1) / 2) * width, usage["mean"][:len(shown)], width,
+                 yerr=usage["sem"][:len(shown)], capsize=2, label=f"{group} ({usage['n']})")
+    axes.set_xticks(x, [str(s) for s in shown])
+    axes.set_xlabel("Syllable, most used first")
+    axes.set_ylabel("Share of frames")
+    axes.set_title("How the groups differ: share of frames, mean and standard error", fontsize=10)
+    axes.legend(fontsize=8, frameon=False)
+    _plain_axes(axes)
+    figure.tight_layout()
+    return save_figure(figure, stem, record.finish({}))
+
+
+def _transition_grids(results: Mapping, stem: Path, record: Record) -> list[Path]:
+    """One grid per group of the transitions among the ``TRANSITION_CHART`` most used syllables."""
+    from matplotlib.figure import Figure
+
+    from moseq2_common.figures import save_figure
+
+    groups, shown = results["groups"], results["transition_syllables"]
+    figure = Figure(figsize=(3.6 * len(groups) + 1, 3.6))
+    axes = figure.subplots(1, len(groups), squeeze=False)[0]
+    for ax, group in zip(axes, groups):
+        image = ax.imshow(np.array(results["transitions"][group]), cmap="viridis", vmin=0, vmax=1)
+        ax.set_xticks(range(len(shown)), [str(s) for s in shown], fontsize=7)
+        ax.set_yticks(range(len(shown)), [str(s) for s in shown], fontsize=7)
+        ax.set_title(group, fontsize=10)
+        ax.set_xlabel("To")
+        ax.set_ylabel("From")
+    figure.colorbar(image, ax=list(axes), shrink=0.8, label="Share of the syllable's transitions")
+    return save_figure(figure, stem, record.finish({}))
+
+
+# ------------------------------------------------------------------------------- crowd movies
+
+
+def crowd_movie(project: Project, syllable: int) -> Path | None:
+    """The crowd movie of ``syllable`` (numbered by use) in the analysis folder, or None.
+
+    None when there is none, or when the folder's record says the movies were rendered from another model (fitted
+    again since). While the movies are rendering, the folder has no record yet, and a movie is returned as soon
+    as it is written.
+    """
+    folder = analysis_folder(project) / CROWD_MOVIES
+    found = sorted(folder.glob(f"syllable_sorted-id-{int(syllable):02d}_*.mp4")) or \
+        sorted(folder.glob(f"syllable_{int(syllable):02d}.mp4"))
+    if not found:
+        return None
+    record_file = folder.with_name(f"{CROWD_MOVIES}.yaml")
+    if record_file.is_file():
+        model = model_file(project)
+        try:
+            record = read_yaml(str(record_file))
+            entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
+        except Exception:  # noqa: BLE001 -- a record that can't be read can't vouch for the movies
+            return None
+        entry = _entry_for(entries, project, model) if model is not None else None
+        if entry is None or not _Identities().unchanged(entry, model):
+            return None
+    return found[0]

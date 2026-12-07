@@ -269,7 +269,6 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     """Each step with two front ends gets equal options from both, types included."""
     import moseq2_extract.project as extract_project
     import moseq2_model.project as fit_project
-    import moseq2_viz.steps as viz_steps
     from moseq2_app.cli import cli as moseq2_cli
     from moseq2_app.notebook import extract as extract_gui
     from moseq2_common.options import read_settings
@@ -277,8 +276,6 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     from moseq2_extract.project import generate_config
     from moseq2_app.notebook import scores_and_changepoints, train_pca
     from moseq2_model.options import MODEL_STAGE, FitOptions
-    from moseq2_viz.cli import cli as viz_cli
-    from moseq2_viz.gui import get_best_fit_model
 
     config = project / "config.yaml"
 
@@ -334,22 +331,6 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     (project / "models" / "fit-submitted.yaml").unlink()  # the stand-in fit left no progress: it is no longer going
     fit_project.fit_model(Project.at(project))
     _same(fits[1], fits[0])
-
-    # model selection
-    best = []
-
-    class _Figure:
-        def show(self, **_):
-            pass
-
-    monkeypatch.setattr(viz_steps, "get_best_model",
-                        lambda model_dir, cp_path, output_file, opts, **_: best.append(opts)
-                        or viz_steps.BestModelResult(best_model_info={}, figure=_Figure(), figure_files=[]))
-    get_best_fit_model(str(project), str(project / "best"))
-    result = CliRunner().invoke(viz_cli, ["get-best-model", str(project / "models"),
-                                          str(project / "_pca" / "changepoints.h5"), str(project / "best")])
-    assert result.exit_code == 0, result.output
-    _same(best[1], best[0])
 
 
 def test_a_depth_range_passed_explicitly_is_used_as_given():

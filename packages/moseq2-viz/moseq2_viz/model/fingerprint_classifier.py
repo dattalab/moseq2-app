@@ -4,6 +4,7 @@ Functions for creating fingerprint plots and linear classifier
 
 from operator import pos
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 from collections import defaultdict
 from sklearn.preprocessing import LabelEncoder, MinMaxScaler, StandardScaler
@@ -188,10 +189,12 @@ def plotting_fingerprint(
     ],
 ):
     """
-    plot the fingerprint heatmap
+    plot the fingerprint heatmap in a figure of its own, saved as ``moseq_fingerprint.pdf`` and ``.png`` in
+    ``save_dir`` unless it is None, and return the figure
 
     Args:
         summary (pandas.DataFrame): fingerprint dataframe
+        save_dir (str or None): the folder to save the figure in; None to only return it
         range_dict (pandas.DataFrame): pd.DataFrame that hold min max values of the features
         preprocessor (sklearn.preprocessing object, optional): Scalar for scaling the data by session. Defaults to None.
         num_level (int, optional): the number of groupby levels. Defaults to 1.
@@ -203,6 +206,9 @@ def plotting_fingerprint(
 
     Raises:
         Exception: num_levels greater than the existing levels
+
+    Returns:
+        (matplotlib.figure.Figure): the figure
     """
     # ensure number of groups is not over the number of available levels
     if num_level > len(summary.index.names):
@@ -236,7 +242,7 @@ def plotting_fingerprint(
     col_num = num_level + len(plot_columns)
 
     # https://matplotlib.org/stable/tutorials/intermediate/gridspec.html
-    fig = plt.figure(1, figsize=figsize, facecolor="white")
+    fig = Figure(figsize=figsize, facecolor="white")
 
     gs = GridSpec(
         2,
@@ -253,7 +259,7 @@ def plotting_fingerprint(
         temp_ax = fig.add_subplot(gs[0, i])
         temp_ax.set_title(level_names[i], fontsize=20)
         temp_ax.imshow(level_plot[i][:, np.newaxis], aspect="auto", cmap="Set3")
-        plt.yticks(level_ticks[i], levels[i][level_ticks[i]], fontsize=20)
+        temp_ax.set_yticks(level_ticks[i], levels[i][level_ticks[i]], fontsize=20)
 
         temp_ax.get_xaxis().set_ticks([])
 
@@ -322,7 +328,7 @@ def plotting_fingerprint(
 
     # plot colorbar
     cb = fig.add_subplot(gs[1, -1])
-    plt.colorbar(pc, cax=cb, orientation="horizontal")
+    fig.colorbar(pc, cax=cb, orientation="horizontal")
 
     # specify labels for feature scaling
     if preprocessor:
@@ -331,9 +337,11 @@ def plotting_fingerprint(
         cb.set_xlabel("Percentage Usage")
 
     # saving the figure
-    makedirs(save_dir, exist_ok=True)
-    fig.savefig(join(save_dir, "moseq_fingerprint.pdf"))
-    fig.savefig(join(save_dir, "moseq_fingerprint.png"))
+    if save_dir is not None:
+        makedirs(save_dir, exist_ok=True)
+        fig.savefig(join(save_dir, "moseq_fingerprint.pdf"))
+        fig.savefig(join(save_dir, "moseq_fingerprint.png"))
+    return fig
 
 
 def classifier_fingerprint(
