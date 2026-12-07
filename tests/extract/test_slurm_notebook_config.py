@@ -122,12 +122,13 @@ def test_notebook_slurm_jobs_read_the_session_config(project, jobs):
     ``compress_threads`` from neither."""
     root, config = project
     session_config = root / "session_config.yaml"
-    write_yaml({f"{SESSION}/depth.avi": {"compress_threads": 15, "crop_size": [110, 110]}}, str(session_config))
+    write_yaml({f"{SESSION}/depth.avi": {"compress_threads": 15, "max_height": 110}}, str(session_config))
 
     commands, received = jobs(root, config)
 
     assert len(received) == 1
-    assert tuple(received[0]["crop_size"]) == (110, 110)
+    assert received[0]["max_height"] == 110
+    assert tuple(received[0]["crop_size"]) == (90, 90)
     assert received[0]["compress_threads"] == JOB_CPUS
 
 

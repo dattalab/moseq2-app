@@ -77,7 +77,7 @@ def test_config_yaml_changes_after_the_tool_reach_extraction(project, monkeypatc
     widget = open_arena_tool(project)
     data = widget.session_data
     assert data.path == "saline_example_0/depth.avi"
-    data.crop_size = 100
+    data.mouse_height = (10, 100)
     data.depth_range = (600, 700)
     click(buttons_of(widget.view)["Save session parameters"])
 
@@ -86,6 +86,7 @@ def test_config_yaml_changes_after_the_tool_reach_extraction(project, monkeypatc
         config["flip_classifier"] = classifier
         config["frame_trim"] = [100, 0]
         config["crop_size"] = [120, 120]
+        config["max_height"] = 110
         config["bg_roi_depth_range"] = [650, 750]
     open_arena_tool(project)
 
@@ -99,15 +100,16 @@ def test_config_yaml_changes_after_the_tool_reach_extraction(project, monkeypatc
 
     assert received["flip_classifier"] == classifier
     assert tuple(received["frame_trim"]) == (100, 0)
+    # the crop size is the same for every recording
+    assert tuple(received["crop_size"]) == (120, 120)
     # tuned in the tool
-    assert tuple(received["crop_size"]) == (100, 100)
+    assert received["max_height"] == 100
     assert tuple(received["bg_roi_depth_range"]) == (600, 700)
     assert received["manual_set_depth_range"] is True
 
-    # the entry holds the tool's settings only, and extraction does not rewrite it
+    # the entry holds the values tuned in the tool only, and extraction does not rewrite it
     saved = read_yaml(str(project / "session_config.yaml"))["saline_example_0/depth.avi"]
-    assert "flip_classifier" not in saved
-    assert saved["crop_size"] == [100, 100]
+    assert saved == {"bg_roi_depth_range": [600, 700], "manual_set_depth_range": True, "max_height": 100}
 
 
 def _recorded(monkeypatch, name, calls):
@@ -166,11 +168,11 @@ def test_config_yaml_changes_after_the_tool_reach_the_preview_extraction(project
 
 def test_the_preview_stops_on_a_flip_classifier_that_does_not_fit_the_crop_size(project, raw_sessions):
     """L13: "Compute extraction" runs extraction's flip-classifier check, so a crop size the
-    classifier was not trained on stops the preview with the message extraction gives,
-    naming both sizes, before any frame is extracted."""
+    classifier was not trained on (config.yaml's, which every recording takes) stops the preview
+    with the message extraction gives, naming both sizes, before any frame is extracted."""
     classifier = f"{raw_sessions}/flip_classifier_k2_c57_10to13weeks.npz"
-    _, widget = _save_then_change_config(project, raw_sessions, {"flip_classifier": classifier})
-    widget.session_data.crop_size = 100
+    _, widget = _save_then_change_config(project, raw_sessions, {"flip_classifier": classifier,
+                                                                 "crop_size": [100, 100]})
     widget.session_data.frames_to_extract = 5
 
     with pytest.raises(ValueError, match=r"Your crop_size is \(100, 100\)") as stopped:

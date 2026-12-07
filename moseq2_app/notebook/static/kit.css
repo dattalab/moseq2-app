@@ -105,7 +105,8 @@
 .m2-select:hover, .m2-input:hover { border-color: var(--m2-navy); }
 .m2-select:focus, .m2-input:focus { outline: none; border-color: var(--m2-navy); box-shadow: 0 0 0 3px var(--m2-navy-ring); }
 
-/* A short note under a control: what detection found, or a disagreement with it. */
+/* A short note under a control: what detection found, a disagreement with it, or the recordings that keep
+   their own value. */
 .m2-note {
   display: inline-flex; align-items: flex-start; gap: 8px; margin-top: 8px;
   font-size: 12.5px; padding: 3px 12px 3px 9px; border-radius: 12px; background: var(--m2-wash);

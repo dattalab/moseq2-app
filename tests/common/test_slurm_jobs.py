@@ -156,7 +156,7 @@ def test_slurm_commands_quote_paths_with_spaces(project, received, tmp_path):
 
 def test_job_files_are_written_only_for_submitted_recordings(project, received):
     """A recording the plan leaves as it is, up to date, gets no job and no job file."""
-    write_yaml({"session 1/depth.avi": {"crop_size": [110, 110]}}, str(project.session_config_file))
+    write_yaml({"session 1/depth.avi": {"max_height": 110}}, str(project.session_config_file))
     recorded_extraction(project, "session_2/depth.avi")
 
     lines = _extract(project)
@@ -166,7 +166,7 @@ def test_job_files_are_written_only_for_submitted_recordings(project, received):
         slurm.job_settings_file(_session_folder(project, "session 1/depth.avi"), "extract")]
     assert list(Path(project.folder).rglob("config.yaml")) == [project.config_file]
     job = read_yaml(str(slurm.job_settings_file(_session_folder(project, "session 1/depth.avi"), "extract")))
-    assert job["extract"]["crop_size"] == [110, 110]
+    assert job["extract"]["max_height"] == 110
     assert job["job"]["project"] == str(Path(project.folder).absolute())
     assert job["job"]["session"] == "session 1/depth.avi"
 
