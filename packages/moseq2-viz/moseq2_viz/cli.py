@@ -144,7 +144,7 @@ def add_group(ctx, **_):
                                               "notebook writes them).",
                                               in_project("models", make="Run `moseq2-model kappa-scan` in the "
                                                                         "project folder to fit models there.")),
-                       "cp_path": _argument("cp-path", "the changepoints file moseq2-pca compute-changepoints "
+                       "cp_path": _argument("cp-path", "the changepoints file `moseq2 scores-and-changepoints` "
                                                        "writes (_pca/changepoints.h5 in a project).",
                                             PROJECT_CHANGEPOINTS),
                        "output_file": project_argument(

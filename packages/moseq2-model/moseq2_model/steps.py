@@ -74,8 +74,8 @@ def _start(step, opts, project, *files):
 
 
 #: What to do about each kind of file a modeling step reads, when it is unusable.
-SCORES_ADVICE = ("Compute the PC scores again (moseq2-pca apply-pca, or the notebook's scores cell), or give the "
-                 "scores file it wrote.")
+SCORES_ADVICE = ("Compute the PC scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
+                 "changepoints step), or give the scores file it wrote.")
 MODEL_ADVICE = ("Fit the model again (moseq2-model learn-model, or the notebook's modeling cell), or give the "
                 "path of a model file that exists.")
 

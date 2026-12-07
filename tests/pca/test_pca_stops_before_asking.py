@@ -1,17 +1,19 @@
 """A PCA step that cannot go ahead stops before it asks whether to overwrite.
 
-In a project, ``train-pca`` and ``apply-pca`` ask whether to write over an
-output that already exists (with ``overwrite_pca_*`` off) before they print
-anything. The stops that print nothing come before that question, in the
-notebook and on the command line alike: a project whose ``moseq2-project.yaml``
-lists no sessions yet or cannot be read, when the step reads the project's
-sessions; and, for ``apply-pca``, components trained with another value of a
-setting the ``pca`` section of ``config.yaml`` sets. The person is not asked a
-question the step cannot act on, and answering "n" cannot hide the problem.
-The command line's message adds how to read a folder of extractions instead.
+In a project, Train PCA and Scores and changepoints decide whether to write over
+an output that already exists (with ``overwrite_pca_*`` off) before they print
+anything: the command line asks on a terminal, the notebook's button is the
+answer. The stops that print nothing come before that question, in the notebook
+and on the command line alike: a project whose ``moseq2-project.yaml`` lists no
+sessions yet or cannot be read; and, for the scores, components trained with
+another value of a setting the ``pca`` section of ``config.yaml`` sets. The
+person is not asked a question the step cannot act on, and answering "n" cannot
+hide the problem.
 """
 
 from __future__ import annotations
+
+import os
 
 import h5py
 import numpy as np
@@ -21,15 +23,12 @@ from click.testing import CliRunner
 from moseq2_common.bookkeeping import BookkeepingError, sessions_folder
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
-from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, write_trained_settings
+from moseq2_pca.helpers.data import TRAINED_SETTINGS, write_trained_settings
 
-#: What each step writes into the project's ``_pca/``, and its notebook function.
-OUTPUTS = {"train-pca": "pca.h5", "apply-pca": "pca_scores.h5", "compute-changepoints": "changepoints.h5"}
-NOTEBOOK = {"train-pca": "train_pca_command", "apply-pca": "apply_pca_command",
-            "compute-changepoints": "compute_changepoints_command"}
-
-#: What the command line adds to the message of a project that lists no sessions.
-INPUT_DIR_HINT = "To read a folder of extractions instead, pass it with --input-dir."
+#: What the PCA steps write into the project's ``_pca/``.
+OUTPUTS = ("pca.h5", "pca_scores.h5", "changepoints.h5")
+#: Each step's command, and its notebook function.
+NOTEBOOK = {"train-pca": "train_pca", "scores-and-changepoints": "scores_and_changepoints"}
 
 EARLIER = b"an earlier run's output"
 
@@ -47,19 +46,44 @@ def asked(*prompt):
 @pytest.fixture
 def root(tmp_path):
     """A project folder with its config.yaml and an earlier run's output of every PCA step in ``_pca/``."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.steps import generate_config
 
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     (root / "_pca").mkdir()
-    for name in OUTPUTS.values():
+    for name in OUTPUTS:
         (root / "_pca" / name).write_bytes(EARLIER)
     return root
 
 
 def outputs(root):
-    return {name: (root / "_pca" / name).read_bytes() for name in OUTPUTS.values()}
+    return {name: (root / "_pca" / name).read_bytes() for name in OUTPUTS}
+
+
+def _in(folder, work):
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        return work()
+    finally:
+        os.chdir(before)
+
+
+def pressed(root, step):
+    """The step's GUI opened in ``root`` and its button pressed; the GUI, once its run ended."""
+    import moseq2_app.notebook as notebook
+
+    widget = _in(root, getattr(notebook, NOTEBOOK[step]))
+    widget.start(dict(widget.saved))
+    widget.wait(60)
+    return widget
+
+
+def command_line(root, *args, input=None):
+    from moseq2_app.cli import cli
+
+    return _in(root, lambda: CliRunner().invoke(cli, [str(arg) for arg in args], input=input))
 
 
 # ------------------------------------------------------------------ a project that lists no sessions
@@ -81,36 +105,33 @@ def sessions_stop(root) -> str:
 
 
 @pytest.mark.parametrize("bookkeeping", [lists_no_sessions, cannot_be_read])
-@pytest.mark.parametrize("step", list(OUTPUTS))
+@pytest.mark.parametrize("step", list(NOTEBOOK))
 def test_the_notebook_stops_on_the_sessions_before_asking(root, monkeypatch, capsys, step, bookkeeping):
-    import moseq2_pca.gui as gui
-
     bookkeeping(root)
     expected = sessions_stop(root)
     monkeypatch.setattr("builtins.input", asked)
     capsys.readouterr()
 
-    with pytest.raises(BookkeepingError) as raised:
-        getattr(gui, NOTEBOOK[step])(str(root))
+    widget = pressed(root, step)
 
-    assert str(raised.value) == expected
+    assert widget.run["state"] == "failed"
+    assert widget.problem["kind"] == "expected"
+    assert widget.problem["title"] == expected
     assert capsys.readouterr().out == ""
-    assert outputs(root) == {name: EARLIER for name in OUTPUTS.values()}
+    assert outputs(root) == {name: EARLIER for name in OUTPUTS}
 
 
 @pytest.mark.parametrize("bookkeeping", [lists_no_sessions, cannot_be_read])
-@pytest.mark.parametrize("step", list(OUTPUTS))
+@pytest.mark.parametrize("step", list(NOTEBOOK))
 def test_the_command_line_stops_on_the_sessions_as_before(root, step, bookkeeping):
-    from moseq2_pca.cli import cli
-
     bookkeeping(root)
     expected = sessions_stop(root)
 
-    result = CliRunner().invoke(cli, [step, "--config-file", str(root / "config.yaml")])
+    result = command_line(root, step)
 
     assert result.exit_code == 1, result.output
-    assert result.output == f"Error: {expected} {INPUT_DIR_HINT}\n"
-    assert outputs(root) == {name: EARLIER for name in OUTPUTS.values()}
+    assert result.stderr == f"Error: {expected}\n"
+    assert outputs(root) == {name: EARLIER for name in OUTPUTS}
 
 
 # ------------------------------------------------------------------ components trained with other settings
@@ -152,42 +173,39 @@ def trained_settings_stop(root) -> str:
 
 
 def test_the_notebook_stops_on_changed_trained_settings_before_asking(trained, monkeypatch, capsys):
-    from moseq2_pca.gui import apply_pca_command
-
     components = (trained / "_pca" / "pca.h5").read_bytes()
     monkeypatch.setattr("builtins.input", asked)
     capsys.readouterr()
 
-    with pytest.raises(TrainedSettingsError) as raised:
-        apply_pca_command(str(trained))
+    widget = pressed(trained, "scores-and-changepoints")
 
-    assert str(raised.value) == trained_settings_stop(trained)
+    assert widget.run["state"] == "failed"
+    assert widget.problem["title"] == trained_settings_stop(trained)
     assert capsys.readouterr().out == ""
     assert (trained / "_pca" / "pca_scores.h5").read_bytes() == EARLIER
     assert (trained / "_pca" / "pca.h5").read_bytes() == components
 
 
-def test_the_command_line_stops_on_changed_trained_settings_before_asking(trained):
-    from moseq2_pca.cli import cli
+def test_the_command_line_stops_on_changed_trained_settings_before_asking(trained, monkeypatch):
+    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
 
-    result = CliRunner().invoke(cli, ["apply-pca", "--config-file", str(trained / "config.yaml")], input="y\n")
+    result = command_line(trained, "scores-and-changepoints", input="y\n")
 
     assert result.exit_code == 1, result.output
-    assert result.output == f"Error: {trained_settings_stop(trained)}\n"
+    assert result.stderr == f"Error: {trained_settings_stop(trained)}\n"
     assert (trained / "_pca" / "pca_scores.h5").read_bytes() == EARLIER
 
 
 def test_components_that_cannot_be_read_get_the_input_check_message(trained):
     """The trained-settings check reads the components only once they can be opened; a file that cannot be
     is named by the input check, with what to do about it."""
-    from moseq2_pca.cli import cli
-
     (trained / "_pca" / "pca.h5").write_bytes(b"not an HDF5 file")
     (trained / "_pca" / "pca_scores.h5").unlink()
 
-    result = CliRunner().invoke(cli, ["apply-pca", "--config-file", str(trained / "config.yaml")])
+    result = command_line(trained, "scores-and-changepoints")
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), result.exception
-    assert result.output.startswith(f"Error: apply-pca needs {trained / '_pca' / 'pca.h5'}, which could not be read")
+    assert result.stderr.startswith(f"Error: apply-pca needs {trained / '_pca' / 'pca.h5'}, which could not be read")
+    assert result.stderr.rstrip().endswith("Train PCA again (`moseq2 train-pca`, or the notebook's Train PCA step).")
     assert not (trained / "_pca" / "pca_scores.h5").exists()

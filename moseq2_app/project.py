@@ -65,12 +65,18 @@ def _outputs(project, bookkeeping):
     return [(path, resolve_path(project, path), all_sessions) for path, all_sessions in stored if path]
 
 
+#: The command that runs again what a record's step made, where it is not the step's own name: the scores
+#: and the changepoints are both made by ``moseq2 scores-and-changepoints``.
+_RUN_AGAIN = {"apply-pca": "scores-and-changepoints", "compute-changepoints": "scores-and-changepoints"}
+
+
 def stale_outputs(project: Project) -> list[str]:
     """A line for each output the bookkeeping file names that is older than its inputs: an input that is no
     longer the file the output's record holds (``unchanged``), an input that no longer exists, and, for a
     PCA output or a fitted model, a listed session ``config.yaml`` does not exclude that is not among its
     inputs (aggregated after it was computed); and, for any output, a session it was computed with that
-    ``config.yaml``'s ``exclude`` now leaves out. The settings files are not inputs in this sense; a changed
+    ``config.yaml``'s ``exclude`` now leaves out. Each line says to run again the command that made the output
+    (``_RUN_AGAIN``). The settings files are not inputs in this sense; a changed
     setting takes effect when a step is run again. An input the pipeline wrote is compared by the run its record
     names, any other by size and content, never by time."""
     bookkeeping = load(project)
@@ -86,6 +92,7 @@ def stale_outputs(project: Project) -> list[str]:
         except (OSError, ValueError):
             continue
         step = record.get("step", "the step that wrote it")
+        step = _RUN_AGAIN.get(step, step)
         read = set()
         for entry in record.get("inputs") or []:
             if not isinstance(entry, dict) or not (isinstance(entry.get("fingerprint"), dict) or entry.get("run")):

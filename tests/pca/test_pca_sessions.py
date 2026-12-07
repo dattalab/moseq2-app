@@ -1,24 +1,22 @@
 """Which sessions the PCA steps read, and in what order.
 
-In a project, ``train-pca``, ``apply-pca`` and ``compute-changepoints`` (and the
-notebook's PCA functions) take their sessions from ``moseq2-project.yaml``
-through ``moseq2_common.bookkeeping.session_index``, the list the model and
-analysis steps use: the sessions ``config.yaml``'s ``exclude`` lists are left
-out, and the rest are listed in the order they were recorded (``StartTime``),
-then by name. Outside a project, the command line scans its input folder
-(``moseq2_pca.project.folder_sessions``) and lists what it finds in the same
-order.
+In a project, Train PCA and Scores and changepoints (``moseq2 train-pca`` and
+``moseq2 scores-and-changepoints``, and the notebook's steps) take their
+sessions from ``moseq2-project.yaml`` through
+``moseq2_common.bookkeeping.session_index``, the list the model and analysis
+steps use: the sessions ``config.yaml``'s ``exclude`` lists are left out, and
+the rest are listed in the order they were recorded (``StartTime``), then by
+name. Outside a project, ``moseq2 standalone`` reads the files named, in the
+order named.
 
-The order matters beyond tidiness: ``compute-changepoints`` draws one random
-projection per session from numpy's global generator, in listing order, so a
-listing by folder name would tie the changepoints to what the folders are
-called.
+The order matters beyond tidiness: the changepoints draw one random projection
+per session from numpy's global generator, in listing order, so a listing by
+folder name would tie the changepoints to what the folders are called.
 """
 
 from __future__ import annotations
 
-import io
-from contextlib import redirect_stdout
+import os
 
 import h5py
 import numpy as np
@@ -55,16 +53,18 @@ def write_sessions(root):
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of the three sessions, listed in its bookkeeping file in folder-name order."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.steps import generate_config
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
-                          "overwrite_pca_apply": True, "dask_cache_path": str(tmp_path / "cache"),
-                          "gaussfilter_space": (1.5, 1), "medfilter_space": [0], "medfilter_time": [0]})
+    config["pca"].update({"overwrite_pca_train": True, "overwrite_pca_apply": True,
+                          "dask_cache_path": str(tmp_path / "cache"), "gaussfilter_space": (1.5, 1),
+                          "medfilter_space": [0], "medfilter_time": [0]})
+    for step in ("train-pca", "scores-and-changepoints"):
+        config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
     write_sessions(root / "aggregate_results")
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
@@ -91,29 +91,38 @@ def keys_in(h5_file, group):
         return sorted(f[group].keys())
 
 
-def run_notebook(project):
-    """The notebook's three PCA functions; what they printed."""
-    from moseq2_pca.gui import apply_pca_command, compute_changepoints_command, train_pca_command
+def _in(folder, work):
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        return work()
+    finally:
+        os.chdir(before)
 
-    output = io.StringIO()
-    with redirect_stdout(output):
-        train_pca_command(str(project), "pca")
-        apply_pca_command(str(project), "pca_scores")
-        compute_changepoints_command(str(project), "changepoints")
-    return output.getvalue()
+
+def run_notebook(project):
+    """The notebook's two PCA steps, each GUI's button pressed; the status lines they reported."""
+    from moseq2_app.notebook import scores_and_changepoints, train_pca
+
+    lines = []
+    for step in (train_pca, scores_and_changepoints):
+        widget = _in(project, step)
+        widget.start(dict(widget.saved))
+        run = widget.wait(300)
+        assert run["state"] == "finished", widget.problem
+        lines += [line["text"] for line in widget.lines if line["kind"] == "status"]
+    return "\n".join(lines)
 
 
 def run_command_line(project):
-    """The three PCA commands, in the project; what they printed."""
-    from moseq2_pca.cli import cli
+    """The two PCA commands, in the project; what they printed."""
+    from moseq2_app.cli import cli
 
-    pca = str(project / "_pca")
-    config = str(project / "config.yaml")
     output = ""
-    for command in ("train-pca", "apply-pca", "compute-changepoints"):
-        result = CliRunner().invoke(cli, [command, "-o", pca, "--config-file", config], catch_exceptions=False)
+    for command in ("train-pca", "scores-and-changepoints"):
+        result = _in(project, lambda: CliRunner().invoke(cli, [command], catch_exceptions=False))
         assert result.exit_code == 0, result.output
-        output += result.output
+        output += result.stderr
     return output
 
 
@@ -127,8 +136,8 @@ def test_an_excluded_session_is_left_out_of_pca(project, run):
     assert trained_on(project / "_pca") == kept
     assert keys_in(project / "_pca" / "pca_scores.h5", "scores") == kept
     assert keys_in(project / "_pca" / "changepoints.h5", "cps") == kept
-    # named once by each of the three steps
-    assert output.count("Leaving out the 1 sessions under exclude in config.yaml: cohort/yak/depth.avi.") == 3
+    # named once by each of the two steps
+    assert output.count("Leaving out the 1 sessions under exclude in config.yaml: cohort/yak/depth.avi.") == 2
 
 
 @pytest.mark.parametrize("run", [run_notebook, run_command_line], ids=["notebook", "cli"])
@@ -138,52 +147,17 @@ def test_a_project_s_sessions_are_read_in_recording_order(project, run):
     assert trained_on(project / "_pca") == IN_RECORDING_ORDER
 
 
-def test_outside_a_project_the_scanned_sessions_are_read_in_recording_order(tmp_path, monkeypatch):
-    from moseq2_pca import project as project_steps
-    from moseq2_pca import steps
-    from moseq2_pca.options import TrainPCAOptions
-
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-    write_sessions(tmp_path / "extracted")
-
-    scanned = project_steps.folder_sessions("train-pca", str(tmp_path / "extracted"), None)
-    steps.train_pca(scanned.pairs, str(tmp_path / "_pca"), "pca", TrainPCAOptions(
-        cluster_type="local", nworkers=1, overwrite_pca_train=True, dask_cache_path=str(tmp_path / "cache")))
-
-    assert trained_on(tmp_path / "_pca") == IN_RECORDING_ORDER
-
-
 def test_a_project_with_every_session_excluded_stops_pca(project):
     from moseq2_common.bookkeeping import BookkeepingError
-    from moseq2_pca.gui import train_pca_command
+    from moseq2_common.project import Project
+    from moseq2_pca.project import train_pca
 
     exclude(project, [key for key, *_ in SESSIONS])
 
-    with pytest.raises(BookkeepingError, match="Remove at least one session from exclude"):
-        train_pca_command(str(project), "pca")
+    with pytest.raises(BookkeepingError) as error:
+        train_pca(Project.at(project))
+    assert str(error.value) == (
+        f"Every session in {project / 'moseq2-project.yaml'} is listed under exclude in {project / 'config.yaml'}, "
+        "so there is nothing for PCA to read. Include at least one recording again in Setup's recording list (or "
+        "with `moseq2 setup --include`).")
     assert not (project / "_pca" / "pca.h5").exists()
-
-
-def test_a_typed_input_dir_in_a_project_is_read_and_recorded_as_the_project_s_pca(project):
-    """A typed ``--input-dir`` wins over the project's sessions: the three steps read the extractions in that
-    folder, write into the project's ``_pca/`` and record their outputs in its ``moseq2-project.yaml``, each
-    output's record naming the extractions read."""
-    from moseq2_pca.cli import cli
-
-    elsewhere = project.parent / "elsewhere"
-    write_sessions(elsewhere)
-    config = str(project / "config.yaml")
-
-    for command in ("train-pca", "apply-pca", "compute-changepoints"):
-        result = CliRunner().invoke(cli, [command, "-i", str(elsewhere), "--config-file", config],
-                                    catch_exceptions=False)
-        assert result.exit_code == 0, result.output
-        assert "not --input-dir" not in result.output
-
-    pca = project / "_pca"
-    assert read_yaml(str(project / "moseq2-project.yaml"))["pca"] == {
-        "components": "_pca/pca.h5", "scores": "_pca/pca_scores.h5", "changepoints": "_pca/changepoints.h5"}
-    for output in ("pca.h5", "pca_scores.h5", "changepoints.h5"):
-        read = [item["path"] for item in read_record(pca / output)["inputs"] if "uuid" in item]
-        assert read == [str(elsewhere / folder / "results.h5")
-                        for folder in ("c_recorded_first", "b_recorded_second", "a_recorded_last")], output

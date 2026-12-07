@@ -1,11 +1,11 @@
 """A PCA step's output appears under its final name only when it is complete, with its record.
 
-``train-pca``, ``apply-pca`` and ``compute-changepoints`` write their ``.h5``
-(and figures) under temporary names, store the run's record in the ``.h5``, and
-rename them into place at the end (``moseq2_common.records.atomic_output``). A
-step stopped partway (Ctrl-C, a killed job) leaves the previous output as it
-was and nothing half-written under the final name. 1.5.0 wrote straight to the
-final name, and the record was added afterwards.
+Train PCA, and the scores and changepoints, write their ``.h5`` (and figures)
+under temporary names, store the run's record in the ``.h5``, and rename them
+into place at the end (``moseq2_common.records.atomic_output``). A step stopped
+partway (Ctrl-C, a killed job) leaves the previous output as it was and nothing
+half-written under the final name. 1.5.0 wrote straight to the final name, and
+the record was added afterwards.
 """
 
 from __future__ import annotations
@@ -22,14 +22,16 @@ SESSIONS = (("cohort/xerus/depth.avi", "cohort_xerus", "uuid-x"), ("cohort/yak/d
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.steps import generate_config
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"cluster_type": "local", "nworkers": 1, "dask_cache_path": str(tmp_path / "cache")})
+    config["pca"]["dask_cache_path"] = str(tmp_path / "cache")
+    for step in ("train-pca", "scores-and-changepoints"):
+        config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
     rng = np.random.default_rng(0)
     for key, folder, uuid in SESSIONS:
@@ -46,18 +48,15 @@ def project(tmp_path, monkeypatch):
     return root
 
 
-def run(project, step, replace_existing=None, **opts):
+def run(project, step, replace_existing=None, **settings):
+    """Train PCA, or the scores and changepoints, in ``project`` with ``settings`` typed."""
     from moseq2_common.project import Project
-    from moseq2_pca import options
     from moseq2_pca import project as project_steps
 
-    out = str(project / "_pca")
     if step == "train":
-        return project_steps.train_pca(Project.at(project), None, out, "pca", options.TrainPCAOptions(
-            cluster_type="local", nworkers=1, overwrite_pca_train=True, dask_cache_path=str(project / "cache")))
-    return project_steps.apply_pca(Project.at(project), None, out, "pca_scores",
-                                   options.ApplyPCAOptions(cluster_type="nodask", **opts),
-                                   components_file=str(project / "_pca" / "pca.h5"), replace_existing=replace_existing)
+        return project_steps.train_pca(Project.at(project), settings={"overwrite_pca_train": True})
+    return project_steps.scores_and_changepoints(Project.at(project), settings=settings,
+                                                 replace_existing=replace_existing)
 
 
 def interrupt_the_record(monkeypatch):
@@ -95,7 +94,8 @@ def test_a_completed_pca_output_carries_its_record(project):
 
     run(project, "train")
     run(project, "apply", overwrite_pca_apply=True)
-    for name, step in (("pca.h5", "train-pca"), ("pca_scores.h5", "apply-pca")):
+    for name, step in (("pca.h5", "train-pca"), ("pca_scores.h5", "apply-pca"),
+                       ("changepoints.h5", "compute-changepoints")):
         assert read_record(project / "_pca" / name)["step"] == step
     figures = sorted(p.name for p in (project / "_pca").glob("pca_*.p*"))
     assert figures == ["pca_components.pdf", "pca_components.png", "pca_scree.pdf", "pca_scree.png"]

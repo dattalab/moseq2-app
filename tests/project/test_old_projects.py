@@ -105,10 +105,9 @@ def working_in(folder):
 def _groups():
     from moseq2_extract.cli import cli as extract
     from moseq2_model.cli import cli as model
-    from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2-extract": extract, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2-extract": extract, "moseq2-model": model, "moseq2-viz": viz}
 
 
 def _commands():
@@ -164,11 +163,30 @@ def test_every_command_stops_on_a_1_5_project_and_writes_nothing(tmp_path, progr
     assert snapshot(folder) == before
 
 
+@pytest.mark.parametrize("kind", list(OLD_KINDS))
+@pytest.mark.parametrize("command", ["train-pca", "scores-and-changepoints"])
+def test_the_pca_steps_stop_on_a_1_5_project_and_write_nothing(tmp_path, command, kind):
+    """Run in a 1.5.0 project's folder, ``moseq2 train-pca`` and ``scores-and-changepoints`` stop before doing
+    anything, saying what to do."""
+    from moseq2_app.cli import cli as moseq2
+
+    folder = old_project(tmp_path / "project", kind)
+    before = snapshot(folder)
+
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, [command])
+
+    file, reason = OLD_KINDS[kind]
+    assert result.exit_code == 1, result.output
+    assert INSTALL_1_5 in result.output, (result.output, result.exception)
+    assert f"{file} shows that" in result.output and reason in result.output, result.output
+    assert snapshot(folder) == before
+
+
 @pytest.mark.parametrize("option", ["--config-file", "--project-file"])
 def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
     """A 1.5.0 project named by --config-file or --project-file stops the command, run from any folder."""
     from moseq2_model.cli import cli as model
-    from moseq2_pca.cli import cli as pca
 
     folder = old_project(tmp_path / "project", "progress file")
     elsewhere = tmp_path / "elsewhere"
@@ -177,7 +195,8 @@ def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
 
     with working_in(elsewhere):
         if option == "--config-file":
-            result = CliRunner().invoke(pca, ["train-pca", "--config-file", str(folder / "config.yaml")])
+            result = CliRunner().invoke(model, ["learn-model", str(folder / "config.yaml"), "out.p",
+                                                "--config-file", str(folder / "config.yaml")])
         else:
             result = CliRunner().invoke(model, ["apply-model", str(folder / "config.yaml"),
                                                 str(folder / "config.yaml"), "out.p", "--project-file",

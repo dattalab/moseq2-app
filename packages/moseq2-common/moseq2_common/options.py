@@ -587,11 +587,12 @@ def _current_model(project, params):
 #: The PC scores, changepoints and current model the project's ``moseq2-project.yaml`` names, and its folder.
 PROJECT_SCORES = ProjectDefault(
     "the project's PC scores", _recorded_pca("scores"),
-    "Compute them with `moseq2-pca apply-pca` in the project folder (or the notebook's PCA cells).")
+    "Compute them with `moseq2 scores-and-changepoints` in the project folder (or the notebook's Scores and "
+    "changepoints step).")
 PROJECT_CHANGEPOINTS = ProjectDefault(
     "the project's changepoints", _recorded_pca("changepoints"),
-    "Compute them with `moseq2-pca compute-changepoints` in the project folder (or the notebook's changepoints "
-    "cell).")
+    "Compute them with `moseq2 scores-and-changepoints` in the project folder (or the notebook's Scores and "
+    "changepoints step).")
 PROJECT_MODEL = ProjectDefault(
     "the project's current model", _current_model,
     "Fit one with `moseq2-model learn-model`, or pick one from a kappa scan with `moseq2-viz get-best-model`, in "
@@ -618,8 +619,8 @@ class ProjectArgument(DescribedArgument):
 
     Parsing only collects the values typed; ``fill_project_arguments`` settles which argument each is, fills
     the ones left out from the project, and converts them all, when the command runs. An argument with no
-    ``project_default`` is required, and is given before any left out after it: in
-    ``clip-scores [PCA_FILE] CLIP_SAMPLES``, one value is ``CLIP_SAMPLES``.
+    ``project_default`` is required, and is given before any left out after it: in a usage line
+    ``[INPUT_FILE] COUNT``, one value is ``COUNT``.
     """
 
     def __init__(self, *args, missing: str, project_default: ProjectDefault | None = None, **kwargs):

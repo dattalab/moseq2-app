@@ -8,18 +8,18 @@ relative to the project folder, with ``/`` between folders on every system, so a
 project moved or copied elsewhere runs its next step.
 
 A step run inside a project records what it wrote there, and the next step
-reads it there: the command line's ``apply-pca`` records its scores (1.5.0 left
-the index without them, so ``make-df`` stopped), extracting again, which lists
-the sessions again, keeps the scores and the groups (1.5.0's aggregation rewrote
-the index), PCA trained under another name is found by ``apply-pca``, and no
-step writes ``config.yaml`` (1.5.0's PCA steps wrote their output paths into
-it). The viz commands and ``learn-model``, ``apply-model`` and ``kappa-scan``
+reads it there: ``moseq2 scores-and-changepoints`` records its scores (1.5.0's
+command line left the index without them, so ``make-df`` stopped), extracting
+again, which lists the sessions again, keeps the scores and the groups (1.5.0's
+aggregation rewrote the index), the scores read the components the project
+records, and no step run without settings typed writes ``config.yaml`` (1.5.0's
+PCA steps wrote their output paths into it). The viz commands and ``learn-model``, ``apply-model`` and ``kappa-scan``
 take their sessions from the project (``--project-file``, by default the
 working folder's ``moseq2-project.yaml``), and a viz command run outside a
 project stops, naming the folder it looked in.
 A kappa-scan fit runs from its job settings file and never writes the
 bookkeeping file. The notebook's functions take the project folder and read
-the bookkeeping file on every call.
+the bookkeeping file on every call, and a step GUI reads it at every run.
 """
 
 from __future__ import annotations
@@ -79,12 +79,6 @@ def moseq2_cli():
     return cli
 
 
-def pca_cli():
-    from moseq2_pca.cli import cli
-
-    return cli
-
-
 def model_cli():
     from moseq2_model.cli import cli
 
@@ -125,8 +119,8 @@ def cli_project(tmp_path_factory, raw_sessions):
     write_yaml(data, str(config))
     ok(moseq2_cli(), "extract", cwd=root)
     pca_dir = root / "_pca"
-    for command in ("train-pca", "apply-pca", "compute-changepoints"):
-        ok(pca_cli(), command, "-i", root / "aggregate_results", "-o", pca_dir, "--config-file", config, cwd=root)
+    for command in ("train-pca", "scores-and-changepoints"):
+        ok(moseq2_cli(), command, "--cores", 1, cwd=root)
     ok(model_cli(), "learn-model", pca_dir / "pca_scores.h5", root / "models" / "model.p", "--num-iter", "5",
        cwd=root)
     return root
@@ -146,12 +140,13 @@ def stub_pca_work(monkeypatch):
 
     Each call is recorded as (step, the options dict it was handed, the file it wrote, under the temporary
     name the step renames into place). The project already holds PCA outputs, and a step asks before it
-    overwrites one: the answer is yes.
+    overwrites one, on a terminal: the answer is yes.
     """
     import moseq2_pca.steps as pca_steps
 
     calls = []
     monkeypatch.setattr("builtins.input", lambda *args: "y")
+    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
 
     def written(output_dir, output_file):
         path = Path(output_dir) / f"{output_file}.h5"
@@ -196,7 +191,8 @@ def session_index(root):
 
 
 def test_command_line_apply_pca_reaches_make_df(cli_project, tmp_path):
-    """make-df, run in the project with no index, reads the scores apply-pca recorded (L1)."""
+    """make-df, run in the project with no index, reads the scores `moseq2 scores-and-changepoints` recorded
+    (L1)."""
     output = tmp_path / "moseq_df.csv"
 
     result = run(viz_cli(), "make-df", cli_project / "models" / "model.p", "--output-file", output, cwd=cli_project)
@@ -233,24 +229,38 @@ def test_extracting_again_keeps_groups(project_copy, monkeypatch):
 # ------------------------------------------------------------------ PCA's outputs
 
 
+def pressed(root, step):
+    """The notebook's step GUI opened in ``root``, the settings it shows sent with its button; it finished."""
+    import moseq2_app.notebook as notebook
+
+    with working_in(root):
+        widget = getattr(notebook, step)()
+        widget.start(dict(widget.saved))
+        run = widget.wait(120)
+    assert run["state"] == "finished", widget.problem
+    return widget
+
+
+def record_components_as(root, name):
+    """The project's components copied under ``name`` in ``_pca/`` and recorded there in its bookkeeping file."""
+    shutil.copy(root / "_pca" / "pca.h5", root / "_pca" / name)
+    data = read_yaml(str(root / BOOKKEEPING))
+    data["pca"]["components"] = f"_pca/{name}"
+    write_yaml(data, str(root / BOOKKEEPING))
+
+
 @pytest.mark.parametrize("front_end", ["cli", "notebook"])
-def test_pca_trained_under_another_name_is_found_by_apply(front_end, project_copy, monkeypatch):
+def test_the_scores_read_the_components_the_project_records(front_end, project_copy, monkeypatch):
     calls = stub_pca_work(monkeypatch)
+    record_components_as(project_copy, "mouse_pca.h5")
 
     if front_end == "cli":
-        pca_dir = project_copy / "_pca"
-        ok(pca_cli(), "train-pca", "-i", project_copy / "aggregate_results", "-o", pca_dir, "--output-file",
-           "mouse_pca", cwd=project_copy)
-        ok(pca_cli(), "apply-pca", "-i", project_copy / "aggregate_results", "-o", pca_dir, cwd=project_copy)
+        ok(moseq2_cli(), "scores-and-changepoints", cwd=project_copy)
     else:
-        from moseq2_pca.gui import apply_pca_command, train_pca_command
+        pressed(project_copy, "scores_and_changepoints")
 
-        train_pca_command(str(project_copy), output_file="mouse_pca")
-        apply_pca_command(str(project_copy))
-
-    (_, _, trained), (step, settings, _) = calls
+    (step, settings, _), *_ = calls
     assert step == "apply_pca"
-    assert trained.name == ".mouse_pca.partial.h5"
     assert Path(settings["pca_file"]) == project_copy / "_pca" / "mouse_pca.h5"
     assert Path(settings["pca_file"]).is_file()
 
@@ -262,37 +272,33 @@ def test_running_pca_leaves_config_yaml_unchanged(front_end, project_copy, monke
     before = config.read_bytes()
 
     if front_end == "cli":
-        for command in ("train-pca", "apply-pca", "compute-changepoints"):
-            ok(pca_cli(), command, "-i", project_copy / "aggregate_results", "-o", project_copy / "_pca",
-               "--config-file", config, cwd=project_copy)
+        for command in ("train-pca", "scores-and-changepoints"):
+            ok(moseq2_cli(), command, cwd=project_copy)
     else:
-        from moseq2_pca.gui import apply_pca_command, compute_changepoints_command, train_pca_command
-
-        train_pca_command(str(project_copy))
-        apply_pca_command(str(project_copy))
-        compute_changepoints_command(str(project_copy))
+        pressed(project_copy, "train_pca")
+        pressed(project_copy, "scores_and_changepoints")
 
     assert config.read_bytes() == before
 
 
-def test_a_notebook_function_reads_the_bookkeeping_file_each_time(project_copy, monkeypatch):
-    """Scores computed on the command line between two notebook calls are what the second call uses."""
-    from moseq2_pca.gui import compute_changepoints_command
+def test_a_gui_reads_the_bookkeeping_file_at_each_run(project_copy, monkeypatch):
+    """Components recorded after the Scores and changepoints GUI opened are the ones its run reads."""
+    import moseq2_app.notebook as notebook
 
     calls = stub_pca_work(monkeypatch)
+    with working_in(project_copy):
+        widget = notebook.scores_and_changepoints()
+    record_components_as(project_copy, "retrained.h5")
 
-    compute_changepoints_command(str(project_copy))
-    ok(pca_cli(), "apply-pca", "-i", project_copy / "aggregate_results", "-o", project_copy / "_pca",
-       "--output-file", "rescored", cwd=project_copy)
-    compute_changepoints_command(str(project_copy))
+    widget.start(dict(widget.saved))
+    assert widget.wait(120)["state"] == "finished", widget.problem
 
-    first, _, second = calls
-    assert Path(first[1]["pca_file_scores"]) == project_copy / "_pca" / "pca_scores.h5"
-    assert Path(second[1]["pca_file_scores"]) == project_copy / "_pca" / "rescored.h5"
+    (step, settings, _), *_ = calls
+    assert Path(settings["pca_file"]) == project_copy / "_pca" / "retrained.h5"
 
 
 def test_bookkeeping_paths_are_stored_relative_with_forward_slashes(cli_project, tmp_path, monkeypatch):
-    """Outputs named by absolute paths, in a folder whose name has a space, are stored relative with ``/``.
+    """Outputs in a project folder whose path has spaces are stored relative with ``/``.
 
     On Windows the paths given are the system's own, with backslashes.
     """
@@ -300,14 +306,13 @@ def test_bookkeeping_paths_are_stored_relative_with_forward_slashes(cli_project,
     shutil.copytree(cli_project, root, symlinks=True)
     stub_pca_work(monkeypatch)
 
-    ok(pca_cli(), "train-pca", "-i", str(root / "aggregate_results"), "-o", str(root / "_pca" / "run 2"),
-       cwd=root)
+    ok(moseq2_cli(), "train-pca", cwd=root)
 
     text = (root / BOOKKEEPING).read_text()
     assert "\\" not in text
     assert str(tmp_path) not in text
     stored = read_yaml(str(root / BOOKKEEPING))
-    assert stored["pca"]["components"] == "_pca/run 2/pca.h5"
+    assert stored["pca"]["components"] == "_pca/pca.h5"
     assert all("\\" not in session["folder"] and not os.path.isabs(session["folder"])
                for session in stored["sessions"].values())
     assert set(stored["sessions"]) == {f"{name}/depth.avi" for name in RECORDINGS}

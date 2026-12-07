@@ -22,7 +22,7 @@ IMPORT_LINE = ("import ", "from ")
 #: The pipeline notebook's steps whose GUIs later pull requests of this stage build (stage 2's plan, PRs 3 to
 #: 6): each is a name ``moseq2_app.notebook`` declares, imported once its module exists. Each pull request
 #: takes its step off this list.
-PLANNED_STEPS = {"setup", "arena_tool", "diagnostics", "train_pca", "scores_and_changepoints"}
+PLANNED_STEPS = {"setup", "arena_tool", "diagnostics"}
 
 
 def notebook_imports(notebook):

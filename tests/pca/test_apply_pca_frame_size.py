@@ -1,4 +1,4 @@
-"""apply-pca stops when the sessions' frames are not the size the PCA was trained on.
+"""The scores stop when the sessions' frames are not the size the PCA was trained on.
 
 Each trained component is one value per pixel of a frame, so a PCA trained on
 80 x 80 extractions can only score 80 x 80 frames. Applied to frames of
@@ -7,7 +7,7 @@ fails deep in dask with a shape error that names no session. The check names
 each session that does not match, with its file, UUID and frame size, and the
 size the PCA expects.
 
-compute-changepoints with missing-data PCA fills each session's masked pixels
+The changepoints with missing-data PCA fill each session's masked pixels
 from its scores times the components, so it needs the same match and gets the
 same check. Without missing data it uses only each session's own frames and
 needs none.
@@ -20,8 +20,8 @@ import numpy as np
 import pytest
 
 import moseq2_pca.helpers.wrappers as wrappers
-from moseq2_pca.cli import apply_pca, compute_changepoints
 from moseq2_pca.helpers.data import write_trained_settings
+from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions
 from moseq2_pca.util import check_frame_shapes
 
 
@@ -58,8 +58,8 @@ def make_pca(folder, pixels, missing_data=False):
 
 
 def config(pca_file):
-    """apply-pca's defaults, as the notebook passes them, with this PCA."""
-    defaults = {p.name: p.default for p in apply_pca.params if not p.required}
+    """The scores' defaults, as the step passes them, with this PCA."""
+    defaults = ApplyPCAOptions().as_dict()
     return {**defaults, "cluster_type": "local", "h5_path": "/frames", "pca_path": "/components",
             "pca_file": pca_file, "overwrite_pca_apply": True, "missing_data": False,
             "use_fft": False, "dask_cache_path": str(pca_file) + "_cache"}
@@ -123,8 +123,8 @@ def test_matching_sessions_go_on_to_scoring(tmp_path, no_dask):
 
 
 def changepoints_config(pca_file, scores_file):
-    """compute-changepoints' defaults, as the notebook passes them, with this PCA."""
-    defaults = {p.name: p.default for p in compute_changepoints.params if not p.required}
+    """The changepoints' defaults, as the step passes them, with this PCA."""
+    defaults = ChangepointsOptions().as_dict()
     return {**defaults, "cluster_type": "local", "h5_path": "/frames", "pca_path": "/components",
             "pca_file": pca_file, "pca_file_scores": scores_file,
             "dask_cache_path": str(pca_file) + "_cache"}

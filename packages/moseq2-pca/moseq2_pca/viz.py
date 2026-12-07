@@ -2,7 +2,7 @@
 Visualization operations for plotting computed PCs, a Scree Plot, and the Changepoint PDF histogram.
 """
 
-import click
+from moseq2_common import report
 import logging
 import warnings
 import numpy as np
@@ -31,8 +31,8 @@ def plot_pca_results(output_dict, save_file, output_dir):
     except Exception as e:
         logging.error(e)
         logging.error(e.__traceback__)
-        click.echo('could not plot components')
-        click.echo(f"You may find error logs here: {join(output_dir, 'train.log')}")
+        report.current().status('could not plot components')
+        report.current().status(f"You may find error logs here: {join(output_dir, 'train.log')}")
 
     try:
         # Plotting Scree Plot
@@ -43,8 +43,8 @@ def plot_pca_results(output_dict, save_file, output_dir):
     except Exception as e:
         logging.error(e)
         logging.error(e.__traceback__)
-        click.echo('could not plot scree')
-        click.echo(f"You may find error logs here: {join(output_dir, 'train.log')}")
+        report.current().status('could not plot scree')
+        report.current().status(f"You may find error logs here: {join(output_dir, 'train.log')}")
 
 
 def display_components(components, cmap='gray', headless=False):

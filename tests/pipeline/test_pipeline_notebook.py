@@ -16,9 +16,10 @@ from cells import NOTEBOOKS
 
 STEPS = ("setup", "arena_tool", "extract", "diagnostics", "train_pca", "scores_and_changepoints")
 
-#: The 1.x notebook functions stage 2's first pull request removes.
+#: The 1.x notebook functions stage 2 removes: extraction's (its first pull request), then PCA's (``v2-pca``).
 REMOVED = ("extract_found_sessions", "extract_command", "aggregate_extract_results_command", "get_selected_sessions",
-           "batch_extract", "run_local_extract", "aggregate_results")
+           "batch_extract", "run_local_extract", "aggregate_results", "train_pca_command", "apply_pca_command",
+           "compute_changepoints_command")
 
 
 def _code(name):

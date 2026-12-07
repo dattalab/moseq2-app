@@ -1,16 +1,14 @@
-"""``exclude`` is an ordinary setting of every step after extraction.
+"""``exclude`` is a setting of every step after extraction.
 
-Its default is the running project's ``config.yaml`` ``exclude``. A list typed
-for one run (``--exclude KEY``, repeatable, on the command line; ``exclude=`` on
-the step function) replaces that list for that run, and ``--no-exclude``
-(``exclude=[]``) leaves no session out; typing both is an error saying to pick
-one. ``exclude=None`` means ``config.yaml``'s list. Each run prints one line
-naming the list it used, when the list is not empty or was typed, and the run's
-record names the sessions used.
+Its default is the running project's ``config.yaml`` ``exclude``. For the model
+and analysis steps, a list typed for one run (``--exclude KEY``, repeatable, on
+the command line; ``exclude=`` on the step function) replaces that list for that
+run, and ``--no-exclude`` (``exclude=[]``) leaves no session out; typing both is
+an error saying to pick one. ``exclude=None`` means ``config.yaml``'s list. Each
+run prints one line naming the list it used, when the list is not empty or was
+typed, and the run's record names the sessions used. The PCA steps read
+``config.yaml``'s list only: a recording is left out of them in Setup.
 
-The list applies to a typed ``--input-dir`` too: the extractions found there are
-matched to session keys, and when the folder belongs to another project, the
-running project's ``config.yaml`` and ``exclude`` hold, not the other project's.
 A typed key that names no session stops the run, since a typo would otherwise
 quietly keep the session in.
 
@@ -247,7 +245,7 @@ def test_kappa_scan_jobs_carry_a_typed_exclude(tmp_path):
     assert "exclude" not in config
 
 
-# ------------------------------------------------------------------ PCA, and a typed --input-dir
+# ------------------------------------------------------------------ PCA
 
 
 @pytest.fixture
@@ -271,38 +269,15 @@ def _sessions_read(calls):
     return [info["uuid"] for info in find_extractions(calls["sessions"])[1]]
 
 
-def test_train_pca_step_takes_exclude(project, pca_wrapper):
+def test_train_pca_leaves_out_config_yaml_s_exclude(tmp_path, pca_wrapper):
     from moseq2_common.project import Project
-    from moseq2_pca.options import TrainPCAOptions
     from moseq2_pca.project import train_pca
 
-    train_pca(Project.at(project), None, str(project / "_pca"), "pca", TrainPCAOptions(), exclude=[CAT])
+    project = make_project(tmp_path / "project", exclude=[CAT])
+
+    train_pca(Project.at(project))
 
     assert _sessions_read(pca_wrapper) == ["uuid-a", "uuid-b"]
-
-
-def test_a_typed_input_dir_of_another_project_uses_the_running_project_s_exclude(tmp_path, pca_wrapper):
-    from moseq2_pca.cli import cli
-
-    other = make_project(tmp_path / "other", exclude=[])
-    running = make_project(tmp_path / "running", exclude=[BEE])
-
-    result = invoke(cli, "train-pca", "--input-dir", other / "aggregate_results", cwd=running)
-
-    assert result.exit_code == 0, result.output
-    assert _sessions_read(pca_wrapper) == ["uuid-a", "uuid-c"]
-
-
-def test_a_typed_exclude_applies_to_a_typed_input_dir(tmp_path, pca_wrapper):
-    from moseq2_pca.cli import cli
-
-    other = make_project(tmp_path / "other", exclude=[CAT])
-    running = make_project(tmp_path / "running", exclude=[BEE])
-
-    result = invoke(cli, "train-pca", "-i", other / "aggregate_results", "--exclude", ANT, cwd=running)
-
-    assert result.exit_code == 0, result.output
-    assert _sessions_read(pca_wrapper) == ["uuid-b", "uuid-c"]
 
 
 # ------------------------------------------------------------------ the record
@@ -345,5 +320,5 @@ def test_progress_flags_an_output_computed_with_a_session_exclude_now_leaves_out
 
     lines = stale_outputs(proj)
 
-    assert any(ANT in line and "exclude" in line and "apply-pca" in line for line in lines), lines
+    assert any(ANT in line and "exclude" in line and "run scores-and-changepoints again" in line for line in lines), lines
     assert not any(BEE in line for line in lines), lines

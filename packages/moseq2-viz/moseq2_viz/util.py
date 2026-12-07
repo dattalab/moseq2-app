@@ -134,9 +134,9 @@ def changepoint_frame_rates(cpfile, uuids, model=None) -> list:
                 labelled = f" which {model} labels," if model is not None else ""
                 raise ValueError(
                     f"{cpfile} records no frame rate for session {uuid},{labelled} so its syllable "
-                    f"durations cannot be put in seconds. Compute the changepoints again, with the "
-                    f"notebook's changepoints cell or `moseq2-pca compute-changepoints` in the project "
-                    f"folder, which records each session's frame rate."
+                    f"durations cannot be put in seconds. Compute the changepoints again, with "
+                    f"`moseq2 scores-and-changepoints` in the project folder (or the notebook's Scores and "
+                    f"changepoints step), which records each session's frame rate."
                 )
             rates.append(float(rate))
     return rates
@@ -181,7 +181,7 @@ def parse_index(index: Union[str, dict]) -> tuple:
     if index["pca_path"] is None:
         raise ValueError(
             "The index given has no pca_path, the PCA scores file holding its sessions' scores. Set pca_path "
-            "to the scores file apply-pca wrote, or pass a project's sessions "
+            "to the scores file scores-and-changepoints wrote, or pass a project's sessions "
             "(moseq2_common.bookkeeping.session_index), which name the project's scores."
         )
     uuid_sorted = {

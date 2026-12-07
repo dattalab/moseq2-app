@@ -1,33 +1,32 @@
 """Each PCA step is one function in ``moseq2_pca.project``, called by both front ends.
 
-``train-pca``, ``apply-pca`` and ``compute-changepoints`` on the command line and
-``train_pca_command``, ``apply_pca_command`` and ``compute_changepoints_command``
-in the notebook resolve their settings into one options object and hand it to
-the same step, which runs the work (outside a project, the command line hands
-it to the step's file layer in ``moseq2_pca.steps``). A step's file layer also
-runs from a script, on its options class's defaults, with no ``config.yaml`` at
-all.
+``moseq2 train-pca`` and ``moseq2 scores-and-changepoints`` in a project, and the
+notebook's Train PCA and Scores and changepoints GUIs, hand what was typed to
+the same project step, which resolves one options object and runs the work;
+``moseq2 standalone`` hands its options to the step's file layer in
+``moseq2_pca.steps``. A step's file layer also runs from a script, on its
+options class's defaults, with no ``config.yaml`` at all.
 
-A ``--config-file`` that does not exist stops the command, naming the file,
-before anything is written (1.5.0 created an empty one and ran on defaults).
+A ``--config-file`` that does not exist stops a standalone command, naming the
+file, before anything is written (1.5.0 created an empty one and ran on
+defaults).
 """
 
 from __future__ import annotations
+
+import os
 
 import h5py
 import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.cli as pca_cli
 import moseq2_pca.util as util
+from moseq2_app.cli import cli
 from moseq2_common.yaml import read_yaml, write_yaml
 
-COMMANDS = ("train-pca", "apply-pca", "compute-changepoints")
-
-#: What the Extract notebook's PCA cell sets before training (cell 13, a Kinect v2 project).
-NOTEBOOK_PCA_SETTINGS = {"gaussfilter_space": (1.5, 1), "medfilter_space": [0],
-                         "medfilter_time": [0], "nworkers": 1}
+#: What the Extract notebook's PCA cell set before training (cell 13, a Kinect v2 project).
+NOTEBOOK_PCA_SETTINGS = {"gaussfilter_space": (1.5, 1), "medfilter_space": [0], "medfilter_time": [0]}
 
 
 @pytest.fixture
@@ -44,96 +43,122 @@ def options():
     return moseq2_pca.options
 
 
-def step_classes(options):
-    return {"train_pca": options.TrainPCAOptions, "apply_pca": options.ApplyPCAOptions,
-            "compute_changepoints": options.ChangepointsOptions}
+def _in(folder, work):
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        return work()
+    finally:
+        os.chdir(before)
+
+
+def _project(folder):
+    """A project in ``folder`` listing one session, at the defaults, its PCA steps on one core."""
+    from moseq2_extract.steps import generate_config
+
+    from configs import write_bookkeeping, write_session_labels
+
+    folder.mkdir(parents=True, exist_ok=True)
+    generate_config(str(folder / "config.yaml"), "k2", overwrite=True)
+    data = read_yaml(str(folder / "config.yaml"))
+    for step in ("train-pca", "scores-and-changepoints"):
+        data["computing"][step]["cores"] = 1
+    write_yaml(data, str(folder / "config.yaml"))
+    write_bookkeeping(folder, ["aggregate_results/s0"])
+    write_session_labels(folder, ["aggregate_results/s0"])
+    return folder
 
 
 @pytest.fixture
-def called(monkeypatch, steps, options):
-    """Each step replaced by a recorder of its arguments: in the project layer, which a command in a project and
-    the notebook call, and in the file layer, which a command outside a project calls on the extractions it
-    names in its folder (``folder_sessions``, stood in for by one naming none)."""
+def called(monkeypatch):
+    """Each project step replaced by a recorder of what it was given."""
     import moseq2_pca.project as project_steps
 
-    calls = {name: [] for name in step_classes(options)}
+    calls = {"train_pca": [], "scores_and_changepoints": []}
 
-    def result(name):
-        return getattr(steps, RESULTS[name])(**RESULT_FIELDS[name])
+    def train_pca(project, **kwargs):
+        calls["train_pca"].append(kwargs)
+        return project_steps.steps.TrainPCAResult(components_file=None)
 
-    def in_project(name):
-        def record(project, input_dir, output_dir, output_file, opts, **kwargs):
-            calls[name].append(opts)
-            return result(name)
-        return record
+    def scores_and_changepoints(project, **kwargs):
+        calls["scores_and_changepoints"].append(kwargs)
+        return project_steps.ScoresResult(scores_file=None, changepoints_file=None)
 
-    def on_files(name):
-        def record(sessions, output_dir, output_file, opts, **kwargs):
-            calls[name].append(opts)
-            return result(name)
-        return record
-
-    for name in calls:
-        monkeypatch.setattr(project_steps, name, in_project(name))
-        monkeypatch.setattr(steps, name, on_files(name))
-    monkeypatch.setattr(project_steps, "folder_sessions",
-                        lambda step, input_dir, project, exclude=None: project_steps.PCASessions([], []))
+    monkeypatch.setattr(project_steps, "train_pca", train_pca)
+    monkeypatch.setattr(project_steps, "scores_and_changepoints", scores_and_changepoints)
     return calls
 
 
-RESULTS = {"train_pca": "TrainPCAResult", "apply_pca": "ApplyPCAResult",
-           "compute_changepoints": "ChangepointsResult"}
-RESULT_FIELDS = {"train_pca": {"components_file": None},
-                 "apply_pca": {"scores_file": None},
-                 "compute_changepoints": {"changepoints_file": None}}
-
-
-@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("command", ["train-pca", "scores-and-changepoints"])
 def test_pca_commands_stop_on_a_missing_config_file(tmp_path, command):
     missing = tmp_path / "missing.yaml"
-    result = CliRunner().invoke(
-        pca_cli.cli,
-        [command, "-i", str(tmp_path), "-o", str(tmp_path / "_pca"), "--config-file", str(missing)],
-    )
-    assert result.exit_code != 0
+    extraction = tmp_path / "results.h5"
+    extraction.write_bytes(b"")
+    pca_file = ["--pca-file", extraction] if command == "scores-and-changepoints" else []
+
+    result = _in(tmp_path, lambda: CliRunner().invoke(
+        cli, ["standalone", command, str(extraction), *map(str, pca_file), "--config-file", str(missing)]))
+
+    assert result.exit_code == 2
     assert str(missing) in result.output
     assert not missing.exists()
 
 
-def test_every_pca_command_calls_its_step(tmp_path, called, options):
-    for command, name in zip(COMMANDS, step_classes(options)):
-        result = CliRunner().invoke(
-            pca_cli.cli, [command, "-i", str(tmp_path), "-o", str(tmp_path / "_pca")],
-            catch_exceptions=False,
-        )
+def test_every_pca_command_calls_its_step(tmp_path, called):
+    project = _project(tmp_path / "project")
+
+    for command, typed in (("train-pca", ["--rank", "30"]), ("scores-and-changepoints", ["--threshold", "0.4"])):
+        result = _in(project, lambda: CliRunner().invoke(cli, [command, *typed], catch_exceptions=False))
         assert result.exit_code == 0, result.output
-    for name, cls in step_classes(options).items():
-        assert len(called[name]) == 1, name
-        assert type(called[name][0]) is cls, name
+
+    assert [kwargs["settings"] for kwargs in called["train_pca"]] == [{"rank": 30}]
+    assert [kwargs["settings"] for kwargs in called["scores_and_changepoints"]] == [{"threshold": 0.4}]
 
 
-def test_the_notebook_functions_call_the_steps(tmp_path, called, options):
-    from moseq2_pca.gui import apply_pca_command, compute_changepoints_command, train_pca_command
+def test_the_standalone_commands_call_the_file_layer(tmp_path, monkeypatch, steps, options):
+    extraction = tmp_path / "results.h5"
+    extraction.write_bytes(b"")
+    calls = []
 
-    from configs import write_bookkeeping
+    def record(name, result):
+        def step(extractions, *files, **kwargs):
+            calls.append((name, extractions, type(files[-1])))
+            return result
+        return step
 
-    config = tmp_path / "config.yaml"
-    write_yaml({"pca": {"rank": 30}}, str(config))
-    write_bookkeeping(tmp_path, ["aggregate_results/s0.h5"], scores="_pca/pca_scores.h5")
+    monkeypatch.setattr(steps, "train_pca", record("train_pca", steps.TrainPCAResult(None)))
+    monkeypatch.setattr(steps, "apply_pca", record("apply_pca", steps.ApplyPCAResult(tmp_path / "s.h5")))
+    monkeypatch.setattr(steps, "compute_changepoints", record("compute_changepoints",
+                                                              steps.ChangepointsResult(None)))
 
-    train_pca_command(str(tmp_path), "pca")
-    apply_pca_command(str(tmp_path), "pca_scores")
-    compute_changepoints_command(str(tmp_path), "changepoints")
+    for args in (["train-pca", str(extraction)],
+                 ["scores-and-changepoints", str(extraction), "--pca-file", str(extraction)]):
+        result = _in(tmp_path, lambda: CliRunner().invoke(cli, ["standalone", *args], catch_exceptions=False))
+        assert result.exit_code == 0, result.output
 
-    for name, cls in step_classes(options).items():
-        assert len(called[name]) == 1, name
-        assert type(called[name][0]) is cls, name
-    assert called["train_pca"][0].rank == 30
+    assert calls == [
+        ("train_pca", [str(extraction)], options.TrainPCAOptions),
+        ("apply_pca", [str(extraction)], options.ApplyPCAOptions),
+        ("compute_changepoints", [str(extraction)], options.ChangepointsOptions)]
+
+
+def test_the_notebook_steps_call_the_project_steps(tmp_path, called):
+    from moseq2_app.notebook import scores_and_changepoints, train_pca
+
+    project = _project(tmp_path / "project")
+
+    for step, changed in ((train_pca, {"rank": 30}), (scores_and_changepoints, {"threshold": 0.4})):
+        widget = _in(project, step)
+        widget.start({**widget.saved, **changed})
+        assert widget.wait(60)["state"] == "finished", widget.problem
+
+    assert [(kwargs["settings"], kwargs["replace_existing"]) for kwargs in called["train_pca"]] == [({"rank": 30},
+                                                                                                    True)]
+    assert [kwargs["settings"] for kwargs in called["scores_and_changepoints"]] == [{"threshold": 0.4}]
 
 
 def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatch, steps, options):
-    from moseq2_extract.gui import generate_config_command
-    from moseq2_pca.gui import train_pca_command
+    from moseq2_app.notebook import train_pca
 
     received = []
 
@@ -143,36 +168,25 @@ def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatc
 
     monkeypatch.setattr(steps, "train_pca_wrapper", record)
 
-    configs = []
+    projects = []
     for front_end in ("cli", "notebook"):
-        config = tmp_path / front_end / "config.yaml"
-        config.parent.mkdir()
-        generate_config_command(str(config), camera_type="k2")
-        data = read_yaml(str(config))
+        project = _project(tmp_path / front_end)
+        data = read_yaml(str(project / "config.yaml"))
         data["pca"].update(NOTEBOOK_PCA_SETTINGS)
-        write_yaml(data, str(config))
-        configs.append(config)
+        write_yaml(data, str(project / "config.yaml"))
+        projects.append(project)
 
-    from configs import write_bookkeeping, write_session_labels
-
-    # each project lists the same session
-    for front_end in ("cli", "notebook"):
-        write_bookkeeping(tmp_path / front_end, ["../s0"])
-    write_session_labels(tmp_path, ["s0"])
-    result = CliRunner().invoke(
-        pca_cli.cli,
-        ["train-pca", "-o", str(tmp_path / "cli" / "_pca"), "--config-file", str(configs[0])],
-        catch_exceptions=False,
-    )
+    result = _in(projects[0], lambda: CliRunner().invoke(cli, ["train-pca"], catch_exceptions=False))
     assert result.exit_code == 0, result.output
-    train_pca_command(str(tmp_path / "notebook"), "pca")
+    widget = _in(projects[1], train_pca)
+    widget.start(dict(widget.saved))
+    assert widget.wait(60)["state"] == "finished", widget.problem
 
-    cli, notebook = received
+    command_line, notebook = received
     # each spills into its own project's _pca/
-    assert cli.pop("dask_cache_path") == str(tmp_path / "cli" / "_pca")
+    assert command_line.pop("dask_cache_path") == str(tmp_path / "cli" / "_pca")
     assert notebook.pop("dask_cache_path") == str(tmp_path / "notebook" / "_pca")
-    fields = [k for k in options.TrainPCAOptions().as_dict() if k != "dask_cache_path"]
-    assert {k: cli[k] for k in fields} == {k: notebook[k] for k in fields}
+    assert command_line == notebook
 
 
 @pytest.fixture
@@ -192,17 +206,18 @@ def extracted(tmp_path):
 
 def test_pca_steps_run_from_a_script_without_a_config_file(tmp_path, extracted, steps, options, monkeypatch):
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-    out = str(tmp_path / "_pca")
+    out = tmp_path / "_pca"
     cache = str(tmp_path / "cache")
+    files = [str(extracted / f"session-{i}" / "results_00.h5") for i in range(2)]
+    train_on, score_on = options.TrainPCAComputing(cores=1), options.ScoresComputing(cores=1)
 
-    sessions = [(f"session-{i}", str(extracted / f"session-{i}" / "results_00.h5")) for i in range(2)]
-
-    trained = steps.train_pca(sessions, out, "pca", options.TrainPCAOptions(
-        cluster_type="local", nworkers=1, overwrite_pca_train=True, dask_cache_path=cache))
-    scores = steps.apply_pca(sessions, out, "pca_scores", options.ApplyPCAOptions(
-        cluster_type="nodask", overwrite_pca_apply=True, dask_cache_path=cache))
-    changepoints = steps.compute_changepoints(sessions, out, "changepoints", options.ChangepointsOptions(
-        nworkers=1, dask_cache_path=cache))
+    trained = steps.train_pca(files, str(out / "pca.h5"), options.TrainPCAOptions(dask_cache_path=cache),
+                              computing=train_on)
+    scores = steps.apply_pca(files, str(out / "pca.h5"), str(out / "pca_scores.h5"),
+                             options.ApplyPCAOptions(dask_cache_path=cache), computing=score_on)
+    changepoints = steps.compute_changepoints(files, str(out / "pca.h5"), str(out / "changepoints.h5"),
+                                              options.ChangepointsOptions(dask_cache_path=cache),
+                                              scores_file=str(out / "pca_scores.h5"), computing=score_on)
 
     assert trained.components_file.is_file()
     assert scores.scores_file.is_file()
@@ -211,24 +226,19 @@ def test_pca_steps_run_from_a_script_without_a_config_file(tmp_path, extracted, 
 
 
 def test_the_dask_cache_defaults_to_the_projects_pca_folder(tmp_path, monkeypatch, steps):
-    """Run from another folder on a project's config.yaml, Dask spills into the project's ``_pca/``, decided when
-    the step runs; it used to spill into ``_pca/`` in the folder moseq2-pca was imported in."""
-    from moseq2_extract.gui import generate_config_command
-
-    from configs import write_bookkeeping, write_session_labels
+    """Run from a script in another folder, Dask spills into the project's ``_pca/``, decided when the step runs;
+    it used to spill into ``_pca/`` in the folder moseq2-pca was imported in."""
+    from moseq2_common.project import Project
+    from moseq2_pca.project import train_pca
 
     received = []
     monkeypatch.setattr(steps, "train_pca_wrapper",
                         lambda input_dir, config_data, *_: received.append(dict(config_data)) or config_data)
-    project = tmp_path / "project"
-    project.mkdir()
-    generate_config_command(str(project / "config.yaml"), camera_type="k2")
-    write_bookkeeping(project, ["aggregate_results/s0"])
-    write_session_labels(project, ["aggregate_results/s0"])
+    project = _project(tmp_path / "project")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    result = CliRunner().invoke(pca_cli.cli, ["train-pca", "--config-file", str(project / "config.yaml")],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+
+    train_pca(Project.at(project))
+
     assert received[0]["dask_cache_path"] == str(project / "_pca")

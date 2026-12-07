@@ -21,7 +21,7 @@ from moseq2_common import options
 
 HELPERS = ["command_settings"]
 COPIED_NAMES = ["_read_config_file", "read_config_option", *HELPERS]
-PACKAGES = ["moseq2_extract", "moseq2_pca", "moseq2_model", "moseq2_viz"]
+PACKAGES = ["moseq2_extract", "moseq2_model", "moseq2_viz"]
 
 
 @pytest.mark.parametrize("name", HELPERS)

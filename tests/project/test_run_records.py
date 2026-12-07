@@ -200,12 +200,12 @@ def test_no_record_field_names_the_user_or_the_machine(project):
 
 
 def _clis():
+    from moseq2_app.cli import cli as moseq2
     from moseq2_extract.cli import cli as extract
     from moseq2_model.cli import cli as model
-    from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2-extract": extract, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-extract": extract, "moseq2-model": model, "moseq2-viz": viz}
 
 
 @pytest.mark.parametrize("given", ["h5", "folder", "key"])

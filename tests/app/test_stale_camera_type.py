@@ -179,19 +179,26 @@ def test_extract_gives_an_mkv_the_azure_settings(tmp_path, detected, camera_type
 
 @pytest.fixture
 def run_pca_training(monkeypatch):
-    """Train PCA in a project as the notebook's ``train_pca_command`` does, with the training replaced by a
-    recorder; return the filters it trains with."""
-    import moseq2_pca.gui
-    import moseq2_pca.project
+    """Train PCA in a project as the notebook's Train PCA step does (its button pressed), with the training
+    replaced by a recorder; return the filters it trains with and what the step reported."""
+    import moseq2_pca.steps
+    from configs import write_bookkeeping, write_session_labels
 
     trained = []
-    monkeypatch.setattr(moseq2_pca.project, "train_pca", lambda project, input_dir, output_dir, output_file, opts,
-                        *args, **kwargs: trained.append(opts))
+    monkeypatch.setattr(moseq2_pca.steps, "train_pca", lambda extractions, output_file, opts, **kwargs:
+                        trained.append(opts) or moseq2_pca.steps.TrainPCAResult(None))
 
     def run(root):
-        moseq2_pca.gui.train_pca_command(str(root), "pca")
+        from moseq2_app.notebook import train_pca
+
+        write_bookkeeping(root, ["aggregate_results/session_1"])
+        write_session_labels(root, ["aggregate_results/session_1"])
+        monkeypatch.chdir(root)
+        widget = train_pca()
+        widget.start(dict(widget.saved))
+        assert widget.wait(60)["state"] == "finished", widget.problem
         (opts,) = trained
-        return {key: list(getattr(opts, key) or []) for key in AZURE_FILTERS}
+        return {key: list(getattr(opts, key) or []) for key in AZURE_FILTERS}, widget.lines
 
     return run
 
@@ -202,11 +209,12 @@ def test_pca_trains_with_the_filters_config_yaml_holds(tmp_path, capsys, run_pca
     project_as_145_left_it(tmp_path, camera_type)
     capsys.readouterr()
 
-    filters = run_pca_training(tmp_path)
+    filters, reported = run_pca_training(tmp_path)
 
     assert filters == AZURE_FILTERS
     captured = capsys.readouterr()
     assert camera_lines(captured.out + captured.err) == []
+    assert camera_lines("\n".join(line["text"] for line in reported)) == []
 
 
 def test_the_notebook_no_longer_infers_the_camera_for_pca():

@@ -1,0 +1,156 @@
+"""The notebook's Train PCA and Scores and changepoints steps: ``train_pca()`` and ``scores_and_changepoints()``.
+
+Running either cell only opens its GUI on the project in the notebook's folder:
+its status (up to date or not, and why), its results once it has run, where it
+runs and more settings. Pressing the button runs the step in the background
+through ``moseq2_pca.project``; when it ends, the results and every open GUI's
+status follow. Both say that the work runs inside the notebook, even on a
+cluster. Train PCA is out of date once the recordings included change, and
+Scores and changepoints waits for it then. Every chart a GUI shows is also saved
+in the project with the record of the run that made it.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+import moseq2_pca.util as util
+from pca_projects import SESSIONS, pca_project, set_exclude
+
+from moseq2_common.records import read_record
+
+#: What both GUIs say beside "Where it runs" (W20).
+W20 = "This runs inside this notebook, even on the cluster: closing the notebook or restarting its kernel stops it."
+
+
+@pytest.fixture
+def in_folder(monkeypatch):
+    """Run a block with the working folder set, as a notebook in that folder runs."""
+    before = os.getcwd()
+    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
+    yield os.chdir
+    os.chdir(before)
+
+
+def _open(project, in_folder, step):
+    import moseq2_app.notebook as notebook
+
+    in_folder(project.folder)
+    return getattr(notebook, step)()
+
+
+def _trained(project):
+    from moseq2_pca.project import train_pca
+
+    return train_pca(project)
+
+
+def _scored(project):
+    from moseq2_pca.project import scores_and_changepoints
+
+    return scores_and_changepoints(project)
+
+
+def _when(output):
+    ended = datetime.fromisoformat(read_record(output)["ended"])
+    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
+
+
+def test_train_pca_runs_in_the_background_and_shows_its_results(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    widget = _open(project, in_folder, "train_pca")
+    assert widget.status["state"] == "none"
+    assert widget.results == {}
+    assert widget.run["state"] == "idle"
+
+    widget.start(dict(widget.saved))
+    assert widget.run["state"] == "running"
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    assert widget.problem == {}
+    components = Path(project.folder) / "_pca" / "pca.h5"
+    assert widget.status == {"state": "current", "blocked": False,
+                             "text": f"Up to date: trained on all 3 included recordings, {_when(components)}."}
+    results = widget.results
+    assert len(results["ratio"]) == len(results["cumulative"]) == 25
+    assert results["cumulative"][-1] == pytest.approx(sum(results["ratio"]))
+    assert 1 <= results["n_for_90"] <= 25
+    assert results["share_at_n"] == pytest.approx(results["cumulative"][results["n_for_90"] - 1])
+    assert len(results["components"]) == 10
+    assert all(image.startswith("data:image/png;base64,") for image in results["components"])
+
+
+def test_both_panels_say_closing_the_notebook_stops_it(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+
+    for step in ("train_pca", "scores_and_changepoints"):
+        widget = _open(project, in_folder, step)
+        where = widget.sections[0]
+        assert where["title"] == "Where it runs"
+        assert where["note"] == W20
+        assert [field["key"] for field in where["fields"]][:2] == ["cluster_type", "cores"]
+
+
+def test_train_pca_is_out_of_date_once_a_recording_is_left_out(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    set_exclude(project, [SESSIONS[1][0]])
+
+    widget = _open(project, in_folder, "train_pca")
+
+    assert widget.status == {"state": "stale", "blocked": False,
+                             "text": "Out of date: yak was left out after it was trained."}
+
+
+def test_scores_wait_for_an_out_of_date_train_pca(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    _scored(project)
+    assert _open(project, in_folder, "scores_and_changepoints").status["state"] == "current"
+    set_exclude(project, [SESSIONS[1][0]])
+
+    widget = _open(project, in_folder, "scores_and_changepoints")
+
+    assert widget.status == {"state": "blocked", "blocked": True,
+                             "text": "Waiting for Train PCA, which is out of date. Run it again first."}
+
+
+def test_every_chart_shown_is_saved(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    _scored(project)
+    folder = Path(project.folder) / "_pca"
+
+    for stem, made_by in (("pca_components", "pca.h5"), ("pca_scree", "pca.h5"),
+                          ("changepoints_dist", "changepoints.h5"), ("changepoints_example", "changepoints.h5")):
+        for suffix in (".png", ".pdf"):
+            assert (folder / f"{stem}{suffix}").stat().st_size > 0, f"{stem}{suffix}"
+        record = read_record(folder / f"{stem}.png")
+        assert {key: record[key] for key in ("step", "started", "ended")} == \
+            {key: read_record(folder / made_by)[key] for key in ("step", "started", "ended")}, stem
+
+
+def test_train_again_replaces_without_asking(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    components = Path(project.folder) / "_pca" / "pca.h5"
+    first = read_record(components)["started"]
+    widget = _open(project, in_folder, "train_pca")
+    assert widget.status["state"] == "current"
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    assert widget.problem == {}
+    assert read_record(components)["started"] != first
+    assert widget.status["state"] == "current"

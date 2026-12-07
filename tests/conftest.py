@@ -385,49 +385,66 @@ def scalar_viewer(grouped):
     return interactive_scalar_summary(str(grouped))
 
 
+def _pressed(project, step, **settings):
+    """A pipeline step's GUI opened in the project folder, ``settings`` changed on the page and its button
+    pressed; the chain waits for the run, which must finish."""
+    before = os.getcwd()
+    os.chdir(project)
+    try:
+        widget = step()
+        widget.start({**widget.saved, **settings})
+        run = widget.wait()
+    finally:
+        os.chdir(before)
+    if run["state"] != "finished":
+        raise RuntimeError(f"the {type(widget).__name__} run ended {run['state']}: {widget.problem}")
+    return widget
+
+
 @pytest.fixture(scope="session")
 def pca(project, started, configured, grouped):
-    """Cell 13: learn the pose basis every later step works in.
+    """Step 5, Train PCA: learn the pose basis every later step works in.
 
     Eighty by eighty pixels of mouse is too much to model directly, so the
-    aggregated frames are reduced to a handful of components describing how a
+    extracted frames are reduced to a handful of components describing how a
     mouse's shape varies. Everything from here on is expressed in that basis
     rather than in pixels.
 
-    Runs under dask on the ``pca`` section's settings, which the cell leaves
-    at the defaults config.yaml holds.
+    The cell opens the Train PCA GUI in the project folder; its button trains
+    under dask on the ``pca`` section's settings, at the defaults config.yaml
+    holds, with CPU cores set to 1 on the page (one dask worker, as 1.x's
+    ``nworkers`` default had it).
     """
-    from moseq2_pca.gui import train_pca_command
+    from moseq2_app.notebook import train_pca
 
-    train_pca_command(str(project), "pca")
+    _pressed(project, train_pca, cores=1)
     return project / "_pca"
 
 
 @pytest.fixture(scope="session")
 def scores(project, pca):
-    """Cell 15: express every frame in the basis cell 13 learned.
+    """Step 6, Scores and changepoints: express every frame in the basis Train PCA learned, then find where the
+    mouse's pose changes, without a model.
 
     The decomposition describes how a mouse's shape varies; this projects
     each recording's frames onto it, turning 6400 pixels per frame into a
-    couple of dozen coordinates. The model is fit on these.
+    couple of dozen coordinates. The model is fit on these. The same run
+    computes the changepoints (``changepoints``).
     """
-    from moseq2_pca.gui import apply_pca_command
+    from moseq2_app.notebook import scores_and_changepoints
 
-    apply_pca_command(str(project), "pca_scores")
+    _pressed(project, scores_and_changepoints, cores=1)
     return pca / "pca_scores.h5"
 
 
 @pytest.fixture(scope="session")
 def changepoints(project, configured, scores):
-    """Cell 16: find where the mouse's pose changes, without a model.
+    """The changepoints Scores and changepoints found with the scores.
 
     A model-free estimate of how long a behavioural unit lasts, computed from
     the PC scores alone. Cell 19 scores a fitted model against it, which is
     how a kappa is chosen, so this is the yardstick rather than an output.
     """
-    from moseq2_pca.gui import compute_changepoints_command
-
-    compute_changepoints_command(str(project), "changepoints")
     return scores.parent / "changepoints.h5"
 
 

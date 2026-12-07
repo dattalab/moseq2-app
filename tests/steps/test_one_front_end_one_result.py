@@ -3,7 +3,8 @@
 The same project, copied twice, is taken through the pipeline once on the
 command line and once through the notebook's functions: extraction of every
 recording (``moseq2 extract`` and the Extract GUI), which lists them as the
-project's sessions, the three PCA steps, fitting a model, applying it and
+project's sessions, the two PCA steps (``moseq2 train-pca`` and
+``scores-and-changepoints``, and their GUIs), fitting a model, applying it and
 picking the best model. After each step the two outputs must hold the same
 data, and their records the same run, apart from the times, the front end and
 the command typed. Each step's random draws are seeded alike on both sides (the
@@ -50,8 +51,7 @@ def working_in(folder):
 
 
 def cli(program, *args, cwd):
-    """Run a command as a person in ``cwd`` types it; it must succeed. (The PCA commands' ``-o`` defaults to
-    ``_pca`` in the folder the program started in, which is not ``cwd`` inside a test, so the tests type it.)"""
+    """Run a command as a person in ``cwd`` types it; it must succeed."""
     module = __import__(f"moseq2_{program}.cli", fromlist=["cli"])
     with working_in(cwd):
         result = CliRunner().invoke(module.cli, [str(a) for a in args], catch_exceptions=False)
@@ -76,8 +76,10 @@ def projects(tmp_path_factory, raw_sessions):
         config["extract"]["num_frames"] = 120
         # the fixture's head/tail classifier, so nothing is downloaded
         config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
-        config["pca"].update({"cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
-                              "overwrite_pca_apply": True, "dask_cache_path": str(root / "dask_cache")})
+        config["pca"].update({"overwrite_pca_train": True, "overwrite_pca_apply": True,
+                              "dask_cache_path": str(root / "dask_cache")})
+        for step in ("train-pca", "scores-and-changepoints"):
+            config["computing"][step]["cores"] = 1
         config["model"].update({"num_iter": 5, "npcs": 5, "kappa": 100, "robust": False})
         write_yaml(config, str(root / "config.yaml"))
         roots[front_end] = root
@@ -209,33 +211,29 @@ def test_extract(projects, seeded):
     bookkeeping(projects)
 
 
-def test_train_pca(projects, seeded):
-    from moseq2_pca.gui import train_pca_command
+def pressed(step):
+    """A step's notebook cell, run in the project folder, and its button pressed; it must finish."""
+    def run(root):
+        import moseq2_app.notebook as notebook
 
-    both(seeded, projects, lambda root: cli("pca", "train-pca", "-o", root / "_pca", "--config-file", root / "config.yaml",
-                             cwd=root),
-         lambda root: train_pca_command(str(root)))
+        with working_in(root):
+            widget = getattr(notebook, step)()
+            widget.start(dict(widget.saved))
+            run = widget.wait()
+        assert run["state"] == "finished", (run, widget.problem)
+    return run
+
+
+def test_train_pca(projects, seeded):
+    both(seeded, projects, lambda root: cli("app", "train-pca", cwd=root), pressed("train_pca"))
     same_h5(projects, "_pca/pca.h5")
     bookkeeping(projects)
 
 
-def test_apply_pca(projects, seeded):
-    from moseq2_pca.gui import apply_pca_command
-
-    both(seeded, projects, lambda root: cli("pca", "apply-pca", "-o", root / "_pca", "--config-file", root / "config.yaml",
-                             cwd=root),
-         lambda root: apply_pca_command(str(root)))
+def test_scores_and_changepoints(projects, seeded):
+    both(seeded, projects, lambda root: cli("app", "scores-and-changepoints", cwd=root),
+         pressed("scores_and_changepoints"))
     same_h5(projects, "_pca/pca_scores.h5")
-    bookkeeping(projects)
-
-
-def test_compute_changepoints(projects, seeded):
-    from moseq2_pca.gui import compute_changepoints_command
-
-    both(seeded, projects,
-         lambda root: cli("pca", "compute-changepoints", "-o", root / "_pca", "--config-file", root / "config.yaml",
-                             cwd=root),
-         lambda root: compute_changepoints_command(str(root)))
     same_h5(projects, "_pca/changepoints.h5")
     bookkeeping(projects)
 

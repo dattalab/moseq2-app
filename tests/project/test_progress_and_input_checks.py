@@ -59,15 +59,17 @@ def write_session(path, uuid, key, start, *, frames=200, timestamps=None, seed=0
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of two extracted sessions, listed in its moseq2-project.yaml."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.steps import generate_config
 
     monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
-                          "overwrite_pca_apply": True, "dask_cache_path": str(tmp_path / "cache")})
+    config["pca"].update({"overwrite_pca_train": True, "overwrite_pca_apply": True,
+                          "dask_cache_path": str(tmp_path / "cache")})
+    for step in ("train-pca", "scores-and-changepoints"):
+        config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
     for i, (key, folder, uuid, start) in enumerate(SESSIONS):
         write_session(root / "aggregate_results" / folder / "results.h5", uuid, key, start, seed=i)
@@ -131,8 +133,8 @@ def test_progress_names_pca_scores_older_than_a_reextraction(project):
     when = extracted_on(h5)
 
     shown = progress(Project.at(project))
-    assert (f"_pca/pca_scores.h5 was computed before {key} was re-extracted ({when}); run apply-pca again "
-            "to include it.") in shown, shown
+    assert (f"_pca/pca_scores.h5 was computed before {key} was re-extracted ({when}); run "
+            "scores-and-changepoints again to include it.") in shown, shown
     assert f"before {SESSIONS[0][0]}" not in shown, shown
     assert "config.yaml was" not in shown and shown.count("again") == 1, shown
 
@@ -159,7 +161,7 @@ def test_a_reextraction_with_the_same_frames_is_named(project):
 
     shown = progress(Project.at(project))
     assert (f"_pca/pca_scores.h5 was computed before {key} was re-extracted ({extracted_on(h5)}); run "
-            "apply-pca again to include it.") in shown, shown
+            "scores-and-changepoints again to include it.") in shown, shown
 
 
 def test_a_project_copied_with_new_file_times_is_not_out_of_date(project, tmp_path):
@@ -227,8 +229,8 @@ def test_progress_names_outputs_computed_before_a_session_was_added(project):
     added = SESSIONS[1][0]
 
     shown = progress(Project.at(project))
-    assert (f"_pca/pca_scores.h5 was computed before {added} was added to the project; run apply-pca again "
-            "to include it.") in shown, shown
+    assert (f"_pca/pca_scores.h5 was computed before {added} was added to the project; run "
+            "scores-and-changepoints again to include it.") in shown, shown
     assert (f"models/model.p was computed before {added} was added to the project; run learn-model again "
             "to include it.") in shown, shown
     assert f"before {SESSIONS[0][0]}" not in shown and shown.count("again") == 2, shown
@@ -258,7 +260,7 @@ def test_progress_names_a_session_extraction_that_no_longer_exists(project):
     (project / "aggregate_results" / folder / "results.h5").unlink()
 
     shown = progress(Project.at(project))
-    for stored, step in (("_pca/pca_scores.h5", "apply-pca"), ("models/model.p", "learn-model")):
+    for stored, step in (("_pca/pca_scores.h5", "scores-and-changepoints"), ("models/model.p", "learn-model")):
         assert (f"{stored} was computed from the extraction of {key} (aggregate_results/{folder}/results.h5), "
                 "which no longer exists; extract that session again, or list its recording under exclude in "
                 f"config.yaml, then run {step} again.") in shown, shown
@@ -288,15 +290,13 @@ def test_a_frame_count_that_disagrees_with_the_timestamps_stops_before_work(proj
     train-pca stops before it starts its work, naming the file and both counts."""
     from moseq2_common.project import Project
     from moseq2_pca import project as project_steps
-    from moseq2_pca.options import TrainPCAOptions
 
     key, folder, uuid, start = SESSIONS[1]
     h5 = project / "aggregate_results" / folder / "results.h5"
     write_session(h5, uuid, key, start, timestamps=199)
     no_dask(monkeypatch)
     with pytest.raises(ValueError) as error:
-        project_steps.train_pca(Project.at(project), None, str(project / "_pca"), "pca",
-                                TrainPCAOptions(cluster_type="local", nworkers=1))
+        project_steps.train_pca(Project.at(project))
     assert str(error.value) == (
         f"The extraction {h5} holds 200 frames (/frames) and 199 timestamps (/timestamps). Each frame needs "
         "one timestamp, so its dropped frames cannot be placed and its timing is unknown. Extract that "
@@ -363,13 +363,12 @@ def test_an_empty_input_file_stops_before_work(tmp_path, raw_sessions):
 def test_an_empty_session_extraction_stops_pca_before_work(project, monkeypatch):
     from moseq2_common.project import Project
     from moseq2_pca import project as project_steps
-    from moseq2_pca.options import TrainPCAOptions
 
     h5 = project / "aggregate_results" / SESSIONS[0][1] / "results.h5"
     h5.write_bytes(b"")
     no_dask(monkeypatch)
     with pytest.raises(ValueError) as error:
-        project_steps.train_pca(Project.at(project), None, str(project / "_pca"), "pca", TrainPCAOptions())
+        project_steps.train_pca(Project.at(project))
     assert str(error.value) == (
         f"train-pca needs {h5}, which is empty. Extract that session again (`moseq2 extract`, or the "
         "notebook's Extract step), then run this step again; or, to leave the session out, list its "
@@ -380,21 +379,16 @@ def test_an_empty_session_extraction_stops_pca_before_work(project, monkeypatch)
 def test_an_unreadable_components_file_stops_apply_pca_before_work(project, monkeypatch):
     from moseq2_common.project import Project
     from moseq2_pca import project as project_steps
-    from moseq2_pca.options import ApplyPCAOptions
 
     components = project / "_pca" / "pca.h5"
     components.parent.mkdir()
     components.write_bytes(b"not an h5 file")
     no_dask(monkeypatch)
     with pytest.raises(ValueError) as error:
-        project_steps.apply_pca(Project.at(project), None, str(project / "_pca"), "pca_scores", ApplyPCAOptions(),
-                                components_file=str(components))
+        project_steps.scores_and_changepoints(Project.at(project), components_file=str(components))
     message = str(error.value)
     assert message.startswith(f"apply-pca needs {components}, which could not be read: "), message
-    assert message.endswith(
-        "Train PCA again (moseq2-pca train-pca, or the notebook's PCA cell), or give the components file "
-        "it wrote with --pca-file."
-    ), message
+    assert message.endswith("Train PCA again (`moseq2 train-pca`, or the notebook's Train PCA step)."), message
     assert not (project / "_pca" / "pca_scores.h5").exists()
 
 
@@ -406,7 +400,8 @@ def test_a_missing_scores_file_stops_learn_model_before_work(tmp_path):
     with pytest.raises(ValueError) as error:
         steps.learn_model(str(scores), str(tmp_path / "models" / "model.p"), LearnModelOptions())
     assert str(error.value) == (
-        f"learn-model needs {scores}, which does not exist. Compute the PC scores again (moseq2-pca "
-        "apply-pca, or the notebook's scores cell), or give the scores file it wrote."
+        f"learn-model needs {scores}, which does not exist. Compute the PC scores again (`moseq2 "
+        "scores-and-changepoints`, or the notebook's Scores and changepoints step), or give the scores file it "
+        "wrote."
     )
     assert not (tmp_path / "models").exists()

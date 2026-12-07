@@ -45,8 +45,9 @@ def get_best_fit_model(
     stored = load(project).pca.get("changepoints")
     if not stored:
         raise BookkeepingError(
-            f"{project.bookkeeping_file} names no changepoints yet. Compute them first, with the notebook's "
-            "changepoints cell or `moseq2-pca compute-changepoints` in the project folder."
+            f"{project.bookkeeping_file} names no changepoints yet. Compute them first, with "
+            "`moseq2 scores-and-changepoints` in the project folder (or the notebook's Scores and changepoints "
+            "step)."
         )
     model_dir, changepoints = join(project_folder, MODELS_DIRNAME), str(resolve_path(project, stored))
     result = steps.get_best_model(
