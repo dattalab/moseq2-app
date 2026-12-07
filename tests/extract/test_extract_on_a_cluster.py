@@ -171,6 +171,24 @@ def test_sbatch_refusing_a_job_names_its_answer(tmp_path, raw_sessions, fake_slu
     assert "To fix it: check that the partition short exists" in result.stderr
 
 
+def test_two_hours_picked_in_the_gui_is_two_hours_on_the_cluster(tmp_path, raw_sessions, fake_slurm, monkeypatch):
+    """Time per job's dropdown sends the choice picked as text ("2" for 2 hours): the job asks SLURM for
+    2:00:00, and config.yaml keeps 2:00:00, not SLURM's 2 minutes."""
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, TWO[:1])
+    widget = _open(project, monkeypatch)
+    (time_per_job,) = [f for s in widget.sections for f in s["fields"] if f["key"] == "wall_time"]
+    assert {"value": 2, "label": "2 hours"} in time_per_job["choices"]
+
+    widget.start({**widget.saved, "wall_time": "2"})
+    run = widget.wait(120)
+
+    assert run["state"] == "running", widget.problem
+    (call,) = fake_slurm.calls("sbatch")
+    assert call[call.index("-t") + 1] == "2:00:00"
+    assert read_yaml(str(project.config_file))["computing"]["extract"]["wall_time"] == "2:00:00"
+
+
 # ------------------------------------------------------------------------------- following
 
 

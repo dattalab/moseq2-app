@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import math
 import os
 import weakref
 from collections.abc import Callable, Mapping, Sequence
@@ -123,7 +124,8 @@ class Control:
     beside its box with ``slider``; its ``minimum`` and ``maximum`` are also
     the range the setting's flag accepts (``flag_type``), so a value saved from
     the command line is always one the control can show. A choice has
-    ``choices``, (value, label) pairs. ``placeholder`` is a text box's hint,
+    ``choices``, (value, label) pairs; the text a dropdown sends for one is
+    saved as its value (``from_gui``). ``placeholder`` is a text box's hint,
     ``link`` the title of the help page that explains more, and ``show_if``
     (key, value) shows the control only while that other setting holds that
     value. ``shown_as`` converts the value
@@ -1096,15 +1098,44 @@ def to_gui(opts: Options, names: Sequence[str]) -> dict:
     return out
 
 
+def _chosen(value, control: Control):
+    """The value a ``choice`` or ``segmented`` control sent, as the choice it names holds it.
+
+    A dropdown sends its choice as text (``"2"`` for 2 hours), so a text value is matched back to the declared
+    choice it spells, which keeps its own type (``2``). A text no declared choice spells is one the GUI offers
+    besides them (the saved value ``gui_fields`` adds, or a step's own list); a control shown in hours reads
+    it as that many hours when it is a number. Any other value is kept as sent.
+    """
+    if not isinstance(value, str):
+        return value
+    declared = [choice for choice, _ in control.choices]
+    if value in declared:
+        return value
+    for choice in declared:
+        if str(choice) == value:
+            return choice
+    if control.shown_as == "hours":
+        try:
+            number = float(value)
+        except ValueError:
+            return value
+        if math.isfinite(number):
+            return int(number) if number.is_integer() else number
+    return value
+
+
 def from_gui(cls: type[Options], values: Mapping) -> dict:
     """The settings of ``cls`` among ``values`` (as the GUI sends them), converted back to their own form;
-    keys ``cls`` does not declare are left out."""
+    keys ``cls`` does not declare are left out. A choice control's value is first matched back to the choice
+    it names (``_chosen``), so a dropdown's ``"2"`` for 2 hours is saved as 2 hours, not as SLURM's 2 minutes."""
     fields = {f.name: f for f in dataclasses.fields(cls)}
     out = {}
     for name, value in values.items():
         if name not in fields:
             continue
         control = _spec(fields[name])["control"]
+        if control is not None and control.kind in ("choice", "segmented"):
+            value = _chosen(value, control)
         value = _from_gui(value, control.shown_as if control is not None else "")
         if _is_tuple_valued(_spec(fields[name])) and value is not None:
             value = _as_tuple(value)
