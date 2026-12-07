@@ -94,6 +94,16 @@ def parameters(session_config, recording="saline_example_0/depth.avi"):
     return plain(read_yaml(str(session_config)))[recording]
 
 
+def with_head_tail_detection(root, raw_sessions):
+    """Put the published adult C57 head/tail classifier in the project ``root``, as its download does the first
+    time the Arena tool opens: the fixture's copy, so nothing is downloaded. The preview orients the mouse with
+    it, as extraction does."""
+    from extract_projects import CLASSIFIER
+
+    shutil.copy(Path(raw_sessions) / CLASSIFIER, Path(root) / CLASSIFIER)
+    return Path(root) / CLASSIFIER
+
+
 def open_widget(root):
     """Open the widget on a project, as the chain does, and index its buttons.
 
@@ -544,7 +554,7 @@ def plane_run(tmp_path_factory, raw_sessions):
     showed or wrote.
     """
     from moseq2_common.project import Project
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_extract.project import extract
     from moseq2_extract.io.image import read_image
     from moseq2_extract.session_config import recordings_options
@@ -552,7 +562,7 @@ def plane_run(tmp_path_factory, raw_sessions):
     root = tmp_path_factory.mktemp("plane") / "project"
     shutil.copytree(raw_sessions / STILL_RECORDING, root / STILL_RECORDING)
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data["use_plane_bground"] = True
         config_data["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
@@ -693,19 +703,21 @@ def test_arena_preview_matches_extraction_for_graduated_walls(tmp_path, raw_sess
 
     The preview extracts frames 1 to ``PREVIEW_FRAMES``; extraction is given
     the same frames (one frame trimmed from the start), so both run one chunk
-    over the same frames with the same saved settings.
+    over the same frames with the same saved settings and the project's
+    head/tail detection, which a project's extraction always uses.
     """
     import h5py
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_extract.helpers.wrappers import extract_wrapper
     from moseq2_extract.session_config import recordings_options
 
     root = tmp_path / "project"
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data["graduate_walls"] = True
+    classifier = with_head_tail_detection(root, raw_sessions)
 
     widget, data, buttons = open_widget(root)
     data.frames_to_extract = PREVIEW_FRAMES
@@ -721,6 +733,7 @@ def test_arena_preview_matches_extraction_for_graduated_walls(tmp_path, raw_sess
         "the saved settings do not graduate the walls, so this compares nothing"
     )
     settings["frame_trim"] = (1, 0)
+    settings["flip_classifier"] = str(classifier)
     output_dir = extract_wrapper(recording, widget._output_dir(data.path), settings, num_frames=PREVIEW_FRAMES + 1)
     with h5py.File(f"{output_dir}/results.h5", "r") as f:
         extracted = f["frames"][()]
@@ -748,14 +761,15 @@ def test_the_tool_opens_and_previews_a_config_that_turns_a_filter_off(tmp_path, 
     ``config.yaml``'s values for a recording with no entry, has to take them too: open on a
     ``config.yaml`` holding one, preview an extraction, and save it unchanged.
     """
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data[key] = off
+    with_head_tail_detection(root, raw_sessions)
 
     _, data, buttons = open_widget(root)
     data.frames_to_extract = 10
