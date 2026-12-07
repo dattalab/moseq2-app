@@ -6,10 +6,10 @@ the dataset's ``unit`` attribute. A file extracted before the attribute existed
 records no unit; its timestamps are read as milliseconds.
 
 ``read_timestamps`` returns the times in the unit the caller asks for: PCA
-works in seconds, the scalar table and the QC cell in milliseconds.
+works in seconds, the scalar table and Extraction diagnostics in milliseconds.
 
 ``frame_steps`` and ``dropped_frames`` find the frames the camera dropped, for
-PCA, which puts an empty row where each one was, and for the QC cell, which
+PCA, which puts an empty row where each one was, and for Extraction diagnostics, which
 reports how many there were.
 
 A session's frame rate is data, like its timestamps: extraction writes it to

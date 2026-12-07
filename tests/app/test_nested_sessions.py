@@ -6,8 +6,8 @@ here follow what those cells do with what it finds:
 
 - the notebook's Extract step, as the notebook ships it, takes every
   recording type the pipeline reads, ``.mkv`` included;
-- the validation and preview cells find each recording's extraction in its
-  session folder in ``aggregate_results/``, however deep the recording is;
+- Extraction diagnostics and the preview cell find each recording's extraction
+  in its session folder in ``aggregate_results/``, however deep the recording is;
 - a session is named in the notebook's lists by its folder's name, or by its
   folder's path below the project when two session folders share a name
   (``GroupA/mouse1`` and ``GroupB/mouse1``);
@@ -244,14 +244,14 @@ def test_the_preview_offers_extractions_two_levels_down(tmp_path):
     }
 
 
-def test_validation_reports_every_extraction_in_a_grouped_project(tmp_path, extracted):
-    """The chain's four extractions moved into group folders, two of them into
-    folders that share a name, are all validated."""
-    import re
-    from contextlib import redirect_stdout
-    from io import StringIO
+def test_diagnostics_compares_every_extraction_in_a_grouped_project(tmp_path, extracted):
+    """The chain's four extractions moved into group folders, two of them into folders that share a name, and
+    listed as the project's sessions: Extraction diagnostics compares all four, and its GUI names the two
+    ``mouse1`` sessions by their paths."""
+    import h5py
 
-    from moseq2_app.main import validate_extractions
+    from moseq2_app.diagnostics import check_extractions
+    from moseq2_app.notebook._widget import session_labels
 
     root = tmp_path / "project"
     layout = {
@@ -260,17 +260,22 @@ def test_validation_reports_every_extraction_in_a_grouped_project(tmp_path, extr
         "GroupB/saline_example_0": "saline_example_0",
         "saline_example_1": "saline_example_1",
     }
+    sessions = {}
     for where, source in layout.items():
         shutil.copytree(Path(extracted) / source, root / where)
         shutil.copytree(Path(extracted) / "aggregate_results" / source, session_folder(root, where))
+        with h5py.File(session_folder(root, where) / "results.h5", "r") as f:
+            uuid = f["metadata/uuid"][()]
+        sessions[f"{where}/depth.avi"] = {"recording": f"{where}/depth.avi",
+                                          "folder": session_folder(root, where).relative_to(root).as_posix(),
+                                          "uuid": uuid.decode() if isinstance(uuid, bytes) else str(uuid)}
+    write_yaml({"sessions": sessions}, str(root / "moseq2-project.yaml"))
 
-    printed = StringIO()
-    with redirect_stdout(printed):
-        validate_extractions(str(root))
-    flagged = re.search(r"(\d+)/(\d+) were flagged with warning\(s\)\.", printed.getvalue())
+    found = check_extractions(Project.at(root))
 
-    assert flagged, printed.getvalue()
-    assert int(flagged.group(2)) == len(layout)
+    assert sorted(found.values) == sorted(sessions)
+    assert sorted(session_labels(list(found.values)).values()) == [
+        "GroupA/mouse1", "GroupB/mouse1", "saline_example_0", "saline_example_1"]
 
 
 # ------------------------------------------------------------ session folders sharing a name
