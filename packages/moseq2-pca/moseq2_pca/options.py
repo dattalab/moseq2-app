@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import click
 
 from moseq2_common.computing import ComputingOptions, available_cores, hours
-from moseq2_common.options import Control, Options, option
+from moseq2_common.options import Control, Options, option, with_control
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -106,8 +106,8 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
     use_fft: bool = option(False, '--use-fft', type=bool, is_flag=True,
                            help="Train on each frame's 2D Fourier transform instead of the frame itself.")
     train_on_subset: float = option(1, '--train-on-subset', type=float,
-                                    help="The share of the frames training uses, from 0 to 1; 1 uses them all.",
-                                    control=Control("number", "Frames to train on", minimum=5, maximum=100,
+                                    help="The share of the frames training uses, from 0.01 to 1; 1 uses them all.",
+                                    control=Control("number", "Frames to train on", minimum=1, maximum=100,
                                                     unit="% of frames", shown_as="percent",
                                                     help="Training on a share of the frames is faster for very "
                                                          "large projects."))
@@ -194,21 +194,33 @@ def _pca_wall_time():
                                   show_if=("cluster_type", "slurm")))
 
 
+def _workers(what: str):
+    return option(8, "--nworkers", "-n", type=int, help=_WORKERS_HELP,
+                  control=Control("number", "Jobs at once", minimum=1, maximum=64,
+                                  help=f"{what} the work across this many cluster jobs.",
+                                  show_if=("cluster_type", "slurm")))
+
+
+def _prefix():
+    """``prefix`` as every step declares it (``ComputingOptions``), shown by the PCA steps' GUIs on the cluster."""
+    return with_control(ComputingOptions, "prefix",
+                        Control("text", "Commands before each job", placeholder="none",
+                                show_if=("cluster_type", "slurm")))
+
+
 @dataclass(frozen=True, kw_only=True)
 class TrainPCAComputing(ComputingOptions):
     """Where Train PCA runs: ``config.yaml``'s ``computing.train-pca`` block."""
 
     STEP = "train-pca"
 
-    nworkers: int = option(8, "--nworkers", "-n", type=int, help=_WORKERS_HELP,
-                           control=Control("number", "Jobs at once", minimum=1, maximum=64,
-                                           help="Training splits the work across this many cluster jobs.",
-                                           show_if=("cluster_type", "slurm")))
+    nworkers: int = _workers("Training splits")
     memory: str = option(
         "40GB", "--memory", type=str, help="How much memory each cluster job asks for, such as 40GB.",
         control=Control("number", "Memory per job", minimum=2, maximum=512, unit="GB", shown_as="gigabytes",
                         help="How much memory each cluster job asks for.", show_if=("cluster_type", "slurm")))
     wall_time: str = _pca_wall_time()
+    prefix: str = _prefix()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,8 +229,9 @@ class ScoresComputing(ComputingOptions):
 
     STEP = "scores-and-changepoints"
 
-    nworkers: int = option(8, "--nworkers", "-n", type=int, help=_WORKERS_HELP)
+    nworkers: int = _workers("Scores and changepoints split")
     wall_time: str = _pca_wall_time()
+    prefix: str = _prefix()
 
 
 #: The classes of the PCA computations, whose fields config.yaml's ``pca`` section may set.

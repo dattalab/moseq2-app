@@ -98,9 +98,12 @@ class PCAStep(RunningStep):
     """A PCA step's GUI: its status, its results, where it runs and more settings, and its button."""
 
     PHASE = "pca"
-    #: The step's computing class, and the settings "Where it runs" shows from it.
+    #: The step's computing class, and the settings "Where it runs" shows from it: the cores on this computer;
+    #: on the cluster, the partition, the jobs at once, each job's memory and time, and the commands each job
+    #: runs first.
     COMPUTING: ClassVar[type]
-    WHERE_IT_RUNS: ClassVar[tuple] = ("cluster_type", "cores", "partition", "memory", "wall_time")
+    WHERE_IT_RUNS: ClassVar[tuple] = ("cluster_type", "cores", "partition", "nworkers", "memory", "wall_time",
+                                      "prefix")
     #: The step's options classes, and the settings "More settings" shows (each from the first class declaring it).
     OPTIONS: ClassVar[tuple] = ()
     MORE_SETTINGS: ClassVar[tuple] = ()
@@ -195,7 +198,6 @@ class TrainPCAWidget(PCAStep):
 
     STEP = "train-pca"
     COMPUTING = TrainPCAComputing
-    WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "nworkers", "memory", "wall_time")
     OPTIONS = (TrainPCAOptions,)
     MORE_SETTINGS = ("rank", "missing_data", "train_on_subset")
     PHASES = (TRAINING_BAR,)

@@ -12,7 +12,8 @@ help text live together. From that class:
   printing one message naming the keys no step of that stage reads, which it
   ignores.
 - ``click_options`` writes the command's ``click.option`` decorators, in the
-  order the command's help lists them.
+  order the command's help lists them. A number setting's flag accepts exactly
+  the range its GUI control declares (``flag_type``).
 - ``explicit_values`` returns the options the user typed on the command line,
   including one typed at its default value.
 - ``command_project`` is the one project a command runs on: ``--project-file``'s
@@ -63,6 +64,7 @@ from moseq2_common.yaml import read_yaml, write_config
 __all__ = [
     "SECTIONS",
     "TOP_LEVEL_KEYS",
+    "AmountRange",
     "ConfigFileError",
     "Control",
     "Options",
@@ -75,6 +77,7 @@ __all__ = [
     "command_project",
     "described_argument",
     "exclude_options",
+    "flag_type",
     "from_gui",
     "gui_fields",
     "option",
@@ -93,6 +96,7 @@ __all__ = [
     "setting_fields",
     "to_gui",
     "typed_exclude",
+    "with_control",
 ]
 
 _KEY = "moseq2_option"
@@ -116,10 +120,13 @@ class Control:
     ``segmented`` (a few choices side by side), ``text`` or ``checklist``.
     ``label`` is its name in the GUI; the setting's ``help`` is shown under it.
     A number has ``minimum``, ``maximum``, ``step`` and ``unit``, and a slider
-    beside its box with ``slider``. A choice has ``choices``, (value, label)
-    pairs. ``placeholder`` is a text box's hint, ``link`` the title of the help
-    page that explains more, and ``show_if`` (key, value) shows the control only
-    while that other setting holds that value. ``shown_as`` converts the value
+    beside its box with ``slider``; its ``minimum`` and ``maximum`` are also
+    the range the setting's flag accepts (``flag_type``), so a value saved from
+    the command line is always one the control can show. A choice has
+    ``choices``, (value, label) pairs. ``placeholder`` is a text box's hint,
+    ``link`` the title of the help page that explains more, and ``show_if``
+    (key, value) shows the control only while that other setting holds that
+    value. ``shown_as`` converts the value
     between the settings file and the control (``to_gui``, ``from_gui``):
     ``gigabytes`` (``"16GB"`` is 16), ``hours`` (``"4:00:00"`` is 4, ``auto``
     stays), ``percent`` (0.5 is 50) and ``square`` (``(80, 80)`` is 80).
@@ -148,17 +155,118 @@ def option(default, *flags: str, help: str, type=None, multiple: bool = False,
            control: Control | None = None) -> dataclasses.Field:
     """Declare one setting: its default, flags, click type, help text and GUI control.
 
-    ``type`` is passed to click unchanged (a Python type, a ``click.ParamType``
-    or a tuple of types). ``arena`` marks a setting the arena tool detects for
+    ``type`` is the flag's click type (a Python type, a ``click.ParamType`` or a
+    tuple of types); for a number setting, one whose ``control`` is a
+    ``number``, click is given ``flag_type(type, control)``, which accepts only
+    the control's range. ``arena`` marks a setting the arena tool detects for
     each recording. ``setting=False`` marks a one-run switch, which ``resolve``
     never takes from ``config.yaml`` or a session entry and ``generate_config``
     never writes. ``help`` is the setting's one plain-language description, shown
     by the command line's help, the GUI and the settings docs; ``control`` is how
     a step's GUI shows it (``Control``), None for a setting no GUI shows.
     """
-    spec = {"flags": flags, "help": help, "type": type, "multiple": multiple,
-            "is_flag": is_flag, "arena": arena, "setting": setting, "control": control}
+    spec = {"flags": flags, "help": help, "type": flag_type(type, control), "declared_type": type,
+            "multiple": multiple, "is_flag": is_flag, "arena": arena, "setting": setting, "control": control}
     return dataclasses.field(default=default, metadata={_KEY: spec})
+
+
+def with_control(cls: type[Options], name: str, control: Control) -> dataclasses.Field:
+    """``cls``'s setting ``name`` declared again with ``control``: its default, flags, type and help as ``cls``
+    declares them. A subclass uses it for a setting its base declares and the subclass's step's GUI shows."""
+    field = cls.__dataclass_fields__[name]
+    spec = _spec(field)
+    return option(field.default, *spec["flags"], help=spec["help"], type=spec["declared_type"],
+                  multiple=spec["multiple"], is_flag=spec["is_flag"], arena=spec["arena"],
+                  setting=spec["setting"], control=control)
+
+
+class AmountRange(click.ParamType):
+    """A cluster job's memory (``16GB``) or time (``6:00:00``) in SLURM's spelling, accepted only within the
+    range a number control declares in gigabytes or hours (``unit``, ``Control.shown_as``). The value is kept
+    as typed; a time may also be ``auto``, the step's own time."""
+
+    name = "text"
+
+    def __init__(self, unit: str, minimum: float | None, maximum: float | None):
+        if unit not in ("gigabytes", "hours"):
+            raise ValueError(f"AmountRange reads gigabytes or hours, not {unit!r}.")
+        self.unit, self.minimum, self.maximum = unit, minimum, maximum
+
+    def to_info_dict(self) -> dict:
+        return {**super().to_info_dict(), "unit": self.unit, "min": self.minimum, "max": self.maximum}
+
+    def __repr__(self) -> str:
+        return f"AmountRange({self.unit!r}, {self.minimum!r}, {self.maximum!r})"
+
+    def _range(self) -> str:
+        form = (lambda bound: f"{bound:g}GB") if self.unit == "gigabytes" else (lambda bound: f"{bound:g} hours")
+        if self.minimum is None:
+            return f"the range up to {form(self.maximum)}"
+        if self.maximum is None:
+            return f"the range from {form(self.minimum)}"
+        if self.unit == "gigabytes":
+            return f"the range {form(self.minimum)} to {form(self.maximum)}"
+        return f"the range {self.minimum:g} to {form(self.maximum)}"
+
+    def convert(self, value, param, ctx):
+        from moseq2_common.computing import gigabytes, hours
+
+        text = str(value).strip()
+        if self.unit == "hours":
+            if text == "auto":
+                return value
+            try:
+                amount = hours(text)
+            except ValueError:
+                self.fail(f"{value!r} is not a time. Write it as hours:minutes:seconds, such as 6:00:00.", param, ctx)
+            bare = ":" not in text and "-" not in text
+            note = " A number alone is minutes, as SLURM reads it; write 6:00:00 for 6 hours."
+        else:
+            try:
+                amount = gigabytes(text)
+            except ValueError as error:
+                self.fail(str(error), param, ctx)
+            bare = text[-1:].isdigit() or text[-1:] == "."
+            note = " A number alone is megabytes, as SLURM reads it; write 16GB for 16 gigabytes."
+        if (self.minimum is not None and amount < self.minimum) or (self.maximum is not None and amount > self.maximum):
+            self.fail(f"{value} is not in {self._range()}." + (note if bare else ""), param, ctx)
+        return value
+
+
+def _whole(bound):
+    """A range's bound as it reads best: ``1.0`` as ``1``."""
+    return int(bound) if isinstance(bound, float) and bound.is_integer() else bound
+
+
+def flag_type(declared, control: Control | None):
+    """The click type of a setting's flag: ``declared``, limited for a number setting to its control's range.
+
+    A ``number`` control's ``minimum`` and ``maximum`` become a ``click.IntRange`` or ``click.FloatRange`` (for
+    a flag of type ``int`` or ``float``) in the units the flag takes: a ``percent`` control's 1 to 100 is a
+    flag's 0.01 to 1, and each side of a ``square`` is limited alike. A flag that takes SLURM's spelling of
+    memory or time (``gigabytes``, ``hours``) gets an ``AmountRange``. Any other setting's flag is ``declared``.
+    """
+    if control is None or control.kind != "number" or (control.minimum is None and control.maximum is None):
+        return declared
+    if isinstance(declared, tuple):
+        if control.shown_as not in ("", "square"):
+            raise TypeError(f"A number control shown as {control.shown_as!r} cannot limit a flag that takes "
+                            f"{len(declared)} values.")
+        each = dataclasses.replace(control, shown_as="")
+        return tuple(flag_type(kind, each) for kind in declared)
+    if control.shown_as in ("gigabytes", "hours"):
+        return AmountRange(control.shown_as, control.minimum, control.maximum)
+    if control.shown_as == "square":
+        raise TypeError(f"A number control shown as {control.shown_as!r} limits a flag that takes two values, and "
+                        f"this flag's type is {declared!r}: declare it with a tuple type such as (int, int).")
+    low, high = (None if bound is None else _whole(_from_gui(bound, control.shown_as))
+                 for bound in (control.minimum, control.maximum))
+    if declared is int:
+        return click.IntRange(low, high)
+    if declared is float:
+        return click.FloatRange(low, high)
+    raise TypeError(f"A number control limits a flag of type int or float, and this flag's type is {declared!r}: "
+                    "declare it with type=int or type=float.")
 
 
 def _spec(field: dataclasses.Field) -> dict:
