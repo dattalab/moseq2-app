@@ -48,7 +48,7 @@ from typing import Protocol, TextIO, runtime_checkable
 from moseq2_common.errors import ExpectedError, StepStopped
 
 __all__ = ["Progress", "ProgressFileReporter", "Reporter", "TerminalReporter", "checkpoint", "current",
-           "default_reporter", "iterate", "progress", "read_progress", "reporting"]
+           "default_reporter", "iterate", "progress", "read_progress", "reporting", "running"]
 
 
 @runtime_checkable
@@ -150,6 +150,12 @@ def current() -> Reporter:
     """The reporter of the step running in this thread; ``default_reporter()`` outside any step."""
     reporter = _CURRENT.get()
     return reporter if reporter is not None else default_reporter()
+
+
+def running() -> Reporter | None:
+    """The reporter a step running in this thread was given (``reporting``); None outside any step given one,
+    where ``current()`` is the default reporter."""
+    return _CURRENT.get()
 
 
 @contextlib.contextmanager

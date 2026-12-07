@@ -6,9 +6,14 @@ Extraction diagnostics GUI (``moseq2_app.notebook.diagnostics``) and
 project lists in ``moseq2-project.yaml``, those left out by ``exclude`` too, so
 a recording left out still shows how it compares. Since the comparison needs
 every recording, it first stops (``UnfinishedExtractionsError``) when a session
-that is not left out has no extraction yet.
+that is not left out has no extraction yet. A run holds the step's lock
+(``moseq2_common.project.step_lock``), so two at once in one project are
+refused. Asked to reuse what it saved (the GUI, which reads it on opening and
+whenever another GUI saves), it returns the last run's result without comparing
+or writing anything while that result is up to date: made from the extractions
+there are now, each unchanged since, and with the ``mouse_threshold`` set now.
 
-The tests are 1.x's QC cell's, in ``moseq2_app.roi.validation``: an outlier
+The tests are in ``moseq2_app.roi.validation``: an outlier
 test across the recordings' mean scalars, and for each recording the share of
 its frames the camera dropped, with no mouse, where the mouse barely moves,
 where it measures very small and whose scalars could not be measured, each
@@ -38,6 +43,7 @@ scikit-learn, which moseq2-extract does not depend on.
 from __future__ import annotations
 
 import math
+import os
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -48,7 +54,7 @@ import numpy as np
 
 from moseq2_common.bookkeeping import SESSION_FILE, load, relative_path, resolve_path, sessions_folder
 from moseq2_common.errors import ExpectedError
-from moseq2_common.project import Project, read_exclude
+from moseq2_common.project import Project, read_exclude, step_lock
 from moseq2_common.report import Reporter, reporting
 
 __all__ = ["CLIP_SECONDS", "FOLDER", "MEASURES", "STEP", "Diagnostics", "Flagged", "UnfinishedExtractionsError",
@@ -182,67 +188,130 @@ def _standing_out(values: Mapping[str, Mapping[str, float]], key: str) -> tuple[
 # ------------------------------------------------------------------ the step
 
 
-def check_extractions(project: Project, *, settings: Mapping | None = None,
+def check_extractions(project: Project, *, settings: Mapping | None = None, reuse_saved: bool = False,
                       reporter: Reporter | None = None) -> Diagnostics:
     """Compare every extracted recording of ``project`` and say which extracted unusually (module docstring).
 
-    ``settings`` are ``DiagnosticsOptions`` settings typed for this run, saved to ``config.yaml`` first. Raises
-    ``UnfinishedExtractionsError`` (W25) when a session not left out has no extraction, and the
-    ``BookkeepingError`` of a project that lists no sessions yet, before anything is written.
+    ``settings`` are ``DiagnosticsOptions`` settings typed for this run, saved to ``config.yaml`` first. With
+    ``reuse_saved`` (and no ``settings``), the last run's result is returned, nothing written, while it is up
+    to date. Raises ``UnfinishedExtractionsError`` (W25) when a session not left out has no extraction, the
+    ``BookkeepingError`` of a project that lists no sessions yet, and ``StepRunning`` (W8) while another run
+    holds the step's lock, before anything is written.
     """
-    from moseq2_common.h5 import extraction_labels
-    from moseq2_common.options import read_settings, save_settings
+    with reporting(reporter):
+        if reuse_saved and not settings:
+            opts = _options(project)
+            _, extracted = _extractions(project)
+            found = _saved(project, opts, extracted)
+            if found is not None:
+                return found
+        with step_lock(project, STEP):
+            return _check(project, settings)
+
+
+def _options(project: Project):
+    """``DiagnosticsOptions`` as ``project``'s ``config.yaml`` sets them."""
+    from moseq2_common.options import read_settings
     from moseq2_extract.options import EXTRACT_STAGE, DiagnosticsOptions
+
+    config = (read_settings(project.config_file, DiagnosticsOptions, stage_classes=EXTRACT_STAGE)
+              if Path(project.config_file).is_file() else {})
+    return DiagnosticsOptions.resolve(config)
+
+
+def _extractions(project: Project):
+    """``project``'s bookkeeping and each session's extraction, by session key in order; W25 when a session that
+    is not left out has none, or none has one."""
+    bookkeeping = load(project)
+    sessions_folder(project, bookkeeping)  # a project that lists no sessions yet stops here
+    h5s = {key: resolve_path(project, session.folder) / SESSION_FILE if session.folder else None
+           for key, session in sorted(bookkeeping.sessions.items())}
+    extracted = {key: h5 for key, h5 in h5s.items() if h5 is not None and h5.is_file()}
+    left_out = set(read_exclude(project))
+    unfinished = [key for key in h5s if key not in extracted and key not in left_out]
+    if unfinished or not extracted:
+        raise UnfinishedExtractionsError(unfinished or [key for key in h5s if key not in extracted])
+    return bookkeeping, extracted
+
+
+def _check(project: Project, settings: Mapping | None) -> Diagnostics:
+    """``check_extractions``' comparison, with the step's lock held."""
+    from moseq2_common.h5 import extraction_labels
+    from moseq2_common.options import save_settings
+    from moseq2_extract.options import DiagnosticsOptions
     from moseq2_extract.util import mouse_threshold_filter
 
     from moseq2_app.roi import validation
 
-    with reporting(reporter):
-        if settings:
-            save_settings(project, DiagnosticsOptions, settings)
-        config = (read_settings(project.config_file, DiagnosticsOptions, stage_classes=EXTRACT_STAGE)
-                  if Path(project.config_file).is_file() else {})
-        opts = DiagnosticsOptions.resolve(config)
+    if settings:
+        save_settings(project, DiagnosticsOptions, settings)
+    opts = _options(project)
+    bookkeeping, extracted = _extractions(project)
 
-        bookkeeping = load(project)
-        sessions_folder(project, bookkeeping)  # a project that lists no sessions yet stops here
-        h5s = {key: resolve_path(project, session.folder) / SESSION_FILE if session.folder else None
-               for key, session in sorted(bookkeeping.sessions.items())}
-        extracted = {key: h5 for key, h5 in h5s.items() if h5 is not None and h5.is_file()}
-        left_out = set(read_exclude(project))
-        unfinished = [key for key in h5s if key not in extracted and (key not in left_out or not extracted)]
-        if unfinished:
-            raise UnfinishedExtractionsError(unfinished)
+    # each test reads the .h5 beside the movie path it is given
+    paths = {key: str(h5.with_suffix(".mp4")) for key, h5 in extracted.items()}
+    with warnings.catch_warnings():
+        # the outlier test warns about a small or degenerate set of recordings, which the flags already say
+        warnings.simplefilter("ignore", FutureWarning)
+        warnings.simplefilter("ignore", UserWarning)
+        status = validation.make_session_status_dicts(paths)
+        scalars = validation.get_scalar_df(paths)
+        status = validation.get_scalar_anomaly_sessions(scalars, status)
+        status = validation.run_validation_tests(scalars, status)
 
-        # 1.x's QC cell, on each session's extraction (the tests read the .h5 beside the movie's path)
-        paths = {key: str(h5.with_suffix(".mp4")) for key, h5 in extracted.items()}
-        with warnings.catch_warnings():
-            # as 1.x's QC cell did: the outlier test's notes on a small or degenerate set of recordings
-            warnings.simplefilter("ignore", FutureWarning)
-            warnings.simplefilter("ignore", UserWarning)
-            status = validation.make_session_status_dicts(paths)
-            scalars = validation.get_scalar_df(paths)
-            status = validation.get_scalar_anomaly_sessions(scalars, status)
-            status = validation.run_validation_tests(scalars, status)
+    uuids = {key: extraction_labels(h5)[0] for key, h5 in extracted.items()}
+    values = _values(scalars, extracted, uuids)
+    found = []
+    for key, h5 in extracted.items():
+        flags = status.get(uuids[key], {})
+        measure, higher = _standing_out(values, key) if flags.get("scalar_anomaly") else (None, True)
+        no_mouse = not mouse_threshold_filter(str(h5), thresh=opts.mouse_threshold)
+        why = reasons(flags, standing_out=measure, higher=higher, no_mouse=no_mouse)
+        if why:
+            found.append((key, why))
 
-        uuids = {key: extraction_labels(h5)[0] for key, h5 in extracted.items()}
-        values = _values(scalars, extracted, uuids)
-        found = []
-        for key, h5 in extracted.items():
-            flags = status.get(uuids[key], {})
-            measure, higher = _standing_out(values, key) if flags.get("scalar_anomaly") else (None, True)
-            no_mouse = not mouse_threshold_filter(str(h5), thresh=opts.mouse_threshold)
-            why = reasons(flags, standing_out=measure, higher=higher, no_mouse=no_mouse)
-            if why:
-                found.append((key, why))
+    folder = Path(project.folder) / FOLDER
+    run = _start_record(project, opts, list(extracted.values()))
+    clips = _clips(project, run, {key: extracted[key].with_suffix(".mp4") for key, _ in found},
+                   {key: bookkeeping.sessions[key].folder for key, _ in found})
+    flagged = [Flagged(key=key, reasons=why, clip=clips.get(key)) for key, why in found]
+    figure, flagged_file = _save(project, run, folder, values, flagged)
+    return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=flagged_file)
 
-        folder = Path(project.folder) / FOLDER
-        run = _start_record(project, opts, list(extracted.values()))
-        clips = _clips(project, run, {key: extracted[key].with_suffix(".mp4") for key, _ in found},
-                       {key: bookkeeping.sessions[key].folder for key, _ in found})
-        flagged = [Flagged(key=key, reasons=why, clip=clips.get(key)) for key, why in found]
-        figure, flagged_file = _save(project, run, folder, values, flagged)
-        return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=flagged_file)
+
+def _saved(project: Project, opts, extracted: Mapping[str, Path]) -> Diagnostics | None:
+    """What the last run saved, when it is up to date: its record names the extractions there are now, each
+    unchanged since, and the ``mouse_threshold`` of ``opts``, and every file it wrote is there. None
+    otherwise."""
+    from moseq2_common.records import read_record, unchanged
+    from moseq2_common.yaml import read_yaml
+
+    folder = Path(project.folder) / FOLDER
+    listed = folder / FLAGGED_FILE
+    try:
+        record = read_record(listed)
+        data = read_yaml(str(listed))
+    except Exception:  # noqa: BLE001 -- nothing saved, or nothing readable: the recordings are compared again
+        return None
+    if record.get("step") != STEP or (record.get("options") or {}).get("mouse_threshold") != opts.mouse_threshold:
+        return None
+    inputs = {os.path.abspath(entry.get("path", "")): entry for entry in record.get("inputs") or []}
+    paths = {os.path.abspath(h5) for h5 in extracted.values()}
+    if set(inputs) != paths or not all(unchanged(inputs[path], path) for path in paths):
+        return None
+    recordings, listed_flags = data.get("recordings") or {}, data.get("flagged") or {}
+    if set(recordings) != set(extracted):
+        return None
+    values = {key: {name: math.nan if value is None else float(value) for name, value in recordings[key].items()}
+              for key in extracted}
+    flagged = [Flagged(key=key, reasons=list(item["reasons"]),
+                       clip=resolve_path(project, item["clip"]) if item.get("clip") else None)
+               for key, item in listed_flags.items()]
+    figure = [folder / f"{FIGURE}.png", folder / f"{FIGURE}.pdf"]
+    if not all(path.is_file() for path in figure) or any(item.clip is not None and not item.clip.is_file()
+                                                         for item in flagged):
+        return None
+    return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=listed)
 
 
 def _values(scalars, extracted: Mapping[str, Path], uuids: Mapping[str, str]) -> dict[str, dict[str, float]]:

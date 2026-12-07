@@ -198,7 +198,7 @@ def test_the_project_step_gets_the_same_check(tmp_path, sessions, workers_have):
 
     workers_have(ESTIMATE / 5)
     config_file = tmp_path / "config.yaml"
-    write_yaml({"pca": {"overwrite_pca_train": True, "dask_cache_path": str(tmp_path / "cache")},
+    write_yaml({"pca": {"dask_cache_path": str(tmp_path / "cache")},
                 "computing": {"train-pca": {"cores": 1}}}, str(config_file))
     from configs import write_bookkeeping
 

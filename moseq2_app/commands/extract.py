@@ -22,7 +22,7 @@ from pathlib import Path
 
 import click
 
-from moseq2_app.cli import BUG_LINE, EXIT_BUG, EXIT_EXPECTED, common_options, project_here, run_step, \
+from moseq2_app.cli import BUG_LINE, EXIT_BUG, EXIT_EXPECTED, common_options, decided, project_here, run_step, \
     settings_flags, typed_settings
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
@@ -41,7 +41,7 @@ _ARENA = ("use_plane_bground", "noise_tolerance", "erode_iterations", "bg_roi_er
           "bg_roi_gradient_kernel", "bg_roi_gradient_threshold", "bg_roi_gradient_filter", "bg_roi_depth_range",
           "manual_set_depth_range", "camera_type", "bg_roi_weights", "bg_roi_index", "bg_roi_shape",
           "bg_roi_dilate")
-_EXTRACTION = ("mapping", "delete", "chunk_size", "skip_completed", "compress_chunk_size", "compress", "frame_trim",
+_EXTRACTION = ("mapping", "delete", "chunk_size", "compress_chunk_size", "compress", "frame_trim",
                "model_smoothing_clips", "angle_hampel_sig", "angle_hampel_span", "centroid_hampel_sig",
                "centroid_hampel_span", "pixel_format", "movie_dtype", "frame_dtype", "write_movie", "chunk_overlap",
                "temporal_filter_size", "spatial_filter_size", "tail_filter_shape", "tail_filter_size",
@@ -55,6 +55,9 @@ _COMPUTING = ("cluster_type", "cores", "partition", "memory", "wall_time", "pref
 _AVI_ORDER = ("mapping", "threads", "delete", "fps", "chunk_size")
 #: The one-run switches ``moseq2 standalone extract`` adds.
 _SWITCHES = ("progress_bar", "threads", "compress_threads")
+#: ``moseq2 standalone extract``'s extraction settings: ``_EXTRACTION`` with ``--skip-completed``, which
+#: ``moseq2 extract`` does without because its plan decides which recordings are left as they are.
+_STANDALONE_EXTRACTION = (*_EXTRACTION[:3], "skip_completed", *_EXTRACTION[3:])
 
 #: What ``moseq2 extract`` says when Ctrl-C stops it (W9).
 STOPPED_LINE = ("Stopped. Recordings that hadn't finished keep what they had before; run `moseq2 extract` to "
@@ -177,13 +180,14 @@ W22_FIX = ("leave out --output-dir to write each recording's outputs into proc/ 
 
 
 def files_from(list_file: str | Path) -> list[str]:
-    """The paths ``list_file`` names, one per line; ``#`` comments and blank lines are ignored, and a relative
-    path is relative to the list's folder. A path that does not exist stops it (``ExpectedError``, W23)."""
+    """The paths ``list_file`` names, one per line; a line starting with ``#`` (a comment) and a blank line are
+    ignored, a ``#`` anywhere else is part of the path, and a relative path is relative to the list's folder. A
+    path that does not exist stops it (``ExpectedError``, W23)."""
     list_file = Path(list_file)
     paths = []
     for number, line in enumerate(list_file.read_text().splitlines(), start=1):
-        text = line.split("#", 1)[0].strip()
-        if not text:
+        text = line.strip()
+        if not text or text.startswith("#"):
             continue
         path = Path(text) if Path(text).is_absolute() else list_file.parent / text
         if not path.exists():
@@ -203,7 +207,7 @@ def files_from(list_file: str | Path) -> list[str]:
                    "under any typed as options.")
 @click.option("--output-dir", type=click.Path(), default=None,
               help="The folder for the outputs of the one recording named, relative to the recording's folder.")
-@settings_flags(ExtractOptions, names=(*_SWITCHES, *_ARENA, *_EXTRACTION))
+@settings_flags(ExtractOptions, names=(*_SWITCHES, *_ARENA, *_STANDALONE_EXTRACTION))
 @common_options
 @click.pass_context
 def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quiet, debug, **_):
@@ -212,7 +216,7 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
     The settings are --config-file's, then the options typed. No project file is read or written.
     """
     from moseq2_extract import steps
-    from moseq2_extract.helpers.extract import extraction_summary
+    from moseq2_extract.helpers.extract import STANDALONE_AGAIN, extraction_summary, failure_lines
 
     typed = typed_settings(ctx, (ExtractOptions,))
     named = list(recordings)
@@ -232,10 +236,10 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
             try:
                 steps.extract(recording, output_dir, opts, reporter=reporter)
             except Exception as error:  # noqa: BLE001 -- recorded, and the rest are extracted
-                reporter.status(f"Unexpected error: {error}")
-                reporter.status(f"could not extract {recording}")
+                for line in failure_lines(recording, error, recording):
+                    reporter.status(line)
                 failed[recording] = error
-        reporter.status(extraction_summary(len(named), 0, list(failed.items())))
+        reporter.status(extraction_summary(len(named), 0, list(failed.items()), again=STANDALONE_AGAIN))
         return failed
 
     _end(run_step(work, quiet=quiet, debug=debug))
@@ -278,19 +282,27 @@ def convert_raw_to_avi(ctx, input_file, output_file, quiet, debug, **_):
     missing="the depth recording to copy a segment of: a .dat, .avi, .mkv or .tar.gz file, which in a project sits "
             "in its session's folder. Give its path, for example `moseq2 standalone copy-slice session_1/depth.avi` "
             "from the project folder.")
-@settings_flags(CopySliceOptions, names=(*_AVI_ORDER, "copy_slice"))
+@settings_flags(CopySliceOptions, names=(*_AVI_ORDER, "copy_slice", "overwrite"))
 @click.option("-o", "--output-file", type=click.Path(), default=None,
               help="The file to write (default: the recording's name with .avi, beside it).")
 @common_options
 @click.pass_context
 def copy_slice(ctx, input_file, output_file, quiet, debug, **_):
-    """Copy a range of frames of a depth recording into a new video file."""
+    """Copy a range of frames of a depth recording into a new video file.
+
+    When the file to write already exists, it is replaced with --overwrite; without it, the command asks on a
+    terminal and stops otherwise.
+    """
     from moseq2_extract.helpers.wrappers import copy_slice_wrapper
 
     opts = CopySliceOptions.resolve(explicit=typed_settings(ctx, (CopySliceOptions,)))
-    run_step(lambda reporter: copy_slice_wrapper(input_file, output_file, opts.copy_slice, opts.chunk_size,
-                                                 opts.fps, opts.delete, opts.threads, opts.mapping),
-             quiet=quiet, debug=debug)
+
+    def work(reporter):
+        return decided(lambda replace_existing=True if opts.overwrite else None: copy_slice_wrapper(
+            input_file, output_file, opts.copy_slice, opts.chunk_size, opts.fps, opts.delete, opts.threads,
+            opts.mapping, replace_existing=replace_existing), command="standalone copy-slice", flag="--overwrite")
+
+    run_step(work, quiet=quiet, debug=debug)
 
 
 STEPS = (extract,)

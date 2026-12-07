@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from os.path import abspath, basename, dirname, exists, join
 from pathlib import Path
 
+from moseq2_common.errors import ExpectedError
 from moseq2_common.project import ChoiceNeeded
 from moseq2_common.records import Record, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, current, reporting
@@ -205,30 +206,42 @@ def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> P
     return Path(output_file)
 
 
+class HeadTailDownloadError(ExpectedError):
+    """The published head/tail classifier could not be downloaded (W18)."""
+
+
 def download_flip_file(output_dir: str, selection: int | None = None) -> Path:
     """Download flip classifier number ``selection`` of ``FLIP_CLASSIFIERS`` into ``output_dir``; its path.
 
     Without a ``selection`` it raises ``ChoiceNeeded`` (answered as ``selection=``) before anything is
     downloaded or written. A negative number, or one past the list, raises ``IndexError``. ``output_dir`` is
-    made when missing. ``moseq2_extract.project.download_flip_file`` also names the classifier in a
-    project's ``config.yaml``.
+    made when missing. A download that fails (no network, a proxy, the server unreachable) raises
+    ``HeadTailDownloadError`` and leaves no file behind.
     """
     if selection is None:
         raise ChoiceNeeded(FLIP_CLASSIFIERS, what="flip classifier", step="download_flip_file")
     if selection < 0:
         raise IndexError("list index out of range")
-    return Path(_fetch(FLIP_CLASSIFIERS[list(FLIP_CLASSIFIERS)[selection]], output_dir))
+    label = list(FLIP_CLASSIFIERS)[selection]
+    return Path(_fetch(FLIP_CLASSIFIERS[label], output_dir, label))
 
 
 @filter_warnings
-def _fetch(url, output_dir):
-    """Download ``url`` into ``output_dir``, made when missing; the downloaded file's path, joined to ``output_dir``
-    as given."""
+def _fetch(url, output_dir, label):
+    """Download ``url``, the classifier for ``label``, into ``output_dir``, made when missing; the downloaded
+    file's path, joined to ``output_dir`` as given."""
     if not exists(output_dir):
         os.makedirs(output_dir)
 
     output_filename = join(output_dir, basename(url))
 
-    urllib.request.urlretrieve(url, output_filename)
+    try:
+        urllib.request.urlretrieve(url, output_filename)
+    except Exception as error:  # noqa: BLE001 -- every failed download is the same problem to the person
+        if exists(output_filename):
+            os.remove(output_filename)
+        raise HeadTailDownloadError(
+            f"The download didn't finish ({error}).", title=f"Couldn't get head/tail detection for {label}",
+            fix="check this computer's internet connection and run the command again.") from error
     current().status(f"Successfully downloaded flip file to {output_filename}")
     return output_filename

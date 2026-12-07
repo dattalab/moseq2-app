@@ -140,7 +140,7 @@ def stub_pca_work(monkeypatch):
 
     calls = []
     monkeypatch.setattr("builtins.input", lambda *args: "y")
-    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
+    monkeypatch.setattr("moseq2_app.cli.on_a_terminal", lambda: True)
 
     def written(output_dir, output_file):
         path = Path(output_dir) / f"{output_file}.h5"

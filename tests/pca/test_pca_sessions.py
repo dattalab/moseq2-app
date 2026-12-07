@@ -60,8 +60,7 @@ def project(tmp_path, monkeypatch):
     root.mkdir()
     generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"overwrite_pca_train": True, "overwrite_pca_apply": True,
-                          "dask_cache_path": str(tmp_path / "cache"), "gaussfilter_space": (1.5, 1),
+    config["pca"].update({"dask_cache_path": str(tmp_path / "cache"), "gaussfilter_space": (1.5, 1),
                           "medfilter_space": [0], "medfilter_time": [0]})
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1

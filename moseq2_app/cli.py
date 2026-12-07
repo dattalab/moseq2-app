@@ -20,17 +20,22 @@ has one, ``To fix it: <fix>`` on standard error and exits 1; a usage error exits
 line asking for a bug report, and exits 3. ``--debug`` shows tracebacks of
 expected errors too, and what the step prints as it prints it; ``--quiet``
 keeps warnings and errors only. Both are options of every command
-(``common_options``). Status lines, warnings and progress bars go to standard
-error through a ``moseq2_common.report.TerminalReporter``; everything else the
-step and its libraries print is captured (``moseq2_common.capture``) and shown
-only with ``--debug`` or for a bug.
+(``common_options``). A step that would replace an output it wrote before asks
+first when the command runs on a terminal; without one (a script, a job) it
+stops saying which option replaces the output (``decided``, W21). Status
+lines, warnings and progress bars go to standard error through a
+``moseq2_common.report.TerminalReporter``; everything else the step and its
+libraries print is captured (``moseq2_common.capture``) and shown only with
+``--debug`` or for a bug.
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import io
 import logging
+import sys
 import traceback
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -41,12 +46,13 @@ from click.core import ParameterSource
 
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
+from moseq2_common.interface import ask_overwrite
 from moseq2_common.options import Options, _spec
-from moseq2_common.project import Project
+from moseq2_common.project import OverwriteNeeded, Project
 from moseq2_common.report import Reporter, TerminalReporter, reporting
 
-__all__ = ["EXIT_BUG", "EXIT_EXPECTED", "EXIT_USAGE", "cli", "common_options", "project_here", "run_step",
-           "settings_flags", "standalone", "typed_settings"]
+__all__ = ["EXIT_BUG", "EXIT_EXPECTED", "EXIT_USAGE", "cli", "common_options", "decided", "on_a_terminal",
+           "project_here", "run_step", "settings_flags", "standalone", "typed_settings"]
 
 T = TypeVar("T")
 
@@ -115,6 +121,27 @@ def run_step(work: Callable[[Reporter], T], *, quiet: bool = False, debug: bool 
         raise click.exceptions.Exit(EXIT_BUG) from None
     finally:
         logger.setLevel(level)
+
+
+def on_a_terminal() -> bool:
+    """Whether the command can ask the person a question: its standard input is a terminal."""
+    return sys.stdin.isatty()
+
+
+def decided(run: Callable[..., T], *, command: str, flag: str) -> T:
+    """``run()``; when it needs to know whether to replace an output (``OverwriteNeeded``), the person is asked
+    on a terminal and ``run(replace_existing=<answer>)`` is called. Without a terminal, ``ExpectedError`` (W21)
+    says how to answer: run ``moseq2 <command>`` again with ``<flag>`` (the option as typed, with its value)."""
+    try:
+        return run()
+    except OverwriteNeeded as decision:
+        if not on_a_terminal():
+            raise ExpectedError(
+                f"{decision.output} already exists, and `moseq2 {command}` replaces it only when told to.",
+                fix=f"run it again with `{flag}` to replace it, or move the file aside to keep it.") from None
+        with contextlib.redirect_stdout(capture.terminal()):
+            answer = ask_overwrite(decision)
+        return run(replace_existing=answer)
 
 
 def common_options(command):

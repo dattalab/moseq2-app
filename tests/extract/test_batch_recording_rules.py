@@ -13,8 +13,8 @@ Each test builds a project of empty recording files and stands in for the
 extraction of each recording: the list it would have extracted is what it
 found.
 
-When every recording is up to date, both say in one line that they extracted
-nothing; when only some are, they extract the rest.
+When every recording is up to date, both say so in one line; when only some
+are, they extract the rest and say how many they left as they were.
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ RECORDINGS = {
     "tar_session": "session_20260101.tar.gz",
 }
 
-#: The one line a run that extracts nothing ends with.
-NOTHING = "Extracted 0 of 0 recordings."
+#: The one line a run ends with when every recording is up to date.
+NOTHING = "Nothing to extract: all 4 recordings are already extracted and up to date."
 
 
 @pytest.fixture
@@ -139,4 +139,4 @@ def test_a_rerun_with_some_recordings_extracted_extracts_the_rest(project, extra
 
     assert sorted(extracted) == [r for r in every_recording(project.folder) if not r.endswith("depth.avi")]
     assert NOTHING not in output, output
-    assert output.endswith("Extracted 3 of 3 recordings.\n"), output
+    assert output.endswith("Extracted 3 of 3 recordings (1 already extracted and skipped).\n"), output

@@ -13,55 +13,29 @@ then the options typed), writing the files named and reading and writing no
 project file. ``moseq2 standalone clip-scores`` copies a scores file without the
 first (or last) frames of each recording.
 
-A step that would replace an output it wrote before, with its ``overwrite_pca_*``
-setting off, asks first when the command runs on a terminal; without one (a
-script, a job) it stops saying how to answer (W21).
+A step that would replace an output it wrote before, without its
+``--overwrite-pca-*`` option, asks first when the command runs on a terminal;
+without one (a script, a job) it stops saying how to answer (W21,
+``moseq2_app.cli.decided``).
 """
 
 from __future__ import annotations
 
-import contextlib
-import sys
 from pathlib import Path
 
 import click
 
-from moseq2_app.cli import common_options, project_here, run_step, settings_flags, typed_settings
-from moseq2_common import capture
-from moseq2_common.errors import ExpectedError
-from moseq2_common.interface import ask_overwrite
+from moseq2_app.cli import common_options, decided, project_here, run_step, settings_flags, typed_settings
 from moseq2_common.options import described_argument, read_settings
-from moseq2_common.project import OverwriteNeeded
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ClipScoresOptions, ScoresComputing,
                                 TrainPCAComputing, TrainPCAOptions)
 
 ORDER = 50
 
 #: The settings each step takes, by the classes declaring them, in their help's order. A setting two classes
-#: share is the first one's: the changepoints' ``-d`` is ``--dims``, as 1.5.0's compute-changepoints had it.
+#: share takes the first one's flags: the changepoints' ``-d`` is ``--dims``.
 TRAIN_CLASSES = (TrainPCAOptions, TrainPCAComputing)
 SCORES_CLASSES = (ChangepointsOptions, ApplyPCAOptions, ScoresComputing)
-
-
-def on_a_terminal() -> bool:
-    """Whether the command can ask the person a question: its standard input is a terminal."""
-    return sys.stdin.isatty()
-
-
-def decided(run, *, command: str, flag: str):
-    """``run()``; when it needs to know whether to replace an output (``OverwriteNeeded``), the person is asked
-    on a terminal and ``run(replace_existing=<answer>)`` is called. Without a terminal, ``ExpectedError`` (W21)
-    says how to answer: run ``moseq2 <command>`` again with ``<flag> true``."""
-    try:
-        return run()
-    except OverwriteNeeded as decision:
-        if not on_a_terminal():
-            raise ExpectedError(
-                f"{decision.output} already exists, and `moseq2 {command}` replaces it only when told to.",
-                fix=f"run it again with `{flag} true` to replace it, or move the file aside to keep it.") from None
-        with contextlib.redirect_stdout(capture.terminal()):
-            answer = ask_overwrite(decision)
-        return run(replace_existing=answer)
 
 
 # ------------------------------------------------------------------------------- in a project
@@ -86,7 +60,7 @@ def train_pca(ctx, quiet, debug, **_):
     def work(reporter):
         project = project_here("train-pca")
         return decided(lambda **answer: pca.train_pca(project, settings=settings, reporter=reporter, **answer),
-                       command="train-pca", flag="--overwrite-pca-train")
+                       command="train-pca", flag="--overwrite-pca-train true")
 
     run_step(work, quiet=quiet, debug=debug)
 
@@ -112,7 +86,7 @@ def scores_and_changepoints(ctx, quiet, debug, **_):
         project = project_here("scores-and-changepoints")
         return decided(lambda **answer: pca.scores_and_changepoints(project, settings=settings, reporter=reporter,
                                                                     **answer),
-                       command="scores-and-changepoints", flag="--overwrite-pca-apply")
+                       command="scores-and-changepoints", flag="--overwrite-pca-apply true")
 
     run_step(work, quiet=quiet, debug=debug)
 
@@ -175,15 +149,21 @@ def standalone_train_pca(ctx, extractions, list_file, config_file, output_file, 
         computing = _resolved(ctx, TrainPCAComputing, config_file, TRAIN_CLASSES)
         return decided(lambda **answer: steps.train_pca(named, output_file, opts, computing=computing,
                                                         reporter=reporter, **answer),
-                       command="standalone train-pca", flag="--overwrite-pca-train")
+                       command="standalone train-pca", flag="--overwrite-pca-train true")
 
     run_step(work, quiet=quiet, debug=debug)
 
 
+#: What ``moseq2 standalone scores-and-changepoints`` says without ``--pca-file``.
+NO_PCA_FILE = ("Give the components to describe the frames by with --pca-file: the pca.h5 `moseq2 standalone "
+               "train-pca` writes. In a project they are _pca/pca.h5, which `moseq2 train-pca` writes, and "
+               "`moseq2 scores-and-changepoints` reads them from there.")
+
+
 @click.command("scores-and-changepoints", short_help="Compute the scores and changepoints of the extractions named.")
 @_extractions
-@click.option("--pca-file", type=click.Path(exists=True, dir_okay=False), required=True,
-              help="The components file train-pca wrote.")
+@click.option("--pca-file", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="The components file train-pca wrote (required).")
 @click.option("--scores-file", type=click.Path(dir_okay=False), default="pca_scores.h5", show_default=True,
               help="The scores file to write.")
 @click.option("--changepoints-file", type=click.Path(dir_okay=False), default="changepoints.h5", show_default=True,
@@ -200,13 +180,15 @@ def standalone_scores_and_changepoints(ctx, extractions, list_file, config_file,
     from moseq2_pca import steps
 
     def work(reporter):
+        if pca_file is None:
+            raise click.UsageError(NO_PCA_FILE, ctx=ctx)
         named = _named(ctx, extractions, list_file)
         apply_opts = _resolved(ctx, ApplyPCAOptions, config_file, SCORES_CLASSES)
         changepoint_opts = _resolved(ctx, ChangepointsOptions, config_file, SCORES_CLASSES)
         computing = _resolved(ctx, ScoresComputing, config_file, SCORES_CLASSES)
         scores = decided(lambda **answer: steps.apply_pca(named, pca_file, scores_file, apply_opts,
                                                           computing=computing, reporter=reporter, **answer),
-                         command="standalone scores-and-changepoints", flag="--overwrite-pca-apply")
+                         command="standalone scores-and-changepoints", flag="--overwrite-pca-apply true")
         if scores.scores_file is None:
             return None
         return steps.compute_changepoints(named, pca_file, changepoints_file, changepoint_opts,

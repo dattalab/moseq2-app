@@ -13,7 +13,9 @@ import warnings
 import numpy as np
 from copy import deepcopy
 from moseq2_common.frames import odd_kernel
+from moseq2_common.records import InputError
 from moseq2_common.report import current
+from moseq2_extract.extract.roi import FloorNotFoundError
 from moseq2_extract.io.image import write_image
 from moseq2_extract.io.video import get_movie_info
 from os.path import join, exists, splitext, basename, abspath, dirname
@@ -153,11 +155,11 @@ def load_timestamps(timestamp_file, col=0, alternate=False):
             try:
                 ts.append(_timestamp_field(cols[col]))
             except ValueError:
-                raise ValueError(
+                raise InputError(
                     f'Could not read a timestamp from line {line_number} of {name}: '
                     f'column {col} holds {cols[col]!r}, which is not a number. Each line should '
-                    f'hold whitespace-separated numbers, such as "674717230.8241 0". '
-                    f'Check that the file is the recording\'s own timestamp file and is not damaged.'
+                    f'hold whitespace-separated numbers, such as "674717230.8241 0".',
+                    fix="check that the file is the recording's own timestamp file and is not damaged.",
                 ) from None
         return np.array(ts)
 
@@ -633,9 +635,11 @@ def _floor_depth(bground_im, cx, cy, half_width=2):
     patch = bground_im[max(cy - half_width, 0):cy + half_width + 1, max(cx - half_width, 0):cx + half_width + 1]
     observed = patch[patch > 0]
     if observed.size == 0:
-        raise ValueError(
-            'Could not read the floor depth at the arena centre: no pixel near it has a depth reading. '
-            'Set "bg_roi_depth_range" by hand and "manual_set_depth_range" to True.'
+        raise FloorNotFoundError(
+            f"Could not read the floor's depth at the arena's centre (pixel {cx}, {cy}): no pixel near it has a "
+            "depth reading in the background, so bg_roi_depth_range cannot be set from it.",
+            fix="set manual_set_depth_range to True and bg_roi_depth_range to a range in millimetres that holds the "
+                "floor's depth.",
         )
     return float(np.median(observed))
 

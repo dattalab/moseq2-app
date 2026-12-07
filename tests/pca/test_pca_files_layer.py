@@ -47,14 +47,22 @@ def one_core(step):
     return (TrainPCAComputing if step == "train_pca" else ScoresComputing)(cores=1)
 
 
+#: When each extraction of ``SESSIONS`` was recorded here: zebra first, then xerus, then yak, an order that is
+#: neither their alphabetical order nor the order a test names them in.
+RECORDED = {"xerus": "2020-01-02T10:00:00.000000-05:00", "yak": "2020-01-03T10:00:00.000000-05:00",
+            "zebra": "2020-01-01T10:00:00.000000-05:00"}
+
+
 @pytest.fixture
 def trapped(tmp_path, monkeypatch):
-    """The extractions of ``SESSIONS`` inside a trap project, the working folder the trap; (the trap, the files)."""
+    """The extractions of ``SESSIONS`` inside a trap project, the working folder the trap; (the trap, the files,
+    in alphabetical order). Each was recorded at its ``RECORDED`` time."""
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     folder = tmp_path / "trap"
     files = []
-    for key, where, uuid, start in SESSIONS:
-        files.append(str(write_extraction(folder / "aggregate_results" / where / "results.h5", uuid, where, start)))
+    for key, where, uuid, _ in SESSIONS:
+        files.append(str(write_extraction(folder / "aggregate_results" / where / "results.h5", uuid, where,
+                                          RECORDED[where])))
     trap = trap_project(folder, sessions={key: f"aggregate_results/{where}" for key, where, *_ in SESSIONS},
                         exclude=[SESSIONS[0][0]])
     monkeypatch.chdir(folder)
@@ -62,7 +70,10 @@ def trapped(tmp_path, monkeypatch):
 
 
 def test_each_step_takes_files_and_reads_no_project_file(trapped):
-    trap, files = trapped
+    """Each step reads the files in the order given: yak, zebra, xerus, which is neither their alphabetical
+    order nor the order they were recorded in, so a step that sorted them either way would read another."""
+    trap, (xerus, yak, zebra) = trapped
+    files = [yak, zebra, xerus]
     out = trap.folder / "standalone_pca"
     components, scores, changepoints = out / "pca.h5", out / "pca_scores.h5", out / "changepoints.h5"
     before = listing(trap.folder)

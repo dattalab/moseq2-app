@@ -211,6 +211,47 @@ def test_unfinished_extractions_say_what_to_do(sessions):
                                     f"{KEYS[2]}.")
 
 
+def test_with_nothing_extracted_w25_names_only_the_recordings_not_left_out(sessions):
+    """A recording left out is never waited for, also before any recording has been extracted."""
+    from moseq2_app.diagnostics import check_extractions
+    from moseq2_common.errors import ExpectedError
+    from moseq2_common.options import save_settings
+    from moseq2_extract.options import ProjectOptions
+
+    for key in KEYS:
+        session_h5(sessions, key).unlink()
+    save_settings(sessions, ProjectOptions, {"exclude": [KEYS[3]]})
+
+    with pytest.raises(ExpectedError) as raised:
+        check_extractions(sessions)
+
+    assert raised.value.message == (f"Diagnostics compares every recording, and 3 haven't finished extracting: "
+                                    f"{KEYS[0]}, {KEYS[1]}, {KEYS[2]}.")
+
+
+def test_a_run_holds_the_steps_lock(sessions):
+    """Two runs at once, in two notebook tabs or a tab and ``moseq2 check-extractions``, would write the same
+    files: a run started while another holds the step's lock is refused (W8) before it writes anything."""
+    import json
+
+    from moseq2_common.errors import StepRunning
+
+    lock = Path(sessions.folder) / ".moseq2" / "check-extractions.running"
+    lock.parent.mkdir()
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "started": "2026-11-23T09:00:00-05:00",
+                                "where": "notebook"}))
+
+    with pytest.raises(StepRunning) as refused:
+        check(sessions)
+
+    assert str(refused.value).startswith("Extraction diagnostics is already running in this project: it was "
+                                         "started at ")
+    assert not (Path(sessions.folder) / "_diagnostics").exists()
+    lock.unlink()
+    check(sessions)
+    assert not lock.exists()
+
+
 # ------------------------------------------------------------------ what it saves
 
 
@@ -303,6 +344,76 @@ def test_leave_out_saves_exclude_and_updates_setup(tmp_path, extracted, in_folde
     assert widget.saved_at.startswith("at ")
     assert widget.left_out == other.left_out == [KEYS[0]]
     assert KEYS[0] not in [r["id"] for r in extraction.recordings]
+
+
+@pytest.fixture
+def comparisons(monkeypatch):
+    """How many times the recordings were compared: the calls to the outlier test's scalar table."""
+    from moseq2_app.roi import validation
+
+    calls = []
+    real = validation.get_scalar_df
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(validation, "get_scalar_df", counted)
+    return calls
+
+
+def test_the_gui_shows_the_saved_result_while_it_is_up_to_date(sessions, in_folder, comparisons):
+    """Opening the GUI again, and saving its Leave out switches, which every open GUI then reads, show what the
+    last run saved: nothing is compared or written again while the extractions and the threshold are the ones
+    it was made from."""
+    from moseq2_app.notebook import diagnostics
+
+    unmeasurable(sessions, KEYS[0])
+    in_folder(sessions.folder)
+    first = diagnostics()
+    listed = Path(sessions.folder) / "_diagnostics" / "flagged.yaml"
+    saved = read_record(listed)
+    assert len(comparisons) == 1
+
+    again = diagnostics()
+    again._on_msg(again, {"action": "save", "left_out": [KEYS[0]]}, [])
+
+    assert len(comparisons) == 1
+    assert read_record(listed) == saved
+    assert again.problem == {} and first.problem == {}
+    assert again.recordings == first.recordings
+    assert [r["id"] for r in again.recordings if r["reasons"]] == [f.key for f in flagged(check(sessions)).values()]
+    assert again.left_out == first.left_out == [KEYS[0]]
+    assert again._clips == first._clips and again._clips
+
+
+def test_the_gui_compares_again_when_the_threshold_or_an_extraction_changed(sessions, in_folder, comparisons):
+    """A new mouse_threshold in config.yaml, or a recording extracted again, makes the saved result out of date;
+    the GUI then compares the recordings again."""
+    from moseq2_app.notebook import diagnostics
+    from moseq2_common.records import write_h5_record
+    from moseq2_common.yaml import write_config
+
+    in_folder(sessions.folder)
+    diagnostics()
+    assert len(comparisons) == 1
+
+    data = read_yaml(str(sessions.config_file))
+    data["extract"]["mouse_threshold"] = 1000
+    write_config(data, str(sessions.config_file))
+    widget = diagnostics()
+
+    assert len(comparisons) == 2
+    assert all("No mouse in its first frames" in r["reasons"] for r in widget.recordings)
+
+    h5 = session_h5(sessions, KEYS[1])
+    record = read_record(h5)
+    record["started"] = "2030-01-01T09:00:00-05:00"
+    with h5py.File(h5, "a") as f:
+        write_h5_record(f, record)
+    diagnostics()
+
+    assert len(comparisons) == 3
 
 
 def test_the_gui_sends_a_flagged_recordings_clip(sessions, in_folder):

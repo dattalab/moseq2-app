@@ -5,8 +5,8 @@ Extract step run, extracts one recording at a time on this computer and records
 each recording's error so the rest still run. With many recordings an error in
 the middle scrolls past, so the run ends with a summary: how many of the
 recordings it set out to extract were extracted, and each one that failed with
-its error. A recording the plan found up to date is left as it is and counted in
-neither.
+its error. A recording the plan found up to date is left as it is and counted as
+skipped.
 
 The Extract step shows each failed recording's row as failed and the summary
 among its lines; ``moseq2 extract`` exits with a non-zero status: 1 when every
@@ -88,7 +88,7 @@ def test_the_batch_ends_with_a_summary_of_its_failures(project, monkeypatch):
 
     failed = recording(project, FAILS)
     assert reporter.statuses[-1] == (
-        "Extracted 2 of 3 recordings; 1 failed.\n"
+        "Extracted 2 of 3 recordings; 1 failed (1 already extracted and skipped).\n"
         "Failed:\n"
         f"  {failed}\n"
         f"    ValueError: the depth video in {failed} is broken\n"
@@ -108,7 +108,7 @@ def test_a_batch_without_failures_says_how_many_were_extracted(project, monkeypa
     run = extraction.extract(project, reporter=reporter)
 
     assert run.failed == {}
-    assert reporter.statuses[-1] == "Extracted 3 of 3 recordings."
+    assert reporter.statuses[-1] == "Extracted 3 of 3 recordings (1 already extracted and skipped)."
     assert not any("Failed" in line for line in reporter.statuses)
 
 
@@ -149,7 +149,7 @@ def test_the_notebook_says_complete_when_nothing_failed(project, monkeypatch):
     assert {value["state"] for value in run["items"].values()} == {"done"}
     assert len(run["items"]) == 3
     statuses = [line["text"] for line in widget.lines if line["kind"] == "status"]
-    assert statuses[-1] == "Extracted 3 of 3 recordings."
+    assert statuses[-1] == "Extracted 3 of 3 recordings (1 already extracted and skipped)."
 
 
 def moseq2_extract(project):
@@ -185,3 +185,30 @@ def test_batch_extract_without_a_config_file_stops_and_says_what_to_do(tmp_path,
         f"Error: `moseq2 extract` runs in a project folder, and {tmp_path} has no config.yaml.\n"
         "To fix it: run it from your project folder, or start a project here with `moseq2 setup`.\n"
     )
+
+
+def test_moseq2_extract_names_an_expected_failure_and_its_fix(project, monkeypatch):
+    """A recording that fails with an expected error is named with what went wrong, then what to do, as any
+    other expected error is on the command line; "Unexpected error" is kept for a failure that looks like a
+    bug."""
+
+    def extract_wrapper(input_file, output_dir, config_data, num_frames=None, skip=False, uuid=None, record=None):
+        if FAILS in input_file:
+            raise BrokenRecording(f"the depth video in {input_file} is broken",
+                                  fix="record the session again, or leave it out with `moseq2 setup --exclude`.")
+        if "session_c" in input_file:
+            raise KeyError("a bug")
+        return output_dir
+
+    monkeypatch.setattr(extract_steps, "extract_wrapper", extract_wrapper)
+
+    result = moseq2_extract(project)
+
+    assert result.exit_code == 3, result.output
+    lines = result.stderr.splitlines()
+    failed = lines.index(f"{key(FAILS)}: the depth video in {recording(project, FAILS)} is broken")
+    assert lines[failed + 1] == ("To fix it: record the session again, or leave it out with "
+                                 "`moseq2 setup --exclude`.")
+    assert not any(line.startswith("Unexpected error") and FAILS in line for line in lines)
+    assert "Unexpected error: 'a bug'" in lines
+    assert f"could not extract {recording(project, 'session_c')}" in lines

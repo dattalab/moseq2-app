@@ -4,11 +4,14 @@ recording compares, and leaving recordings out.
 ``diagnostics()`` opens it on the project in the notebook's folder. Opening it
 runs ``moseq2_app.diagnostics.check_extractions``, the step ``moseq2
 check-extractions`` runs, which compares every extracted recording and saves its
-chart, its list and a clip of each recording it flags in the project: "Recordings
-to check" shows each flagged recording with why, in plain sentences, a Watch
-button that plays its clip and a "Leave out" switch; "How every recording
-compares" shows one row per measure with a dot per recording. When a recording
-has not finished extracting, the panel says so instead (W25).
+chart, its list and a clip of each recording it flags in the project; while what
+it saved is up to date with the extractions and the mouse threshold, opening the
+GUI again, or reading the project again after any GUI saves, shows that without
+comparing anything. "Recordings to check" shows each flagged recording with why,
+in plain sentences, a Watch button that plays its clip and a "Leave out" switch;
+"How every recording compares" shows one row per measure with a dot per
+recording. When a recording has not finished extracting, the panel says so
+instead (W25).
 
 Watch asks for the clip (``{"action": "clip", "id": key}``) and the GUI answers
 with its bytes, so the page plays it wherever the notebook server serves files
@@ -64,7 +67,7 @@ class DiagnosticsWidget(StepWidget):
 
         self.left_out = read_exclude(self.project)
         try:
-            found = check_extractions(self.project)
+            found = check_extractions(self.project, reuse_saved=True)
         except Exception:
             self.recordings, self._clips = [], {}
             raise

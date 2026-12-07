@@ -58,8 +58,9 @@ def test_fill_gaps_is_not_a_documented_option():
 def test_a_config_file_holding_fill_gaps_is_named_and_the_scores_computed(tmp_path, received):
     """No PCA step has a fill_gaps setting: the message names the key and its section, and the scores run."""
     write_yaml({"pca": {"fill_gaps": True}}, str(tmp_path / "config.yaml"))
-    result = scores_and_changepoints(tmp_path, "--debug")
+    result = scores_and_changepoints(tmp_path)
     assert result.exit_code == 0, result.output
-    assert "`fill_gaps`" in result.stderr and "`pca`" in result.stderr
+    named = [line for line in result.stderr.splitlines() if "`fill_gaps`" in line]
+    assert len(named) == 1 and named[0].startswith("Warning: ") and "`pca`" in named[0], result.stderr
     assert len(received) == 1
     assert "fill_gaps" not in received[0]

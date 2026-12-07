@@ -47,6 +47,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import os
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
@@ -55,6 +56,7 @@ import click
 from click.core import ParameterSource
 from ruamel.yaml import YAMLError
 
+from moseq2_common import report
 from moseq2_common.errors import ExpectedError
 from moseq2_common.yaml import read_yaml, write_config
 
@@ -371,6 +373,28 @@ def _stray_message(config_file, stray: list[str]) -> str:
             "or delete it, to silence this message.")
 
 
+#: The messages about settings each running step's reporter has shown: a step that reads one section for
+#: several of its classes says each once.
+_TOLD: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _tell(message: str) -> None:
+    """Show ``message``, about settings read and ignored: a warning of the step running, which its interface
+    shows (``Warning:`` on the command line, a warning row in a notebook GUI), once per run; printed outside
+    any step."""
+    reporter = report.running()
+    if reporter is None:
+        click.echo(message)
+        return
+    try:
+        told = _TOLD.setdefault(reporter, set())
+    except TypeError:  # a reporter that cannot be weakly referenced is told every time
+        told = set()
+    if message not in told:
+        told.add(message)
+        reporter.warning(message)
+
+
 def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
                   stage_classes: Sequence[type[Options]]) -> dict:
     """The settings ``cls`` reads from ``config_file``: its section, checked, and ``camera_type``.
@@ -379,7 +403,8 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
     ``stage_classes`` (the classes of every step of that stage), and the
     top-level ``camera_type`` is added when ``cls`` declares it. A key no step
     of the stage reads (``_ignored_settings``) and a setting at the top level
-    outside the sections are left out, and a message naming them is printed.
+    outside the sections are left out, and a message naming them is shown
+    (``_tell``).
     A class with no section, or no ``config_file``, reads nothing. A computing
     class (``SECTION`` ``computing``) reads its step's block, ``computing.<STEP>``,
     checked against its own fields; a class whose ``SECTION`` is ``""`` reads the
@@ -395,7 +420,7 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
     check_top_level(config_file, data)
     stray = _stray_keys(data)
     if stray:
-        click.echo(_stray_message(config_file, stray))
+        _tell(_stray_message(config_file, stray))
     names = {f.name for f in dataclasses.fields(cls)}
     if cls.SECTION == "":
         return {name: data[name] for name in names if data.get(name) is not None}
@@ -412,7 +437,7 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
         stage_classes = (cls,)
     ignored, messages = _ignored_settings(config_file, section, settings, stage_classes)
     for message in messages:
-        click.echo(message)
+        _tell(message)
     for key in ignored:
         del settings[key]
     if "camera_type" in names and data.get("camera_type") is not None:

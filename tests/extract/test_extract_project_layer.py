@@ -8,15 +8,14 @@ project (so its inputs are described relative to the project folder and include
 The Extract step (``extract``) is the project's alone: it extracts each
 recording with its own entry and lists every recording it plans as a session in
 ``moseq2-project.yaml``, keeping the uuid an extraction already holds. Writing a
-config file or naming a flip classifier in one stops on a 1.5.0 project. What
-each writes is what the step wrote when it took the project itself.
+config file stops on a 1.5.0 project. What each writes is what the step wrote
+when it took the project itself.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
-import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,14 +42,6 @@ SESSION = "saline_example_0"
 KEY = f"{SESSION}/depth.avi"
 #: The uuid ``moseq2-project.yaml`` lists the session under.
 LISTED_UUID = "5e55105-listed"
-
-FLIP_BASE = "https://moseq-data.s3.amazonaws.com/flip-classifiers/"
-FLIP_LIST = [
-    ("large mice with fibers (K2)", "flip_classifier_k2_largemicewithfiber.npz"),
-    ("adult male c57s (K2)", "flip_classifier_k2_c57_10to13weeks.npz"),
-    ("mice with Inscopix cables (K2)", "flip_classifier_k2_inscopix.npz"),
-    ("adult male c57s (Azure)", "flip_classifier_azure_temp.npz"),
-]
 
 
 def call(project, recording, opts, **kwargs):
@@ -79,11 +70,6 @@ def name_classifier(project):
 def call_generate_config(output_file, camera_type):
     """``generate_config`` writing a project's config file, through the project layer."""
     return project_steps.generate_config(output_file, camera_type, overwrite=True)
-
-
-def call_download_flip_file(config_file, output_dir, selection):
-    """``download_flip_file`` naming the classifier in ``config_file``, through the project layer."""
-    return project_steps.download_flip_file(config_file, output_dir, selection)
 
 
 def copy_session(folder: Path, name: str = SESSION, source: str = SESSION) -> Path:
@@ -312,30 +298,3 @@ def test_generate_config_stops_on_a_1_5_project(tmp_path):
         call_generate_config(str(folder / "new.yaml"), "kinect")
 
     assert {path: path.read_bytes() for path in folder.iterdir()} == before
-
-
-@pytest.fixture
-def downloads(monkeypatch):
-    """Each download asked for, as (url, file); the file gets a few placeholder bytes."""
-    calls = []
-
-    def urlretrieve(url, filename, *args, **kwargs):
-        calls.append((url, filename))
-        Path(filename).write_bytes(b"npz")
-        return filename, None
-
-    monkeypatch.setattr(urllib.request, "urlretrieve", urlretrieve)
-    return calls
-
-
-def test_download_flip_file_names_the_classifier_in_config_yaml(project, downloads):
-    out = project.folder / "flips"
-
-    written = call_download_flip_file(str(project.config_file), str(out), 1)
-
-    expected = out / FLIP_LIST[1][1]
-    assert Path(written) == expected
-    assert downloads == [(FLIP_BASE + FLIP_LIST[1][1], str(expected))]
-    config = read_yaml(str(project.config_file))
-    assert config["extract"]["flip_classifier"] == str(expected)
-    assert "flip_classifier" not in config

@@ -93,7 +93,7 @@ def listing_a_session(project: Path) -> Path:
 
 
 def run_pca(command, project, *typed):
-    """``moseq2 <command>`` in ``project``, with --debug so what it prints is shown."""
+    """``moseq2 <command>`` in ``project``, as typed."""
     import os
 
     from moseq2_app.cli import cli
@@ -102,7 +102,7 @@ def run_pca(command, project, *typed):
     before = os.getcwd()
     os.chdir(project)
     try:
-        return CliRunner().invoke(cli, [command, "--debug", *typed])
+        return CliRunner().invoke(cli, [command, *typed])
     finally:
         os.chdir(before)
 
@@ -403,3 +403,26 @@ def test_a_flat_config_stops_with_the_old_project_message(tmp_path, pca_steps, m
         train_pca(Project.at(tmp_path))
     monkeypatch.chdir(tmp_path)
     assert 'python -m pip install "moseq2-app==1.5.0"' in train_pca_gui().problem["title"]
+
+
+def test_the_notebook_shows_a_setting_no_step_reads_as_a_warning(tmp_path, raw_sessions, monkeypatch):
+    """The notebook's Extract step names a key of config.yaml no step reads among its run's warnings, as
+    ``moseq2 extract`` does on standard error."""
+    from extract_projects import small_project
+    from moseq2_app.notebook import extract
+    from moseq2_common.yaml import write_config
+
+    project = small_project(tmp_path / "project", raw_sessions, ("saline_example_0",))
+    data = read_yaml(str(project.config_file))
+    data["extract"]["fill_gaps"] = True
+    write_config(data, str(project.config_file))
+    monkeypatch.setattr("moseq2_extract.project.extract_recording", lambda *args, **kwargs: None)
+    monkeypatch.chdir(project.folder)
+
+    widget = extract()
+    widget.start()
+    run = widget.wait(120)
+
+    assert run["state"] == "finished", widget.problem
+    named = [line["text"] for line in widget.lines if line["kind"] == "warning" and "`fill_gaps`" in line["text"]]
+    assert len(named) >= 1 and "`extract`" in named[0], widget.lines

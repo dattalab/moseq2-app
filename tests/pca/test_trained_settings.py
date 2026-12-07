@@ -72,8 +72,7 @@ def project(tmp_path, monkeypatch):
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS}},
                str(root / "moseq2-project.yaml"))
-    set_pca(root, overwrite_pca_train=True, overwrite_pca_apply=True, dask_cache_path=str(tmp_path / "cache"),
-            **TRAINED)
+    set_pca(root, dask_cache_path=str(tmp_path / "cache"), **TRAINED)
     config = read_yaml(str(root / "config.yaml"))
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
@@ -185,7 +184,7 @@ def test_a_trained_setting_typed_for_train_pca_is_saved_so_the_later_steps_run(p
     monkeypatch.setattr(steps, "train_pca_wrapper", lambda sessions, config, *_: started.append(config) or {})
 
     result = moseq2(project, "train-pca", "--max-height", "90", "--min-height", "5", "--gaussfilter-space", "1.5",
-                    "1")
+                    "1", "--overwrite-pca-train", "true")
 
     assert result.exit_code == 0, result.output
     assert "will stop until" not in result.stderr

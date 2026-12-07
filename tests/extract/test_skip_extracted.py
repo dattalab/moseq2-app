@@ -77,7 +77,8 @@ def test_a_rerun_skips_finished_sessions_with_or_without_timestamps(extracted_pr
 
     assert (run.extracted, run.failed, run.jobs) == ([], {}, {})
     assert run.up_to_date == [f"{name}/depth.avi" for name in SESSIONS]
-    assert reporter.statuses == ["Extracted 0 of 0 recordings."], reporter.statuses
+    assert reporter.statuses == ["Nothing to extract: all 2 recordings are already extracted and up to date."], \
+        reporter.statuses
     assert reporter.warnings == []
     assert printed == ""
     assert not any("failed" in line or "No frame timestamps" in line for line in reporter.statuses)

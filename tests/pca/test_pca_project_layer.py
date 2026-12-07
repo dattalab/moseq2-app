@@ -134,6 +134,34 @@ def test_scores_and_changepoints_in_a_project_use_the_recorded_components(root):
     assert changepoints["notes"]["exclude"] == [YAK]
 
 
+def test_reading_the_sessions_leaves_other_threads_output_alone(root, monkeypatch, capsys):
+    """The lines reading the sessions gives become the step's status lines, and only those: something another
+    thread prints meanwhile (a notebook cell run while the step works in the background) reaches that thread's
+    own output."""
+    import threading
+
+    from moseq2_common import bookkeeping
+    from moseq2_common.report import reporting
+
+    read = bookkeeping.session_index
+
+    def session_index(project, **kwargs):
+        cell = threading.Thread(target=print, args=("another cell's output",))
+        cell.start()
+        cell.join()
+        return read(project, **kwargs)
+
+    monkeypatch.setattr(project_steps, "session_index", session_index)
+    reporter = CollectingReporter()
+
+    with reporting(reporter):
+        sessions = project_steps._sessions(Project.at(root))
+
+    assert [key for key, _ in sessions.pairs] == READ
+    assert reporter.statuses == [EXCLUDE_LINE]
+    assert "another cell's output" in capsys.readouterr().out
+
+
 # ------------------------------------------------------------------ an output that already exists
 
 
@@ -174,7 +202,7 @@ def train_pca_command_line(*args, cwd, input=None):
 
 @pytest.fixture
 def terminal(monkeypatch):
-    monkeypatch.setattr("moseq2_app.commands.pca.on_a_terminal", lambda: True)
+    monkeypatch.setattr("moseq2_app.cli.on_a_terminal", lambda: True)
 
 
 
