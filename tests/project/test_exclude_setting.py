@@ -1,13 +1,14 @@
 """``exclude`` is a setting of every step after extraction.
 
-Its default is the running project's ``config.yaml`` ``exclude``. For the model
-and analysis steps, a list typed for one run (``--exclude KEY``, repeatable, on
-the command line; ``exclude=`` on the step function) replaces that list for that
+Its default is the running project's ``config.yaml`` ``exclude``. For the
+analysis steps, a list typed for one run (``--exclude KEY``, repeatable, on the
+command line; ``exclude=`` on the step function) replaces that list for that
 run, and ``--no-exclude`` (``exclude=[]``) leaves no session out; typing both is
 an error saying to pick one. ``exclude=None`` means ``config.yaml``'s list. Each
 run prints one line naming the list it used, when the list is not empty or was
-typed, and the run's record names the sessions used. The PCA steps read
-``config.yaml``'s list only: a recording is left out of them in Setup.
+typed, and the run's record names the sessions used. The PCA steps and Fit
+model read ``config.yaml``'s list only: a recording is left out of them in
+Setup.
 
 A typed key that names no session stops the run, since a typo would otherwise
 quietly keep the session in.
@@ -218,31 +219,24 @@ def test_both_typed_is_an_error_saying_to_pick_one(project, viz):
     assert "index" not in calls
 
 
-@pytest.mark.parametrize("command, step", [("learn-model", "learn_model"), ("apply-model", "apply_model"),
-                                           ("kappa-scan", "kappa_scan")])
-def test_model_commands_take_exclude(command, step, project, monkeypatch):
-    import moseq2_model.cli as cli
+def test_fit_model_leaves_out_config_yaml_s_list(project, monkeypatch):
+    """``moseq2 fit-model`` fits the sessions ``config.yaml``'s ``exclude`` leaves in, and says which it left
+    out."""
+    from moseq2_app.cli import cli
+    from moseq2_model import project as model
+    from moseq2_model import steps
 
-    calls = {}
-    monkeypatch.setattr(cli.steps, step, lambda *args, **kwargs: calls.setdefault("kwargs", kwargs))
-    args = [command, *(["models/model.p"] if command == "apply-model" else []), "--exclude", CAT]
-    result = invoke(cli.cli, *args, cwd=project)
+    fitted = []
+    monkeypatch.setattr(steps, "fit_model", lambda *args, **kwargs: fitted.append(kwargs))
+    for name in ("_make_current", "_save_figures"):
+        monkeypatch.setattr(model, name, lambda *args: None)
+    monkeypatch.setattr(model, "closing_line", lambda *args: "")
+
+    result = invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project)
 
     assert result.exit_code == 0, result.output
-    assert keys(calls["kwargs"]["index"]) == [ANT, BEE]
-
-
-def test_kappa_scan_jobs_carry_a_typed_exclude(tmp_path):
-    from moseq2_model.util import create_command_strings
-
-    settings = {"cluster_type": "local", "ncpus": 0}
-    typed = create_command_strings("scores.h5", str(tmp_path / "a"), settings, [1000], exclude=[BEE, CAT])
-    none = create_command_strings("scores.h5", str(tmp_path / "b"), settings, [1000], exclude=[])
-    config = create_command_strings("scores.h5", str(tmp_path / "c"), settings, [1000])
-
-    assert f"--exclude {BEE} --exclude {CAT}" in typed
-    assert "--no-exclude" in none
-    assert "exclude" not in config
+    assert fitted[0]["sessions"] == ["uuid-b", "uuid-c"]
+    assert result.output.count("Leaving out") == 1 and ANT in result.output
 
 
 # ------------------------------------------------------------------ PCA
@@ -284,24 +278,25 @@ def test_train_pca_leaves_out_config_yaml_s_exclude(tmp_path, pca_wrapper):
 
 
 def test_the_record_names_the_sessions_used(project, monkeypatch):
-    import moseq2_model.steps as steps
-    from moseq2_common.bookkeeping import project_index
     from moseq2_common.project import Project
-    from moseq2_common.records import read_record
-    from moseq2_model.options import LearnModelOptions
+    from moseq2_common.records import read_record, write_record
+    from moseq2_model import project as model
+    from moseq2_model import steps
+    from reporting import CollectingReporter
 
-    def learn_model_wrapper(input_file, dest_file, settings):
-        Path(dest_file).write_bytes(b"model")
+    def fit_model(scores_file, output_file, opts, *, record, **kwargs):
+        Path(output_file).write_bytes(b"model")
+        write_record(output_file, record.finish({"files": [str(output_file)]}))
 
-    monkeypatch.setattr(steps, "learn_model_wrapper", learn_model_wrapper)
-    proj = Project.at(project)
-    write_session(project / "_pca" / "pca_scores.h5", "scores", "x/y", "2020")
-    steps.learn_model(str(project / "_pca" / "pca_scores.h5"), str(project / "models" / "fit.p"),
-                      LearnModelOptions(), index=project_index(proj), project=proj, exclude=[CAT])
+    monkeypatch.setattr(steps, "fit_model", fit_model)
+    monkeypatch.setattr(model, "_save_figures", lambda *args: None)
+    monkeypatch.setattr(model, "closing_line", lambda *args: "")
 
-    notes = read_record(project / "models" / "fit.p")["notes"]
-    assert notes["sessions"] == [ANT, BEE]
-    assert notes["exclude"] == [CAT]
+    model.fit_model(Project.at(project), settings={"target_duration": 0.4}, reporter=CollectingReporter())
+
+    notes = read_record(project / "models" / "model.p")["notes"]
+    assert notes["sessions"] == [BEE, CAT]
+    assert notes["exclude"] == [ANT]
 
 
 # ------------------------------------------------------------------ the progress display

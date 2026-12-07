@@ -157,8 +157,8 @@ def _figures_written(record, output_file, write, suffix=""):
 
 
 #: What to do about each kind of file an analysis step reads, when it is unusable.
-MODEL_ADVICE = ("Fit the model again (moseq2-model learn-model, or the notebook's modeling cell), or give the "
-                "path of a model file that exists.")
+MODEL_ADVICE = ("Fit the model again (`moseq2 fit-model`, or the notebook's Fit model step), or give the path of "
+                "a model file that exists.")
 CHANGEPOINTS_ADVICE = ("Compute the changepoints again (`moseq2 scores-and-changepoints`, or the notebook's "
                        "Scores and changepoints step), or give the changepoints file it wrote.")
 
@@ -187,8 +187,8 @@ def get_best_model(model_dir: str, cp_path: str, output_file: str | None,
     if not models_in(model_dir, opts.ext):
         raise InputError(
             f"get-best-model found no models in {os.path.abspath(model_dir)}: it compares the files ending in "
-            f".{opts.ext.lstrip('.')} there, as moseq2-model kappa-scan and learn-model write them. Give the folder "
-            "holding the fitted models (the OUTPUT_DIR given to kappa-scan), or set --ext to their extension."
+            f".{opts.ext.lstrip('.')} there, as `moseq2 fit-model` and `moseq2 standalone fit-model` write them. "
+            "Give the folder holding the fitted models, or set --ext to their extension."
         )
     record = _start("get-best-model", opts, None, model_dir, cp_path)
     found = {}

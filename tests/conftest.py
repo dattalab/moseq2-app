@@ -442,17 +442,15 @@ def changepoints(project, configured, scores):
     """The changepoints Scores and changepoints found with the scores.
 
     A model-free estimate of how long a behavioural unit lasts, computed from
-    the PC scores alone. Cell 19 scores a fitted model against it, which is
-    how a kappa is chosen, so this is the yardstick rather than an output.
+    the PC scores alone. Fit model aims for the median time between them, so
+    this is the yardstick rather than an output.
     """
     return scores.parent / "changepoints.h5"
 
 
-#: The model section's values cell 17 shows (it sets ``robust`` and ``nfolds``; the rest are the defaults
-#: config.yaml already holds).
+#: The model section the chain fits with: config.yaml's defaults, but 100 rounds rather than 300 and two folds, as
+#: 1.x's chain had them. ``kappa`` stays empty, so the fit finds kappa for the median time between the changepoints.
 MODEL_SETTINGS = {
-    "checkpoint_freq": -1,
-    "use_checkpoint": False,
     "npcs": 10,
     "max_states": 100,
     "robust": True,
@@ -460,19 +458,17 @@ MODEL_SETTINGS = {
     "separate_trans": False,
     "num_iter": 100,
     "kappa": None,
+    "target_duration": None,
     "hold_out": False,
     "nfolds": 2,
-    "cluster_type": "local",
-    "ncpus": 0,
 }
 
 
 @pytest.fixture(scope="session")
 def model_settings(project, configured, changepoints):
-    """Cell 17: choose how the model is fit.
+    """Choose how the model is fit: the ``model`` section of config.yaml, which Fit model reads.
 
-    Nothing is computed here. The cell writes the modelling parameters into
-    the configuration cell 18 reads. Returns the project folder.
+    Nothing is computed here. Returns the project folder.
     """
     from moseq2_app.util import update_config
 
@@ -483,42 +479,24 @@ def model_settings(project, configured, changepoints):
 
 @pytest.fixture(scope="session")
 def model(model_settings):
-    """Cell 18: fit the AR-HMM, into the project's ``models/model.p``.
+    """Fit model, as ``moseq2 fit-model`` runs it in the project folder: the robust AR-HMM, into the project's
+    ``models/model.p``, made the project's model.
 
-    The heaviest cell in the notebook. One fit, shared by the whole suite.
+    The heaviest step in the pipeline. One fit, shared by the whole suite.
     """
-    from moseq2_model.gui import learn_model_command
+    from click.testing import CliRunner
 
-    learn_model_command(str(model_settings))
-    return model_settings / "models" / "model.p"
+    from moseq2_app.cli import cli
 
-
-#: The kappa the second model is fit at, so cell 19 has a real choice to
-#: make. Well away from the first, whose kappa is the frame count.
-SECOND_KAPPA = 100
-
-
-@pytest.fixture(scope="session")
-def two_models(project, configured, model):
-    """A second model beside the first, fit at a different kappa.
-
-    Cell 19 picks the model whose syllable durations best match the
-    changepoints. With one model in the folder it has nothing to choose
-    between, so the chain fits a second at a kappa far from the first, which
-    is what a user comparing kappas would have.
-    """
-    from moseq2_app.util import update_config
-    from moseq2_model.gui import learn_model_command
-
-    second = model.parent / f"model_kappa_{SECOND_KAPPA}.p"
-    with update_config(str(configured), section="model") as config:
-        config["kappa"] = SECOND_KAPPA
+    before = os.getcwd()
+    os.chdir(model_settings)
     try:
-        learn_model_command(str(project), second.name)
+        result = CliRunner().invoke(cli, ["fit-model"], prog_name="moseq2")
     finally:
-        with update_config(str(configured), section="model") as config:
-            config["kappa"] = MODEL_SETTINGS["kappa"]
-    return {"model.p": model, second.name: second}
+        os.chdir(before)
+    if result.exit_code != 0:
+        raise RuntimeError(f"`moseq2 fit-model` exited {result.exit_code}: {result.output}") from result.exception
+    return model_settings / "models" / "model.p"
 
 
 @pytest.fixture(scope="session")

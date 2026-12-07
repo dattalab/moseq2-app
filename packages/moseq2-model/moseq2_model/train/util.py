@@ -1,284 +1,149 @@
-"""
-ARHMM utility functions
+"""ARHMM utility functions: the fitting loop, the labels, applying a model, whitening.
+
+``train_model`` runs a fit's rounds (Gibbs sweeps). After each one it measures
+the labels' median syllable length (``median_syllable_frames``) and, when the
+fit aims for a syllable length, multiplies kappa by that length over the
+median, so the next round's syllables move toward it. A round that leaves any
+of the model's parameters not a number (NaN) stops the fit (``FitNaNError``).
 """
 
 import numpy as np
-from tqdm.auto import tqdm
 from functools import partial
 from cytoolz import valmap, itemmap
 from collections import OrderedDict, defaultdict
 from jax_moseq.utils import check_for_nans
-from moseq2_model.util import save_arhmm_checkpoint, get_loglikelihoods
+from moseq2_common.errors import ExpectedError
+from moseq2_common.report import checkpoint, current, progress
+
+#: The progress bar of a fit's rounds, as the command line shows it (W31).
+FIT_BAR = "Fitting the model"
+
+#: How many rounds apart a fit says how long its syllables last (W32).
+REPORT_EVERY = 25
+
+#: What each of the model's parameters and states is, as a message names it.
+PARAMETER_WORDS = {
+    "Ab": "movement dynamics (Ab)",
+    "Q": "noise (Q)",
+    "nu": "noise tails (nu)",
+    "pi": "transition probabilities (pi)",
+    "betas": "syllable frequencies (betas)",
+    "z": "syllable labels (z)",
+    "tau": "frame weights (tau)",
+    "x": "scores (x)",
+}
+
+#: Where to report a fit that keeps stopping.
+ISSUES = "https://github.com/dattalab/moseq2-app/issues"
 
 
-class ModelNaNError(RuntimeError):
-    """The model held NaNs after a Gibbs sweep, so the fit was stopped.
+class FitNaNError(ExpectedError):
+    """A round of fitting left some of the model's parameters not numbers (NaN), so the fit stopped (W39).
 
-    The message is built from the attributes when it is read, so a caller that
-    knows more than ``train_model`` (``learn_model_wrapper`` knows the model
-    file that was not written) can set ``dest_file`` before re-raising.
+    ``round`` is the round that did it, ``total`` the rounds the fit was to run, ``parameter`` what went NaN in
+    words, and ``log`` where the fit's output is, for a report.
     """
 
-    def __init__(self, nan_messages, sweep, num_iter, last_checkpoint=None,
-                 dest_file=None):
-        super().__init__()
-        self.nan_messages = list(nan_messages)
-        self.sweep = sweep
-        self.num_iter = num_iter
-        self.last_checkpoint = last_checkpoint
-        self.dest_file = dest_file
+    def __init__(self, round, total, parameter, log=None):
+        self.round = round
+        self.total = total
+        self.parameter = parameter
+        self.log = log
+        where = log or "this command's output"
+        super().__init__(
+            f"The fit stopped at round {round} of {total}: the model's {parameter} stopped being numbers (NaN). "
+            "The model from before is kept.",
+            fix="run Extraction diagnostics and leave out any recording it flags, then fit again; if it stops at "
+                f"the same round, please report it at {ISSUES} with the fit's log, {where}.")
 
-    def __str__(self):
-        lines = [
-            f"The model fit stopped after sweep {self.sweep} of {self.num_iter}: "
-            "the model holds NaNs (values that are not a number) in:",
-        ]
-        lines += [f"  - {m}" for m in self.nan_messages]
-        lines += [
-            "Every later sweep would inherit them, so the fit cannot recover and "
-            "its syllables would be meaningless.",
-            "",
-            "No model file was written"
-            + (f" to {self.dest_file}." if self.dest_file else "."),
-        ]
-        if self.last_checkpoint is not None:
-            path, sweep = self.last_checkpoint
-            lines.append(
-                f"The last checkpoint, {path}, saved after sweep {sweep}, holds the "
-                "last state of this fit without NaNs."
-            )
-        else:
-            lines.append(
-                "No checkpoint of this fit was saved before the NaNs appeared "
-                "(checkpoint_freq, --checkpoint-freq on the command line, saves "
-                "one every that many sweeps)."
-            )
-        lines += [
-            "",
-            "This usually comes from the data: sessions with long stretches where "
-            "the mouse is missing from the frame or still, which the extraction "
-            "notebook's \"[OPTIONAL] Run Extraction Validation Tests\" cell can flag, "
-            "or sessions where the mouse was absorbed into the background image and "
-            "barely appears in the extraction.",
-            "What to do: check those sessions' extractions (that cell and each "
-            "session's extraction movie), leave out the bad ones by removing their "
-            "entries from the index file (moseq2-index.yaml; learn-model reads it "
-            "only when given -i), then fit again.",
-        ]
-        return "\n".join(lines)
+    def with_log(self, log):
+        """The same error, naming ``log`` as the fit's log."""
+        return FitNaNError(self.round, self.total, self.parameter, log=log)
 
 
-def _leaf(tree, path):
-    for key in path:
-        tree = tree[key]
-    return tree
+def _parameter(path):
+    """A NaN's place in the model (``("params", "Ab")``) in words."""
+    name = str(path[-1]) if path else "state"
+    return PARAMETER_WORDS.get(name, name)
 
 
-def check_model_for_nans(model, sweep, num_iter, last_checkpoint=None):
-    """Raise ``ModelNaNError`` if the backend's model state holds any NaN.
+def check_model_for_nans(model, sweep, num_iter):
+    """Raise ``FitNaNError`` if the backend's model state holds any NaN after round ``sweep`` of ``num_iter``.
 
-    Runs ``jax_moseq.utils.check_for_nans`` on the jax-moseq model dictionary,
-    the same check keypoint-moseq makes after each resampling step. A model
-    without a ``model_dict`` (a stand-in in a test) is not checked. For a
-    per-session state array (first axis one entry per session, such as the
-    robust model's ``states/tau``) the message names the sessions holding NaNs.
+    Runs ``jax_moseq.utils.check_for_nans`` on the jax-moseq model dictionary, the same check keypoint-moseq
+    makes after each resampling step. A model without a ``model_dict`` (a stand-in in a test) is not checked.
     """
     state = getattr(model, "model_dict", None)
     if state is None:
         return
-    any_nans, nan_info, messages = check_for_nans(state)
+    any_nans, nan_info, _ = check_for_nans(state)
     if not any_nans:
         return
-
-    sessions = list(getattr(model, "_session_order", []))
-    detailed = []
-    for (path, _), message in zip(nan_info, messages):
-        value = _leaf(state, path)
-        if path and path[0] == "states" and sessions and value.shape[0] == len(sessions):
-            per_session = np.isnan(np.asarray(value)).reshape(len(sessions), -1).sum(1)
-            named = [f"{sessions[i]} ({n})" for i, n in enumerate(per_session) if n]
-            message += (", in session " if len(named) == 1 else ", in sessions ") + ", ".join(named)
-        detailed.append(message)
-    raise ModelNaNError(detailed, sweep, num_iter, last_checkpoint)
+    names = list(dict.fromkeys(_parameter(path) for path, _ in nan_info))
+    raise FitNaNError(sweep, num_iter, " and ".join(names) if len(names) < 3 else ", ".join(names))
 
 
-def train_model(
-    model,
-    num_iter=100,
-    checkpoint_freq=None,
-    checkpoint_file=None,
-    start=0,
-    progress_kwargs={},
-    train_data=None,
-    val_data=None,
-    separate_trans=False,
-    groups=None,
-    verbose=False,
-    check_every=2,
-    last_checkpoint=None,
-):
+def median_syllable_frames(model):
+    """The median length, in frames, of the runs of one label in the model's current labels.
+
+    Labels follow ``get_labels_from_model``: the ``nlags`` leading frames of every session carry -5. Rows the fit
+    left out (a frame or one of its lags was NaN) also count as -5 here, and every run of a label below 0 is
+    dropped. A model without per-session labels (a stand-in in a test) gives its ``median_frames``.
     """
-    Train ARHMM for inputted number of iterations.
+    if not hasattr(model, "_valid"):
+        return float(model.median_frames)
+    z = np.asarray(model.model_dict["states"]["z"])
+    runs = []
+    for i, n in enumerate(model._lengths):
+        seq = z[i, :n].astype(np.int64)
+        seq[~model._valid[i, :n]] = -5
+        seq = np.concatenate([np.full(model.nlags, -5), seq])
+        change = np.flatnonzero(np.diff(seq) != 0) + 1
+        starts = np.concatenate([[0], change])
+        ends = np.concatenate([change, [seq.size]])
+        keep = seq[starts] >= 0
+        runs.append((ends - starts)[keep])
+    runs = np.concatenate(runs) if runs else np.array([])
+    return float(np.median(runs)) if runs.size else float("nan")
 
-    Args:
-    model (ARHMM): model object to train
-    num_iter (int): total number of resampling iterations
-    checkpoint_freq (int): frequency (iterations) to save a checkpoint of the model
-    checkpoint_file (str): path to save new checkpoint file
-    start (int): starting iteration index used to resume modeling. Default is 0
-    progress_kwargs (dict): keyword arguments for progress bar
-    train_data (OrderedDict): dict of training data used for getting log-likelihods if verbose is True
-    val_data (OrderedDict): dict of validation data used for getting validation log-likelihoods if verbose is True.
-    separate_trans (bool): use separated transition matrices for each group
-    groups (list): list of groups included in modeling used for getting log-likelihoods if verbose is True
-    verbose (bool): get log-likelihoods at `check_every` interval
-    check_every (int): frequency (iterations) to record model training/validation log-likelihoods during training
-    last_checkpoint (tuple or None): (path, sweep) of the checkpoint the fit resumed from, named if the model goes NaN
 
-    Returns:
-    model (ARHMM): trained model.
-    log_likelihood (list): list of training log-likelihoods per session after modeling.
-    labels (list): list of labels predicted per session after modeling.
-    iter_lls (list): list of training log-likelihoods for each `check_every` iteration.
-    iter_holls (list): list of held-out log-likelihoods for each `check_every` iteration.
-    interrupt (bool): flag to notify the caller of this function if a keyboard interrupt happened
+def round_line(i, n, median_frames, fps, target_frames=None):
+    """What a fit says every ``REPORT_EVERY`` rounds (W32)."""
+    line = f"Round {i} of {n}: syllables last {median_frames / fps:.2f} s at the median"
+    if target_frames is None:
+        return line + "."
+    return line + f", aiming for {target_frames / fps:.2f} s."
 
-    Raises:
-    ModelNaNError: the model held NaNs after a sweep. The progress bar is closed
-        and nothing more is fitted; checkpoints already written stay.
+
+def train_model(model, num_iter=300, *, target_frames=None, fps=30.0, report_every=REPORT_EVERY):
+    """Run ``num_iter`` rounds of fitting on ``model``, aiming its syllables at ``target_frames`` frames.
+
+    After each round the labels' median syllable length is measured (``median_syllable_frames``); with
+    ``target_frames``, kappa is then multiplied by ``target_frames`` over that median for the next round, and
+    without it kappa stays as it is. Every round advances the bar ``FIT_BAR`` and checks whether the person asked
+    the fit to stop (``moseq2_common.report.checkpoint``); every ``report_every`` rounds a status line says how
+    long syllables last (``round_line``, at ``fps`` frames a second). A round that leaves a NaN in the model raises
+    ``FitNaNError`` and nothing more is fitted.
+
+    Returns ``(model, log_likelihood, labels, kappa_history, median_history)``: the kappa each round ran with and
+    the median syllable length, in frames, it gave.
     """
-
-    # Checkpointing boolean
-    checkpoint = checkpoint_freq is not None
-
-    iter_lls, iter_holls = [], []
-
-    progress = tqdm(range(start, num_iter), **progress_kwargs, desc="Training ARHMM")
-    for itr in progress:
-        # Resample states, and gracefully return in case of a keyboard interrupt
-        try:
-            # Positive-definiteness of the residual covariance is maintained by
-            # boosting the diagonal before inversion inside the observation
-            # distribution, rather than by writing a data-dependent ridge back
-            # into the prior term between iterations.
+    kappa_history, median_history = [], []
+    with progress(FIT_BAR, num_iter, unit="rounds") as bar:
+        for itr in range(num_iter):
+            checkpoint()
+            kappa = float(model.kappa)
             model.resample_model()
-        except KeyboardInterrupt:
-            print("Training manually interrupted.")
-            print("Returning and saving current iteration of model. ")
-            return (
-                model,
-                model.log_likelihood(),
-                get_labels_from_model(model),
-                iter_lls,
-                iter_holls,
-                True,
-            )
-
-        # JAX does not raise when a sweep goes numerically wrong; NaNs spread
-        # into every later sweep and would be saved with the model.
-        try:
-            check_model_for_nans(model, itr + 1, num_iter, last_checkpoint)
-        except ModelNaNError:
-            progress.close()
-            raise
-
-        summ_stats = {
-            "model": model,
-            "groups": groups,
-            "train_data": train_data,
-            "val_data": val_data,
-            "separate_trans": separate_trans,
-        }
-
-        if verbose and ((itr + 1) % check_every == 0):
-            # Compute and save iteration training and validation log-likelihoods
-            train_ll, ho_ll = get_model_summary(**summ_stats)
-            iter_lls.append(train_ll)
-            if ho_ll is not None:
-                iter_holls.append(ho_ll)
-
-        # checkpoint if needed
-        if checkpoint and ((itr + 1) % checkpoint_freq == 0):
-            last_checkpoint = (
-                training_checkpoint(model, itr, checkpoint_file), itr + 1)
-
-    return (
-        model,
-        model.log_likelihood(),
-        get_labels_from_model(model),
-        iter_lls,
-        iter_holls,
-        False,
-    )
-
-
-def training_checkpoint(model, itr, checkpoint_file):
-    """
-    Format the model checkpoint filename and save the model checkpoint
-
-    Args:
-    model (ARHMM): Model object being trained.
-    itr (itr): Current modeling iteration.
-    checkpoint_file (str): Model checkpoint filename.
-
-    Returns:
-    checkpoint_file (str): path the checkpoint was written to.
-    """
-
-    # Pack the data to save in checkpoint
-    save_data = {
-        "iter": itr + 1,
-        "model": model,
-        "log_likelihoods": model.log_likelihood(),
-        "labels": get_labels_from_model(model),
-    }
-
-    # Format checkpoint filename
-    checkpoint_file = f"{checkpoint_file}-checkpoint_{itr}.arhmm"
-
-    # Save checkpoint
-    save_arhmm_checkpoint(checkpoint_file, save_data)
-    return checkpoint_file
-
-
-def get_model_summary(model, groups, train_data, val_data, separate_trans):
-    """
-    Compute log-likelihood of train_data and val_data (if not None) when verbose is True.
-
-    Args:
-    model (ARHMM): model to compute log-likelihoods.
-    groups (list): list of session group names.
-    train_data (OrderedDict): Ordered dict of training data
-    val_data: (OrderedDict or None): Ordered dict of validation/held-out data
-    separate_trans (bool): boolean flag that indicates whether to separate log-likelihoods for each group.
-
-    Returns:
-    train_ll (float): normalized average training log-likelihoods across all recording sessions.
-    val_ll (float): normalized average held-out log-likelihood across all recording sessions.
-    """
-    # Get train and validation groups
-    if groups is not None:
-        train_groups, val_groups = groups
-    else:
-        # if there are no groups, separate trans cannot be True
-        separate_trans = False
-        train_groups, val_groups = None, None
-
-    # Compute normalized log-likelihoods for each session
-    train_ll = get_loglikelihoods(
-        model, train_data, train_groups, separate_trans, normalize=True
-    )
-
-    # return early if there is no validation data
-    if val_data is None:
-        return np.mean(train_ll), None
-
-    # Get iteration heldout/validation log-likelihood values
-    val_ll = get_loglikelihoods(
-        model, val_data, val_groups, separate_trans, normalize=True
-    )
-
-    return np.mean(train_ll), np.mean(val_ll)
+            check_model_for_nans(model, itr + 1, num_iter)
+            median = median_syllable_frames(model)
+            kappa_history.append(kappa)
+            median_history.append(median)
+            if target_frames is not None and itr + 1 < num_iter and np.isfinite(median) and median > 0:
+                model.set_kappa(kappa * target_frames / median)
+            bar.advance()
+            if (itr + 1) % report_every == 0 or itr + 1 == num_iter:
+                current().status(round_line(itr + 1, num_iter, median, fps, target_frames))
+    return model, model.log_likelihood(), get_labels_from_model(model), kappa_history, median_history
 
 
 def get_labels_from_model(model):

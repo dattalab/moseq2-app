@@ -103,8 +103,8 @@ def _argument(name, missing, default):
 def _model(what, name="model-fit"):
     """A command's fitted-model argument, ``what`` saying what the command does with it; the project's current
     model when left out."""
-    return _argument(name, f"the fitted model {what}, the .p file learn-model writes (models/model.p in a project, "
-                           "or the model get-best-model picked).", PROJECT_MODEL)
+    return _argument(name, f"the fitted model {what}, the .p file `moseq2 fit-model` writes (models/model.p, the "
+                           "project's model, in a project).", PROJECT_MODEL)
 
 
 def _output_file(name, help=None):
@@ -139,11 +139,10 @@ def add_group(ctx, **_):
 @click_options(BestModelOptions,
                order=("model_dir", "cp_path", "output_file", "plot_all", "ext", "objective", "project_file"),
                others={"model_dir": _argument("model-dir",
-                                              "the folder holding the models to compare, the OUTPUT_DIR given to "
-                                              "moseq2-model kappa-scan (models in the project folder, where the "
-                                              "notebook writes them).",
-                                              in_project("models", make="Run `moseq2-model kappa-scan` in the "
-                                                                        "project folder to fit models there.")),
+                                              "the folder holding the models to compare (models in the project "
+                                              "folder, where `moseq2 fit-model` writes them).",
+                                              in_project("models", make="Run `moseq2 fit-model` in the project "
+                                                                        "folder to fit a model there.")),
                        "cp_path": _argument("cp-path", "the changepoints file `moseq2 scores-and-changepoints` "
                                                        "writes (_pca/changepoints.h5 in a project).",
                                             PROJECT_CHANGEPOINTS),

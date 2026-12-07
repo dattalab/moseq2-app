@@ -23,7 +23,7 @@ from moseq2_common import options
 
 HELPERS = ["command_settings"]
 COPIED_NAMES = ["_read_config_file", "read_config_option", *HELPERS]
-PACKAGES = ["moseq2_app", "moseq2_model", "moseq2_viz"]
+PACKAGES = ["moseq2_app", "moseq2_viz"]
 
 
 def command_sources():
@@ -41,7 +41,7 @@ def test_helper_lives_in_moseq2_common_options(name):
 def test_the_command_modules_are_read():
     names = {f"{path.parent.name}/{path.name}" for path in command_sources()}
     assert {"moseq2_app/cli.py", "commands/extract.py", "commands/pca.py", "commands/arena.py",
-            "commands/setup.py", "commands/diagnostics.py"} <= names
+            "commands/setup.py", "commands/diagnostics.py", "commands/model.py"} <= names
 
 
 @pytest.mark.parametrize("path", command_sources(), ids=lambda p: f"{p.parent.name}/{p.name}")

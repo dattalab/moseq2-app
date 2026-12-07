@@ -1,10 +1,11 @@
-"""What ``learn-model`` says about a model path it cannot write.
+"""What fitting and labelling say about an output path they cannot write.
 
-Before anything is loaded or fitted, ``learn_model_wrapper`` checks that the
-model file's extension is one ``save_dict`` can write (``.p``, ``.pkl``,
-``.z``, ``.mat``, ``.h5``) and that its folder is writable. Both stop with an
-error naming the path, what was found and what to do, and both hold under
-``python -O``, which strips ``assert`` statements.
+Before anything is loaded or fitted, ``moseq2_model.steps.fit_model`` and
+``apply_model`` check that the output file's extension is one ``save_dict``
+can write (``.p``, ``.pkl``, ``.z``, ``.mat``, ``.h5``) and that its folder is
+writable (``moseq2_model.helpers.wrappers.prepare_output_file``). Both stop
+with an error naming the path, what was found and what to do, and both hold
+under ``python -O``, which strips ``assert`` statements.
 """
 
 from __future__ import annotations
@@ -15,16 +16,28 @@ import sys
 
 import pytest
 
-from moseq2_model.helpers.wrappers import learn_model_wrapper
+from model_projects import write_scores
 
 ACCEPTED = ".p, .pkl, .z, .mat, .h5"
 
 
+@pytest.fixture
+def scores(tmp_path):
+    return write_scores(tmp_path / "pca_scores.h5", ["a"])
+
+
+def fit(scores, dest):
+    from moseq2_model import steps
+    from moseq2_model.options import FitOptions
+
+    return steps.fit_model(scores, dest, FitOptions(), target_frames=10)
+
+
 @pytest.mark.parametrize("name, found", [("model.txt", "'.txt'"), ("model", "no extension")])
-def test_an_unknown_extension_names_the_path_and_the_accepted_ones(tmp_path, name, found):
+def test_an_unknown_extension_names_the_path_and_the_accepted_ones(tmp_path, scores, name, found):
     dest = tmp_path / name
     with pytest.raises(ValueError) as raised:
-        learn_model_wrapper("unused_scores.h5", str(dest), {})
+        fit(scores, dest)
     message = str(raised.value)
     assert str(dest) in message
     assert found in message
@@ -36,8 +49,8 @@ def test_an_unknown_extension_names_the_path_and_the_accepted_ones(tmp_path, nam
 def test_the_extension_check_survives_python_O(tmp_path):
     dest = tmp_path / "model.txt"
     code = (
-        "from moseq2_model.helpers.wrappers import learn_model_wrapper\n"
-        f"learn_model_wrapper('unused_scores.h5', {str(dest)!r}, {{}})\n"
+        "from moseq2_model.helpers.wrappers import prepare_output_file\n"
+        f"prepare_output_file({str(dest)!r})\n"
     )
     result = subprocess.run([sys.executable, "-O", "-c", code], capture_output=True, text=True)
     assert result.returncode != 0
@@ -49,13 +62,13 @@ def test_the_extension_check_survives_python_O(tmp_path):
 @pytest.mark.skipif(os.name == "nt",
                     reason="on Windows the read-only attribute does not stop files being "
                            "created in a folder, so there is no unwritable folder to name")
-def test_an_unwritable_folder_is_named(tmp_path):
+def test_an_unwritable_folder_is_named(tmp_path, scores):
     folder = tmp_path / "locked"
     folder.mkdir()
     folder.chmod(0o555)
     try:
         with pytest.raises(PermissionError) as raised:
-            learn_model_wrapper("unused_scores.h5", str(folder / "model.p"), {})
+            fit(scores, folder / "model.p")
     finally:
         folder.chmod(0o755)
     message = str(raised.value)
@@ -63,9 +76,12 @@ def test_an_unwritable_folder_is_named(tmp_path):
     assert "permission" in message.lower()
 
 
-def test_apply_model_checks_its_output_file_the_same_way(tmp_path):
-    from moseq2_model.helpers.wrappers import apply_model_wrapper
+def test_apply_model_checks_its_output_file_the_same_way(tmp_path, scores):
+    from moseq2_model import steps
+    from moseq2_model.options import ApplyOptions
 
+    model = tmp_path / "model.p"
+    model.write_bytes(b"a model, unread: the output is checked first")
     dest = tmp_path / "applied.txt"
     with pytest.raises(ValueError, match=r"has '\.txt'.*\.p, \.pkl, \.z, \.mat, \.h5"):
-        apply_model_wrapper("unused_model.p", "unused_scores.h5", str(dest), {})
+        steps.apply_model(model, scores, dest, ApplyOptions())

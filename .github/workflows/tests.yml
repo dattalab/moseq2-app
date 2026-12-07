@@ -208,7 +208,6 @@ jobs:
       - name: Start every command-line tool
         run: |
           moseq2 --version
-          moseq2-model --version
           moseq2-viz --version
           python -c "import moseq2_app"
 

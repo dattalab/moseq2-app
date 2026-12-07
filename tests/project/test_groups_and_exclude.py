@@ -4,12 +4,12 @@ A session's group is a setting, in ``config.yaml``'s ``groups``, and the
 analysis uses the groups as they are now. A model keeps the groups it was fit
 with, so the analysis names each session whose group has changed since the fit;
 a model fit with a separate transition matrix per group keeps using its
-fit-time groups for its transition analysis, and says so. Applying a model gives
-each session its group from ``config.yaml`` on both front ends (1.5.0's notebook
-applied without the groups, numbering the sessions instead). A session listed
-under ``exclude`` is left out of every step after extraction, with one line
-naming it, and a session that ``groups``, ``exclude`` or ``session_config.yaml``
-names but the project does not have is a warning naming the file.
+fit-time groups for its transition analysis, and says so. Applying a model
+labels each session with the group it is given (1.5.0's notebook applied
+without the groups, numbering the sessions instead). A session listed under
+``exclude`` is left out of every step after extraction, with one line naming
+it, and a session that ``groups``, ``exclude`` or ``session_config.yaml`` names
+but the project does not have is a warning naming the file.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_yaml
+from reporting import CollectingReporter
 
 #: Each session: its key (the recording's path in the project), its uuid, its frame count and its group.
 SESSIONS = (
@@ -37,7 +38,7 @@ GROUPS = {key: group for key, _, _, group in SESSIONS}
 
 def write_config(root, **top_level):
     """``config.yaml`` with a short fit in its ``model`` section and ``top_level`` (``groups``, ``exclude``)."""
-    write_yaml({"camera_type": "auto", "model": {"num_iter": 2, "progressbar": False, "kappa": 1000.0},
+    write_yaml({"camera_type": "auto", "model": {"num_iter": 2, "kappa": 1000.0},
                 **top_level}, str(root / "config.yaml"))
 
 
@@ -60,16 +61,17 @@ def project(tmp_path):
     return root
 
 
-def fit(root, name="model.p", **settings):
-    """Fit a model in the project through the notebook's modeling function; the model's path."""
-    from moseq2_model.gui import learn_model_command
+def fit(root, reporter=None, **settings):
+    """Fit model in the project, as both front ends run it, with ``settings`` in config.yaml's ``model`` section;
+    the model's path."""
+    from moseq2_common.project import Project
+    from moseq2_model.project import fit_model
 
     config = read_yaml(str(root / "config.yaml"))
     config["model"].update(settings)
     write_yaml(config, str(root / "config.yaml"))
-    np.random.seed(0)
-    learn_model_command(str(root), name)
-    return root / "models" / name
+    fit_model(Project.at(root), reporter=reporter or CollectingReporter())
+    return root / "models" / "model.p"
 
 
 def printed(call, *args, **kwargs):
@@ -114,14 +116,17 @@ def plot_transitions(root, model):
     return printed(run)
 
 
-def test_notebook_apply_model_gives_each_session_its_group(project):
-    from moseq2_model.gui import apply_model_command
+def test_apply_model_gives_each_session_its_group(project):
+    from moseq2_model import steps
+    from moseq2_model.options import ApplyOptions
 
     model = fit(project)
-    apply_model_command(str(project), str(model), "applied.p")
+    groups = {uuid: group for _, uuid, _, group in SESSIONS}
+    applied = project / "applied_models" / "applied.p"
+    steps.apply_model(model, project / "_pca" / "pca_scores.h5", applied, ApplyOptions(), groups=groups,
+                      reporter=CollectingReporter())
 
-    applied = joblib.load(project / "applied_models" / "applied.p")
-    assert applied["metadata"]["groups"] == {uuid: group for _, uuid, _, group in SESSIONS}
+    assert joblib.load(applied)["metadata"]["groups"] == groups
 
 
 def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, transition_groups):
@@ -151,22 +156,17 @@ def test_a_separate_transition_model_uses_its_fit_time_groups(project, transitio
 def test_an_excluded_session_is_left_out_and_named(project):
     from moseq2_common.bookkeeping import session_index
     from moseq2_common.project import Project
-    from moseq2_model.gui import apply_model_command
 
     left_out = SESSIONS[3][0]
     write_config(project, groups=dict(GROUPS), exclude=[left_out])
     note = f"Leaving out the 1 sessions unticked in Setup's recording list: {left_out}."
 
-    output = printed(fit, project)
+    reporter = CollectingReporter()
+    fit(project, reporter)
     model = joblib.load(project / "models" / "model.p")
     assert "uuid-3" not in model["keys"]
     assert sorted(model["keys"]) == ["uuid-0", "uuid-1", "uuid-2"]
-    assert output.count(note) == 1
-
-    output = printed(apply_model_command, str(project), str(project / "models" / "model.p"), "applied.p")
-    applied = joblib.load(project / "applied_models" / "applied.p")
-    assert sorted(applied["keys"]) == ["uuid-0", "uuid-1", "uuid-2"]
-    assert output.count(note) == 1
+    assert reporter.statuses.count(note) == 1
 
     assert [f["key"] for f in session_index(Project.at(project))["files"]].count(left_out) == 0
 

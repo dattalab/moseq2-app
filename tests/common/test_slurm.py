@@ -1,11 +1,10 @@
-"""The SLURM options and the sbatch line, in one place.
+"""The sbatch line, in one place, and what a step's cluster job asks for.
 
-``SlurmOptions`` holds the seven SLURM options ``kappa-scan`` takes, with its
-``--get-cmd`` default, and ``sbatch_command`` writes the line ``kappa-scan``
-writes and ``moseq2 extract`` runs, the job's command quoted as ``--wrap``'s one
-argument. Where extraction runs, on a cluster included, is its
-``computing.extract`` block, and on a cluster ``moseq2 extract`` always says
-each job it submits.
+``sbatch_command`` writes the line ``moseq2 extract`` and ``moseq2 fit-model``
+run, the job's command quoted as ``--wrap``'s one argument, with
+``--gres=gpu:N`` when the job asks for GPUs. Where each step runs, on a cluster
+included, is its ``computing`` block; on a cluster ``moseq2 extract`` always
+says each job it submits.
 """
 
 from __future__ import annotations
@@ -13,8 +12,7 @@ from __future__ import annotations
 
 from click.testing import CliRunner
 
-import moseq2_model.cli as model_cli
-from moseq2_common.slurm import SlurmOptions, sbatch_command
+from moseq2_common.slurm import sbatch_command
 from moseq2_common.yaml import read_yaml, write_yaml
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -27,83 +25,39 @@ def test_sbatch_command_matches_batch_extracts_line():
     )
 
 
-def test_sbatch_command_matches_kappa_scans_line():
-    assert sbatch_command("moseq2-model learn-model s.h5 m.p --kappa 10", ncpus=8, memory="5GB",
-                          partition="short", wall_time="3:00:00", prefix="module load x; ") == (
-        "sbatch -c 8 --mem=5GB -p short -t 3:00:00 "
-        "--wrap 'module load x; moseq2-model learn-model s.h5 m.p --kappa 10'"
+def test_sbatch_command_asks_for_the_gpus_a_fit_asks_for():
+    assert sbatch_command("python -m moseq2_app run-job models/fit-job.yaml; ", ncpus=8, memory="16GB",
+                          partition="gpu", wall_time="2:00:00", prefix="module load x; ", gpus=1) == (
+        "sbatch -c 8 --mem=16GB -p gpu -t 2:00:00 --gres=gpu:1 "
+        "--wrap 'module load x; python -m moseq2_app run-job models/fit-job.yaml; '"
     )
 
 
-def test_slurm_options_declare_the_shared_seven():
-    assert SlurmOptions().as_dict() == {
-        "cluster_type": "local", "prefix": "", "memory": "5GB",
-        "wall_time": "3:00:00", "partition": "short", "get_cmd": True, "run_cmd": False,
-    }
+def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):
+    """A fit's job asks for what an extraction job asks for, 16GB and a time set from its work, and no GPU.
 
-
-def test_kappa_scan_jobs_request_15gb_and_6_hours_by_default(tmp_path, monkeypatch):
-    """kappa-scan's jobs request what the notebook's scan requested in 1.5.0; extraction's 16GB and auto.
-
-    ``auto`` gives each extraction job three times its recording's length, at
-    least an hour.
-
-    In 1.5.0 the notebook's kappa-scan jobs took ``memory`` and ``wall_time``
-    from PCA's settings in the flat config.yaml (15GB, 06:00:00). The model
-    section declares those as its own defaults, on the command line, in the
-    notebook and in the config.yaml ``moseq2 setup`` writes.
+    ``auto`` gives a fit's job three times what its frames take for its rounds,
+    at least an hour (``moseq2_model.options.wall_time_hours``). The model
+    section holds none of it: ``moseq2 setup`` writes it into the
+    ``computing.fit-model`` block.
     """
-    from moseq2_extract.options import ExtractComputing
-    from moseq2_model.options import KappaScanOptions
-
-    assert (KappaScanOptions().memory, KappaScanOptions().wall_time) == ("15GB", "06:00:00")
-    assert (ExtractComputing().memory, ExtractComputing().wall_time) == ("16GB", "auto")
-
-    seen = {}
-    monkeypatch.setattr(model_cli.steps, "kappa_scan",
-                        lambda input_file, output_dir, opts, **_: seen.setdefault("opts", opts))
-    monkeypatch.chdir(tmp_path)
-    scores = tmp_path / "pca_scores.h5"
-    scores.touch()
-    result = CliRunner().invoke(model_cli.cli, ["kappa-scan", str(scores), str(tmp_path / "models"),
-                                                "--cluster-type", "slurm"], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-    assert (seen["opts"].memory, seen["opts"].wall_time) == ("15GB", "06:00:00")
-
     from moseq2_app.cli import cli
+    from moseq2_extract.options import ExtractComputing
+    from moseq2_model.options import FitComputing, wall_time_hours
 
+    assert (FitComputing().memory, FitComputing().wall_time, FitComputing().gpus) == ("16GB", "auto", 0)
+    assert (ExtractComputing().memory, ExtractComputing().wall_time) == ("16GB", "auto")
+    # the walkthrough's 719,372 frames take 22 s a round: 300 rounds are 1.8 hours, three times that 5.5
+    assert (wall_time_hours(719_372, 300), wall_time_hours(600, 3)) == (6, 1)
+
+    monkeypatch.chdir(tmp_path)
     config = tmp_path / "config.yaml"
     result = CliRunner().invoke(cli, ["setup"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     written = read_yaml(str(config))
-    assert (written["model"]["memory"], written["model"]["wall_time"]) == ("15GB", "06:00:00")
-    computing = written["computing"]["extract"]
-    assert (computing["memory"], computing["wall_time"]) == ("16GB", "auto")
-    assert "memory" not in written["extract"] and "wall_time" not in written["extract"]
-
-
-def _kappa_scan(tmp_path, monkeypatch, args):
-    """``kappa-scan``'s ``get_cmd``, with the step replaced by a stand-in."""
-    seen = {}
-    monkeypatch.setattr(model_cli.steps, "kappa_scan",
-                        lambda input_file, output_dir, opts, **_: seen.setdefault("opts", opts))
-    scores = tmp_path / "pca_scores.h5"
-    scores.touch()
-    result = CliRunner().invoke(model_cli.cli, ["kappa-scan", str(scores), str(tmp_path / "models"),
-                                                "--cluster-type", "slurm", *args], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-    return seen["opts"].get_cmd
-
-
-def test_kappa_scan_lists_its_commands_by_default(tmp_path, monkeypatch):
-    """``kappa-scan`` prints the commands it writes unless told not to.
-
-    In 1.5.0 ``kappa-scan`` printed them only with ``--get-cmd``, while the
-    notebook's scan always did.
-    """
-    assert _kappa_scan(tmp_path, monkeypatch, []) is True
-    assert _kappa_scan(tmp_path, monkeypatch, ["--get-cmd"]) is True
-    assert _kappa_scan(tmp_path, monkeypatch, ["--no-get-cmd"]) is False
+    computing = written["computing"]["fit-model"]
+    assert (computing["memory"], computing["wall_time"], computing["gpus"]) == ("16GB", "auto", 0)
+    assert "memory" not in written["model"] and "wall_time" not in written["model"]
 
 
 def test_moseq2_extract_always_says_each_job_it_submits(tmp_path, monkeypatch, fake_slurm):

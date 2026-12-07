@@ -2,15 +2,15 @@
 
 ``moseq2 extract`` with ``computing.extract.cluster_type: slurm`` submits one
 job per recording and records its ``sbatch`` line beside the session's outputs
-(``extract-submitted.yaml``); ``kappa-scan`` with ``cluster_type: slurm`` writes
-one ``sbatch`` line per fit into a script. Each job runs its step from a
-settings file of its own (``moseq2_common.slurm.job_settings_file``): a
-session's in its folder in ``aggregate_results/``, which ``moseq2 run-job``
-reads, and a kappa-scan fit's beside its model, passed as ``--config-file``. The file holds the step's
+(``extract-submitted.yaml``); ``moseq2 fit-model`` with
+``computing.fit-model.cluster_type: slurm`` submits one job. Each job runs its
+step from a settings file of its own (``moseq2_common.slurm.job_settings_file``),
+which ``moseq2 run-job`` reads: a session's in its folder in
+``aggregate_results/``, and a fit's in ``models/``. The file holds the step's
 settings in ``config.yaml``'s shape and a ``job:`` block naming the project and
 the session (with the uuid the submitter gave it, its recording and the cores
-the job asks for) or the model, so a later edit to ``config.yaml`` does not
-change a queued job. Every path in a ``--wrap`` command is quoted for the
+the job asks for) or the fit's recordings, so a later edit to ``config.yaml``
+does not change a queued job. Every path in a ``--wrap`` command is quoted for the
 shell, so a project under ``C:\\Users\\Jane Doe\\OneDrive`` or
 ``/home/jane doe`` reaches the job whole.
 
@@ -141,17 +141,10 @@ def test_slurm_commands_quote_paths_with_spaces(project, received, tmp_path):
     assert _wrapped(line) == ["module", "load", "x", ";", WINDOWS_PYTHON, "-m", "moseq2_app", "run-job", windows,
                               ";"]
 
-    from moseq2_model.util import create_command_strings
-
-    scores = "\\".join([WINDOWS_PROJECT, "_pca", "pca_scores.h5"])
-    models = tmp_path / "jane doe" / "models"
-    config = dict(npcs=10, num_iter=50, index=None, separate_trans=False, robust=False, e_step=False,
-                  hold_out=False, max_states=20, ncpus=0, cluster_type="slurm", memory="5GB", partition="short",
-                  wall_time="3:00:00", prefix="")
-    line = create_command_strings(scores, str(models), config, [100]).splitlines()[-1]
-    words = _wrapped(line)
-    assert words[:4] == ["moseq2-model", "learn-model", scores, str(models / "model-000-100.p")]
-    assert Path(words[words.index("--config-file") + 1]) == slurm.job_settings_file(models, "model-000-100")
+    fit_job = "\\".join([WINDOWS_PROJECT, "models", "fit-job.yaml"])
+    line = slurm.sbatch_command(slurm.command_line(WINDOWS_PYTHON, "-m", "moseq2_app", "run-job", fit_job) + "; ",
+                                ncpus=8, memory="16GB", partition="gpu", wall_time="2:00:00", prefix="", gpus=1)
+    assert _wrapped(line) == [WINDOWS_PYTHON, "-m", "moseq2_app", "run-job", fit_job, ";"]
 
 
 def test_job_files_are_written_only_for_submitted_recordings(project, received):

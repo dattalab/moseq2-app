@@ -1,172 +1,217 @@
-"""The modeling steps, one function each.
+"""The model steps on files named: the file layer.
 
-``learn-model``, ``kappa-scan`` and ``apply-model`` on the command line
-(``cli.py``) and the notebook's modeling cells (``gui.py``) resolve their
-settings into one options object and call these. A step needs no
-``config.yaml``: from a script, pass the files and an options object, such as
-``learn_model("_pca/pca_scores.h5", "models/model.p", LearnModelOptions(kappa=1e5))``.
+Each function here runs one step on the files it is given, with one options
+object, and reads no ``config.yaml``, ``session_config.yaml`` or
+``moseq2-project.yaml``: ``moseq2 standalone fit-model``, ``apply-model`` and
+``count-frames`` call them, and so does the project layer
+(``moseq2_model.project``) with the project's files and settings. From a
+script::
 
-Each step hands its work function (the ``*_wrapper`` in
-``moseq2_model.helpers.wrappers``) the options as a dict, with ``index``: the
-project's sessions and groups as an index in memory
-(``moseq2_common.bookkeeping.session_index``), or None. The index leaves out the
-sessions ``config.yaml``'s ``exclude`` lists, and so do the fit and the applied
-labels. A step given ``exclude`` (``[]`` for none) or ``groups`` uses them in
-place of ``config.yaml``'s for that run (``moseq2_common.bookkeeping.index_for_run``),
-and a kappa scan's fits carry an ``exclude`` given to it on their command lines.
-The record notes the sessions used and left out.
+    fit_model("_pca/pca_scores.h5", "models/model.p", FitOptions(), target_frames=12)
 
-Each output carries the record of the run (``moseq2_common.records``): the model
-and the kappa scan's script in a ``.yaml`` beside them (``model.p``: ``model.yaml``), an applied model in
-its ``.h5``'s ``/provenance`` attribute. A model is written under a temporary name and renamed into place
-when complete; an applied model is written, with its record, the same way.
+- ``fit_model`` fits the AR-HMM to the PC scores in a scores file (each
+  recording's ``scores/<uuid>``), the recordings ``sessions`` names or every
+  one, each in its group (``groups``). Kappa starts at the number of frames and,
+  after every round, is multiplied by ``target_frames`` over the labels' median
+  syllable length, so the syllables move toward that length; a ``kappa`` set in
+  the options holds it there instead. It writes the model file and its record.
+- ``apply_model`` labels the recordings of a scores file with a model fitted
+  before, writing the labels with what Analysis reads of the model.
+- ``count_frames`` counts the frames a fit would be fitted to.
 
-Before any work, a step stops on a scores file or a model file that does not exist, is empty or cannot
-be read (``moseq2_common.records.check_inputs``).
+What each step does is reported through ``moseq2_common.report``: a progress bar
+of the fit's rounds and, every 25 rounds, how long syllables last. Each output
+carries the record of its run (``moseq2_common.records``): a ``.p`` model's in a
+``.yaml`` beside it (``model.p``: ``model.yaml``), an ``.h5``'s inside it; it
+notes the kappa every round ran with and the median syllable length it gave
+(``kappa_history``, ``median_history``), which the model file holds too. A model
+file and its record are written under temporary names and renamed into place
+together once the fit is done, so a fit that stops leaves the model from before
+as it was.
 
-Inside a project (``project``), ``learn_model`` records the model in the
-project's bookkeeping file as fitted and current, and ``apply_model`` records
-the applied model. A fit run from a kappa scan's job settings file is given no
-``project`` and records nothing; its model enters the bookkeeping file when ``get-best-model`` compares
-it (``moseq2_viz.steps.get_best_model``).
+Before any work, a step stops on a scores or model file that does not exist, is
+empty or cannot be read (``moseq2_common.records.check_inputs``).
 """
 
 from __future__ import annotations
 
+import os
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from os.path import realpath
 from pathlib import Path
 
-from moseq2_model.helpers.wrappers import apply_model_wrapper, kappa_scan_fit_models_wrapper, learn_model_wrapper
-from moseq2_common.bookkeeping import index_for_run, note_sessions, relative_path, update
-from moseq2_common.project import Project
-from moseq2_common.records import atomic_outputs, check_inputs, start_record, write_record
-from moseq2_model.options import ApplyModelOptions, KappaScanOptions, LearnModelOptions
+import numpy as np
+
+from moseq2_common.bookkeeping import DEFAULT_GROUP
+from moseq2_common.errors import ExpectedError
+from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
+from moseq2_common.report import Reporter, reporting
+from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
+from moseq2_model.options import ApplyOptions, FitOptions
+from moseq2_model.util import count_frames as _count_frames
+from moseq2_model.util import load_dict, load_pcs, save_dict
+
+__all__ = ["MODEL_ADVICE", "SCORES_ADVICE", "ApplyResult", "FitResult", "apply_model", "count_frames", "fit_model",
+           "used_syllables"]
+
+#: What to do about each kind of file a model step reads, when it is unusable.
+SCORES_ADVICE = ("Compute the PC scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
+                 "changepoints step), or give the scores file it wrote.")
+MODEL_ADVICE = ("Fit the model again (`moseq2 fit-model`, or the notebook's Fit model step), or give the path of a "
+                "model file that exists.")
+
 
 @dataclass(frozen=True)
-class LearnModelResult:
+class FitResult:
     model_file: Path
-    #: The training log-likelihood figure, written when ``verbose`` is set.
-    figure_file: Path | None
+    #: The kappa each round ran with.
+    kappa_history: list
+    #: The labels' median syllable length, in frames, after each round.
+    median_history: list
+    #: How many of the model's syllables cover 99% of the frames, and their median length in frames.
+    syllables: int
+    median_frames: float
 
 
 @dataclass(frozen=True)
-class KappaScanResult:
-    #: The script of ``learn-model`` commands.
-    script: Path
-    #: The script's text.
-    commands: str
-
-
-@dataclass(frozen=True)
-class ApplyModelResult:
+class ApplyResult:
     applied_file: Path
 
 
-def _settings(opts, paths):
-    return {**paths, **opts.as_dict()}
+def _selected(data_dict, sessions, scores_file):
+    """The scores of ``sessions`` (uuids), in that order; every recording's when None."""
+    if sessions is None:
+        return data_dict
+    missing = [uuid for uuid in sessions if uuid not in data_dict]
+    if missing:
+        raise ExpectedError(
+            f"{scores_file} has no scores for {len(missing)} of the recordings to fit ({', '.join(missing[:5])}"
+            f"{' and more' if len(missing) > 5 else ''}).",
+            fix="compute the scores again for every included recording (`moseq2 scores-and-changepoints`, or the "
+                "notebook's Scores and changepoints step), then fit again.")
+    return OrderedDict((uuid, data_dict[uuid]) for uuid in sessions)
 
 
-def _start(step, opts, project, *files):
-    """The record of ``step``, its inputs ``files`` and the project's config.yaml."""
-    settings = [project.config_file] if project is not None and project.config_file.is_file() else []
-    return start_record(step, opts, [*settings, *[f for f in files if f]], project=project)
+def _write(output_file, contents, record: Record) -> Path:
+    """Write ``contents`` to ``output_file`` with ``record``, both under temporary names renamed into place."""
+    output = Path(os.path.abspath(output_file))
+    with atomic_outputs(output.with_suffix(""), (output.suffix, ".yaml")) as temporary:
+        partial = Path(f"{temporary}{output.suffix}")
+        save_dict(str(partial), contents)
+        write_record(partial, record.finish({"files": [str(output)]}))
+    return output
 
 
-#: What to do about each kind of file a modeling step reads, when it is unusable.
-SCORES_ADVICE = ("Compute the PC scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
-                 "changepoints step), or give the scores file it wrote.")
-MODEL_ADVICE = ("Fit the model again (moseq2-model learn-model, or the notebook's modeling cell), or give the "
-                "path of a model file that exists.")
+def used_syllables(labels, share: float = 0.99) -> int:
+    """How many syllables, most used first, cover ``share`` of the frames ``labels`` label (labels below 0 are
+    no syllable)."""
+    found = [np.asarray(item) for item in labels]
+    values = np.concatenate([item[item >= 0] for item in found]) if found else np.array([], dtype=int)
+    if values.size == 0:
+        return 0
+    counts = np.sort(np.bincount(values.astype(int)))[::-1]
+    return int(np.searchsorted(np.cumsum(counts) / counts.sum(), share) + 1)
 
 
-def _check(step, *files):
-    """Stop ``step`` before its work when one of ``files`` (each with what to do about it) does not exist, is
-    empty or cannot be read."""
-    check_inputs(step, dict(files))
+#: What a standalone fit with separate transitions and one group says (file layer; Claude's draft).
+ONE_GROUP = ("`separate_trans` is on, which fits each group its own transitions, and every recording to fit is in "
+             "group {group}.")
+ONE_GROUP_FIX = ("turn separate_trans off (`separate_trans: false` in the model section of the settings file), or "
+                 "fit in a project, where `moseq2 assign-groups` gives the recordings their groups.")
 
 
-def _sessions(index):
-    """The extraction files the sessions of ``index`` name."""
-    if not isinstance(index, dict):
-        return []
-    entries = index.get("files", [])
-    return [entry["path"][0] for entry in (entries.values() if isinstance(entries, dict) else entries)]
+def fit_model(scores_file: str | os.PathLike, output_file: str | os.PathLike, opts: FitOptions, *,
+              target_frames: float | None, sessions: Sequence[str] | None = None,
+              groups: Mapping[str, str] | None = None, record: Record | None = None,
+              reporter: Reporter | None = None, fps: float = 30.0) -> FitResult:
+    """Fit the AR-HMM to the PC scores in ``scores_file``; write the model to ``output_file`` (module docstring).
 
-
-def learn_model(input_file: str, dest_file: str, opts: LearnModelOptions, *,
-                index: dict | None = None, project: Project | None = None,
-                exclude: list[str] | None = None, groups: dict | None = None) -> LearnModelResult:
-    """Fit an AR-HMM to the PC scores in ``input_file``; write the model to ``dest_file``."""
-    _check("learn-model", (input_file, SCORES_ADVICE))
-    index = index_for_run(index, exclude=exclude, groups=groups)
-    record = _start("learn-model", opts, project, input_file, *_sessions(index))
-    note_sessions(record, index)
-    figure = learn_model_wrapper(input_file, dest_file, _settings(opts, {'index': index}))
-    result = LearnModelResult(model_file=Path(realpath(dest_file)), figure_file=Path(figure) if figure else None)
-    if isinstance(index, dict) and isinstance(index.get("files"), list):
-        record.note("groups", {entry.get("key", entry.get("uuid")): entry.get("group") for entry in index["files"]})
-    write_record(result.model_file, record.finish({"files": [str(result.model_file),
-                                                             *([str(result.figure_file)] if figure else [])]}))
-    if project is not None:
-        model = relative_path(project, result.model_file)
-
-        def change(bookkeeping):
-            fitted = bookkeeping.models.setdefault("fitted", [])
-            if model not in fitted:
-                fitted.append(model)
-            bookkeeping.models["current"] = model
-
-        update(project, change)
-    return result
-
-
-def kappa_scan(input_file: str, output_dir: str, opts: KappaScanOptions, *, index: dict | None = None,
-               learn: LearnModelOptions | None = None, project: Project | None = None,
-               exclude: list[str] | None = None, groups: dict | None = None) -> KappaScanResult:
-    """Write ``opts.out_script``, one ``learn-model`` command per kappa, each saving its model in ``output_dir``.
-
-    Each fit's learn-model settings go to its job settings file beside its model
-    (``moseq2_common.slurm.job_settings_file``: ``model-000-1000-job.yaml`` for ``model-000-1000.p``), which
-    its command passes to ``--config-file``: the scan's fitting options and, from ``learn``, the learn-model
-    settings the scan does not declare (``checkpoint_freq``, ``use_checkpoint``, ``default_group``). The
-    file is in config.yaml's shape, its settings in the ``model`` section, with a ``job:`` block naming
-    ``project`` and the model. A fit run from it records nothing in ``moseq2-project.yaml``; the scan's
-    models enter it when ``get-best-model`` compares them.
+    ``sessions`` are the uuids of the recordings to fit, in that order (every recording in the file when None);
+    ``groups`` each one's group (``default`` for one it does not name). ``target_frames`` is the median syllable
+    length to aim for, in frames; it may be None only when ``opts.kappa`` holds kappa fixed. ``fps`` is the
+    recordings' frame rate, for the seconds the status lines give. ``record`` is the run's record when the caller
+    started it (the project layer, with the project's inputs); else one is started here.
     """
-    _check("kappa-scan", (input_file, SCORES_ADVICE))
-    index = index_for_run(index, exclude=exclude, groups=groups)
-    record = _start("kappa-scan", opts, project, input_file)
-    note_sessions(record, index)
-    commands = kappa_scan_fit_models_wrapper(input_file, _settings(opts, {'index': index}), output_dir,
-                                             learn=learn, project=project)
-    result = KappaScanResult(script=Path(opts.out_script), commands=commands)
-    if result.script.is_file():
-        write_record(result.script, record.finish({"files": [str(result.script)]}))
-    return result
+    with reporting(reporter):
+        check_inputs("fit-model", {scores_file: SCORES_ADVICE})
+        if target_frames is None and opts.kappa is None:
+            raise ExpectedError("fit_model needs a syllable length to aim for, and neither target_frames nor a "
+                                "kappa was given.",
+                                fix="pass target_frames=, the median syllable length to aim for in frames, or set "
+                                    "kappa in the options to hold it fixed.")
+        prepare_output_file(output_file)
+        data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name, npcs=opts.npcs)
+        data_dict = _selected(data_dict, sessions, scores_file)
+        groups = {uuid: str((groups or {}).get(uuid, DEFAULT_GROUP)) for uuid in data_dict}
+        if opts.separate_trans and len(set(groups.values())) < 2:
+            raise ExpectedError(ONE_GROUP.format(group=next(iter(groups.values()), DEFAULT_GROUP)), fix=ONE_GROUP_FIX)
+        if record is None:
+            record = start_record("fit-model", opts, [scores_file])
+        contents = fit_scores(data_dict, groups, opts.as_dict(), target_frames=target_frames, fps=fps)
+        contents["pc_score_path"] = os.path.abspath(scores_file)
+        record.note("target_frames", target_frames)
+        record.note("fps", fps)
+        record.note("kappa_history", contents["kappa_history"])
+        record.note("median_history", contents["median_history"])
+        model_file = _write(output_file, contents, record)
+        return FitResult(model_file=model_file, kappa_history=contents["kappa_history"],
+                         median_history=contents["median_history"], syllables=used_syllables(contents["labels"]),
+                         median_frames=contents["median_history"][-1] if contents["median_history"] else float("nan"))
 
 
-def apply_model(model_file: str, pc_file: str, dest_file: str, opts: ApplyModelOptions, *,
-                index: dict | None = None, project: Project | None = None,
-                exclude: list[str] | None = None, groups: dict | None = None) -> ApplyModelResult:
-    """Label the PC scores in ``pc_file`` with the model in ``model_file``; write them to ``dest_file``."""
-    _check("apply-model", (model_file, MODEL_ADVICE), (pc_file, SCORES_ADVICE))
-    index = index_for_run(index, exclude=exclude, groups=groups)
-    record = _start("apply-model", opts, project, model_file, pc_file, *_sessions(index))
-    note_sessions(record, index)
-    result = ApplyModelResult(applied_file=Path(dest_file))
-    # the labels and their record are written under temporary names and renamed into place together
-    stem, extension = result.applied_file.with_suffix(""), result.applied_file.suffix
-    with atomic_outputs(stem, (extension, ".yaml")) as temporary:
-        partial = Path(f"{temporary}{extension}")
-        apply_model_wrapper(model_file, pc_file, str(partial), _settings(opts, {'index': index}))
-        write_record(partial, record.finish({"files": [str(result.applied_file)]}))
-    if project is not None:
-        applied = relative_path(project, result.applied_file)
+def _usable_model(model_file, model_data) -> None:
+    """Stop when ``model_data``, read from ``model_file``, cannot label recordings (Claude's drafts)."""
+    if not isinstance(model_data, Mapping):
+        raise ExpectedError(f"{model_file} isn't a MoSeq2 model.", fix=MODEL_ADVICE)
+    if model_data.get("whitening_parameters") is None:
+        raise ExpectedError(
+            f"{model_file} was fitted by an older MoSeq2, which didn't save what labelling new recordings needs "
+            "(the model has no `whitening_parameters`).",
+            fix="fit it again with this version (`moseq2 fit-model`, or `moseq2 standalone fit-model`).")
+    if model_data.get("model") is None:
+        raise ExpectedError(
+            f"{model_file} holds no model to label recordings with: it was fitted with save_model off.",
+            fix="fit it again with save_model on (the default).")
 
-        def change(bookkeeping):
-            if applied not in bookkeeping.applied_models:
-                bookkeeping.applied_models.append(applied)
 
-        update(project, change)
-    return result
+def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, output_file: str | os.PathLike,
+                opts: ApplyOptions, *, sessions: Sequence[str] | None = None, groups: Mapping[str, str] | None = None,
+                record: Record | None = None, reporter: Reporter | None = None) -> ApplyResult:
+    """Label the recordings in ``scores_file`` with the model in ``model_file``; write the labels to ``output_file``.
+
+    The output holds what Analysis reads of a model: ``labels``, ``keys`` (uuids), ``metadata`` (``uuids`` and
+    ``groups``), and the model's ``model_parameters``, ``run_parameters``, ``model`` and
+    ``whitening_parameters``, with the scores and model files it came from. ``sessions`` and ``groups`` are as
+    ``fit_model``'s.
+    """
+    with reporting(reporter):
+        check_inputs("apply-model", {model_file: MODEL_ADVICE, scores_file: SCORES_ADVICE})
+        prepare_output_file(output_file)
+        model_data = load_dict(str(model_file))
+        _usable_model(model_file, model_data)
+        data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name,
+                                npcs=model_data["run_parameters"]["npcs"])
+        data_dict = _selected(data_dict, sessions, scores_file)
+        groups = {uuid: str((groups or {}).get(uuid, DEFAULT_GROUP)) for uuid in data_dict}
+        if record is None:
+            record = start_record("apply-model", opts, [model_file, scores_file])
+        labels = label_scores(model_data, data_dict, groups)
+        contents = {
+            "labels": list(labels.values()),
+            "keys": list(labels),
+            "metadata": {"uuids": list(labels), "groups": groups},
+            "pc_score_path": os.path.abspath(scores_file),
+            "pre_trained_model_path": os.path.abspath(model_file),
+            **{key: model_data[key] for key in ("model_parameters", "run_parameters", "model",
+                                                "whitening_parameters")},
+        }
+        return ApplyResult(applied_file=_write(output_file, contents, record))
+
+
+def count_frames(scores_file: str | os.PathLike, var_name: str = "scores") -> int:
+    """The number of frames in ``scores_file`` that have scores (every component a number): the frames a fit of
+    every recording in it is fitted to."""
+    check_inputs("count-frames", {scores_file: SCORES_ADVICE})
+    data_dict, _ = load_pcs(str(scores_file), var_name=var_name, npcs=None)
+    return _count_frames(data_dict)

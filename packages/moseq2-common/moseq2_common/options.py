@@ -682,7 +682,7 @@ class DescribedArgument(click.Argument):
 
 def described_argument(name: str, *, missing: str, **kwargs) -> Callable[[F], F]:
     """A required ``click.argument`` whose absence is explained by ``missing``, a sentence that completes
-    "`moseq2-model learn-model` needs INPUT_FILE, ": what the argument is and where it usually is in a project.
+    "`moseq2 standalone fit-model` needs SCORES, ": what the argument is and where it usually is in a project.
     """
     return click.argument(name, cls=DescribedArgument, missing=missing, **kwargs)
 
@@ -728,8 +728,7 @@ PROJECT_CHANGEPOINTS = ProjectDefault(
     "changepoints step).")
 PROJECT_MODEL = ProjectDefault(
     "the project's current model", _current_model,
-    "Fit one with `moseq2-model learn-model`, or pick one from a kappa scan with `moseq2-viz get-best-model`, in "
-    "the project folder (or the notebook's modeling cells).")
+    "Fit one with `moseq2 fit-model` in the project folder (or the notebook's Fit model step).")
 PROJECT_FOLDER = ProjectDefault("the project folder", lambda project, params: Path(project.folder))
 
 

@@ -1,53 +1,41 @@
-"""A fit whose model goes NaN stops with an error and saves no model.
+"""A fit whose model goes NaN stops at that round, and the model from before is kept (W39).
 
-pyhsmm raised as soon as a fit blew up numerically. JAX does not: a NaN in
-one sweep's parameters spreads through every later sweep, and the fit would
-finish and save a model full of NaNs. ``train_model`` therefore checks the
-model after every Gibbs sweep with ``jax_moseq.utils.check_for_nans``, the
-check keypoint-moseq runs, and stops with ``ModelNaNError``: which arrays hold
-NaNs and how many, the sweep, the sessions involved where an array is per
-session, the likely causes in the data and what to do. ``learn-model`` writes
-no model file, and checkpoints already written stay, the last one named as
-the last state without NaNs.
+JAX does not raise when a fit blows up numerically: a NaN in one round's
+parameters spreads through every later round, and the fit would finish and
+save a model full of NaNs. ``train_model`` therefore checks the model after
+every round with ``jax_moseq.utils.check_for_nans``, the check keypoint-moseq
+runs, and stops with ``FitNaNError``: the round, the rounds the fit was to run,
+what went NaN in words, and what to do. Nothing is written, so a model already
+at the output path stays as it was.
 
-The NaNs are put into the model after a chosen sweep, by wrapping the
+The NaNs are put into the model after a chosen round, by wrapping the
 backend's ``resample_model``, on a small synthetic fit.
 """
 
 from __future__ import annotations
 
-import re
-
-import h5py
 import jax.numpy as jnp
 import joblib
 import numpy as np
 import pytest
-from click.testing import CliRunner
 
-import moseq2_model.train.util as train_util
-from moseq2_model.cli import cli
-from moseq2_model.train.backend import JaxARHMM
-from moseq2_model.train.util import ModelNaNError, train_model
+from model_projects import FAST, write_scores
+from reporting import CollectingReporter
 
-SESSIONS = {"s0": 120, "s1": 140, "s2": 160}
 NUM_ITER = 6
+UUIDS = ["s0", "s1", "s2"]
 
 
 @pytest.fixture
 def scores(tmp_path):
-    rng = np.random.default_rng(0)
-    path = tmp_path / "pca_scores.h5"
-    with h5py.File(path, "w") as f:
-        for key, n in SESSIONS.items():
-            f[f"scores/{key}"] = rng.normal(size=(n, 10)).astype("float32")
-            f[f"scores_idx/{key}"] = np.arange(n, dtype="float32")
-    return path
+    return write_scores(tmp_path / "pca_scores.h5", UUIDS)
 
 
 @pytest.fixture
 def sweeps(monkeypatch):
-    """Count sweeps, and after sweep ``at`` apply ``poison`` to the model dict."""
+    """Count rounds, and after round ``at`` apply ``poison`` to the model dict."""
+    from moseq2_model.train.backend import JaxARHMM
+
     record = {"count": 0, "at": None, "poison": None}
     original = JaxARHMM.resample_model
 
@@ -66,109 +54,79 @@ def nan_in_ab(model):
     model["params"]["Ab"] = model["params"]["Ab"].at[0, :2, :6].set(jnp.nan)
 
 
-def learn(scores, *args):
+def fit(scores, **settings):
+    from moseq2_model import steps
+    from moseq2_model.options import FitOptions
+
     model = scores.parent / "model.p"
-    return model, CliRunner().invoke(cli, [
-        "learn-model", str(scores), str(model), "-n", str(NUM_ITER),
-        "-p", "False", "--max-states", "5", "--nlags", "1", *args,
-    ], catch_exceptions=False)
+    opts = FitOptions(**{**FAST, "num_iter": NUM_ITER, **settings})
+    return model, steps.fit_model(scores, model, opts, target_frames=10, reporter=CollectingReporter())
 
 
 def test_nans_stop_the_fit_and_no_model_is_written(scores, sweeps):
+    from moseq2_model.train.util import FitNaNError
+
+    previous = scores.parent / "model.p"
+    previous.write_bytes(b"the model from before")
     sweeps.update(at=3, poison=nan_in_ab)
-    with pytest.raises(ModelNaNError) as raised:
-        learn(scores)
-    message = str(raised.value)
-    assert "12 NaNs found in params/Ab" in message
-    assert "after sweep 3 of 6" in message
+
+    with pytest.raises(FitNaNError) as raised:
+        fit(scores)
+
+    assert (raised.value.round, raised.value.total) == (3, NUM_ITER)
     assert sweeps["count"] == 3
-    assert not (scores.parent / "model.p").exists()
+    assert previous.read_bytes() == b"the model from before"
+    assert not (scores.parent / "model.yaml").exists()
 
 
-def test_the_message_names_the_causes_and_what_to_do(scores, sweeps):
+def test_the_message_names_the_round_what_went_nan_and_what_to_do(scores, sweeps):
+    from moseq2_model.train.util import FitNaNError
+
     sweeps.update(at=2, poison=nan_in_ab)
-    with pytest.raises(ModelNaNError) as raised:
-        learn(scores)
-    message = str(raised.value)
-    assert "No model file was written" in message
-    assert str(scores.parent / "model.p") in message
-    assert "missing from the frame or still" in message
-    assert "background" in message
-    assert "leave out" in message and "fit again" in message
-    # the notebook's cell, by its heading, and the option that makes learn-model read the index
-    assert "QC cell" not in message
-    assert "Run Extraction Validation Tests" in message
-    assert "only when given -i" in message
-    assert "No checkpoint of this fit was saved" in message
+
+    with pytest.raises(FitNaNError) as raised:
+        fit(scores)
+
+    assert str(raised.value) == ("The fit stopped at round 2 of 6: the model's movement dynamics (Ab) stopped being "
+                                 "numbers (NaN). The model from before is kept.")
+    assert raised.value.fix == (
+        "run Extraction diagnostics and leave out any recording it flags, then fit again; if it stops at the same "
+        "round, please report it at https://github.com/dattalab/moseq2-app/issues with the fit's log, this "
+        "command's output.")
+    assert raised.value.with_log("/p/models/fit-job.log").fix.endswith("with the fit's log, /p/models/fit-job.log.")
 
 
-def test_the_last_checkpoint_is_kept_and_named(scores, sweeps):
-    sweeps.update(at=5, poison=nan_in_ab)
-    with pytest.raises(ModelNaNError) as raised:
-        learn(scores, "--checkpoint-freq", "2")
-    checkpoints = scores.parent / "checkpoints"
-    kept = sorted(p.name for p in checkpoints.iterdir())
-    assert kept == ["model-checkpoint_1.arhmm", "model-checkpoint_3.arhmm"]
-    message = str(raised.value)
-    assert str(checkpoints / "model-checkpoint_3.arhmm") in message
-    assert "after sweep 4" in message
-    assert not (scores.parent / "model.p").exists()
+def test_nans_in_the_frame_weights_name_them(scores, sweeps):
+    from moseq2_model.train.util import FitNaNError
 
-
-def test_a_resumed_fit_names_the_checkpoint_it_resumed_from(scores, sweeps):
-    learn(scores, "--checkpoint-freq", "2", "-n", "2")
-    resumed = scores.parent / "checkpoints" / "model-checkpoint_1.arhmm"
-    (scores.parent / "model.p").unlink()
-    sweeps.update(count=0, at=1, poison=nan_in_ab)
-    with pytest.raises(ModelNaNError) as raised:
-        learn(scores, "--checkpoint-freq", "2", "--use-checkpoint")
-    message = str(raised.value)
-    assert "after sweep 3 of 6" in message
-    assert str(resumed) in message
-
-
-def test_per_session_arrays_name_their_sessions(scores, sweeps):
     def nan_in_tau(model):
         tau = model["states"]["tau"]
         model["states"]["tau"] = tau.at[1, :7].set(jnp.nan)
 
     sweeps.update(at=1, poison=nan_in_tau)
-    with pytest.raises(ModelNaNError) as raised:
-        learn(scores, "--robust")
-    message = str(raised.value)
-    assert "7 NaNs found in states/tau" in message
-    assert re.search(r"states/tau.*\bs1\b", message, re.S)
-    assert "s0" not in message.split("states/tau", 1)[1].split("\n\n", 1)[0]
+
+    with pytest.raises(FitNaNError) as raised:
+        fit(scores, robust=True)
+
+    assert raised.value.parameter == "frame weights (tau)"
+    assert raised.value.round == 1
 
 
 def test_a_healthy_fit_runs_every_sweep_and_saves(scores, sweeps):
-    model, result = learn(scores)
-    assert result.exit_code == 0, result.output
+    model, _ = fit(scores)
+
     assert sweeps["count"] == NUM_ITER
     saved = joblib.load(model)
     assert np.isfinite(saved["model_parameters"]["ar_mat"]).all()
 
 
-class Bar:
-    """A progress bar that records being closed."""
-
-    def __init__(self, iterable, **kwargs):
-        self.iterable, self.closed = iterable, False
-        Bar.last = self
-
-    def __iter__(self):
-        return iter(self.iterable)
-
-    def close(self):
-        self.closed = True
-
-
 class Poisoned:
-    """A model whose state is NaN from the first sweep."""
+    """A model whose state is NaN from the first round."""
 
     nlags = 1
     states_list = ()
     _session_order = ["only"]
+    kappa = 1.0
 
     def __init__(self):
         self.model_dict = {"params": {"Ab": jnp.zeros(3)}}
@@ -180,33 +138,12 @@ class Poisoned:
         return 0.0
 
 
-def test_the_progress_bar_is_closed(monkeypatch):
-    monkeypatch.setattr(train_util, "tqdm", Bar)
-    with pytest.raises(ModelNaNError, match="3 NaNs found in params/Ab"):
+def test_the_progress_bar_is_closed():
+    from moseq2_common.report import reporting
+    from moseq2_model.train.util import FitNaNError, train_model
+
+    reporter = CollectingReporter()
+    with reporting(reporter), pytest.raises(FitNaNError, match="movement dynamics"):
         train_model(Poisoned(), num_iter=2)
-    assert Bar.last.closed
 
-
-def test_the_checkpoint_path_uses_one_separator(scores, monkeypatch):
-    """Each checkpoint's path is built with the platform's own separator, so the
-    message names it the way the platform writes paths. Checked here by building
-    paths the way Windows does and reading the path ``train_model`` is handed."""
-    import ntpath
-
-    import moseq2_model.helpers.wrappers as wrappers
-
-    handed = {}
-
-    class Handed(Exception):
-        pass
-
-    def stop(**kwargs):
-        handed.update(kwargs)
-        raise Handed
-
-    monkeypatch.setattr(wrappers, "join", ntpath.join)
-    monkeypatch.setattr(wrappers, "train_model", stop)
-    with pytest.raises(Handed):
-        learn(scores)
-    folder = str(scores.parent)
-    assert handed["checkpoint_file"] == f"{folder}\\checkpoints\\model"
+    assert [(bar.done, bar.closed) for bar in reporter.bars] == [(0, True)]

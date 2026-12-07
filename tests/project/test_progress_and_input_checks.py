@@ -194,7 +194,7 @@ def test_the_project_cell_prints_the_progress(project, capsys):
 
 
 def model_recorded_from(project, scores, sessions):
-    """A model in the project's models/, with the record learn-model writes: the scores and each of
+    """A model in the project's models/, with the record fit-model writes: the scores and each of
     ``sessions``' extractions its inputs."""
     from moseq2_common.bookkeeping import update
     from moseq2_common.project import Project
@@ -205,7 +205,7 @@ def model_recorded_from(project, scores, sessions):
     model.parent.mkdir()
     model.write_bytes(b"a model")
     extractions = [project / "aggregate_results" / folder / "results.h5" for _, folder, _, _ in sessions]
-    record = start_record("learn-model", {}, [proj.config_file, scores, *extractions], project=proj)
+    record = start_record("fit-model", {}, [proj.config_file, scores, *extractions], project=proj)
     write_record(model, record.finish({"files": [str(model)]}))
 
     def change(bookkeeping):
@@ -230,7 +230,7 @@ def test_progress_names_outputs_computed_before_a_session_was_added(project):
     shown = progress(Project.at(project))
     assert (f"_pca/pca_scores.h5 was computed before {added} was added to the project; run "
             "scores-and-changepoints again to include it.") in shown, shown
-    assert (f"models/model.p was computed before {added} was added to the project; run learn-model again "
+    assert (f"models/model.p was computed before {added} was added to the project; run fit-model again "
             "to include it.") in shown, shown
     assert f"before {SESSIONS[0][0]}" not in shown and shown.count("again") == 2, shown
 
@@ -248,7 +248,7 @@ def test_progress_leaves_out_a_session_listed_under_exclude(project):
 
 
 def test_progress_names_a_session_extraction_that_no_longer_exists(project):
-    """A session's extraction deleted after apply-pca and learn-model: both outputs name the session whose
+    """A session's extraction deleted after apply-pca and fit-model: both outputs name the session whose
     extraction they were computed from and is gone, rather than passing over it."""
     from moseq2_app.project import progress
     from moseq2_common.project import Project
@@ -259,7 +259,7 @@ def test_progress_names_a_session_extraction_that_no_longer_exists(project):
     (project / "aggregate_results" / folder / "results.h5").unlink()
 
     shown = progress(Project.at(project))
-    for stored, step in (("_pca/pca_scores.h5", "scores-and-changepoints"), ("models/model.p", "learn-model")):
+    for stored, step in (("_pca/pca_scores.h5", "scores-and-changepoints"), ("models/model.p", "fit-model")):
         assert (f"{stored} was computed from the extraction of {key} (aggregate_results/{folder}/results.h5), "
                 "which no longer exists; extract that session again, or leave it out in Setup's recording list (or "
                 f"`moseq2 setup --exclude`), then run {step} again.") in shown, shown
@@ -276,7 +276,7 @@ def test_progress_names_another_recorded_input_that_no_longer_exists(project):
     scores.unlink()
 
     shown = progress(Project.at(project))
-    assert ("models/model.p was computed from _pca/pca_scores.h5, which no longer exists; run learn-model "
+    assert ("models/model.p was computed from _pca/pca_scores.h5, which no longer exists; run fit-model "
             "again.") in shown, shown
     assert shown.count("no longer exists") == 1, shown
 
@@ -390,15 +390,15 @@ def test_an_unreadable_components_file_stops_apply_pca_before_work(project, monk
     assert not (project / "_pca" / "pca_scores.h5").exists()
 
 
-def test_a_missing_scores_file_stops_learn_model_before_work(tmp_path):
+def test_a_missing_scores_file_stops_fit_model_before_work(tmp_path):
     from moseq2_model import steps
-    from moseq2_model.options import LearnModelOptions
+    from moseq2_model.options import FitOptions
 
     scores = tmp_path / "_pca" / "pca_scores.h5"
     with pytest.raises(ValueError) as error:
-        steps.learn_model(str(scores), str(tmp_path / "models" / "model.p"), LearnModelOptions())
+        steps.fit_model(scores, tmp_path / "models" / "model.p", FitOptions(), target_frames=12)
     assert str(error.value) == (
-        f"learn-model needs {scores}, which does not exist. Compute the PC scores again (`moseq2 "
+        f"fit-model needs {scores}, which does not exist. Compute the PC scores again (`moseq2 "
         "scores-and-changepoints`, or the notebook's Scores and changepoints step), or give the scores file it "
         "wrote."
     )

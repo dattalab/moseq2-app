@@ -5,10 +5,10 @@ it runs in when that holds a ``config.yaml`` (``find_project``). With neither it
 runs standalone: its outputs go where its arguments say, and one line says so
 (``standalone_note``).
 
-A job settings file, which extraction on a cluster and ``kappa-scan`` write for
+A job settings file, which extraction on a cluster and Fit model write for
 each job (``Options.to_yaml``, ``moseq2_common.slurm.job_settings_file``),
 is a settings file in ``config.yaml``'s sectioned shape with a ``job:`` block
-naming the project folder and the session or model. It sits in a session's or
+naming the project folder and what the job works on. It sits in a session's or
 the models' folder, so a step run from it takes its project from the block,
 never from where the file is.
 
@@ -39,7 +39,9 @@ imports that 1.6.0 removed stops the import with ``OutdatedNotebookError``
 One run of a step at a time: a step's project layer holds ``step_lock`` for the
 run's local work, a file in the project's ``.moseq2/`` folder naming the process
 holding it, so a second start from another notebook or a terminal is refused,
-saying where and when the first started (``StepRunning``).
+saying where and when the first started (``StepRunning``). ``StepStatus`` is
+what a step's ``status`` says of its output: up to date, out of date and why,
+or not made yet.
 
 A step's project layer (``moseq2_<package>.project``) lists the settings files a
 step in the project reads as its record's inputs (``settings_files``). Where a
@@ -70,7 +72,7 @@ __all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded
            "OutdatedNotebookError", "OverwriteNeeded", "Project", "check_not_old", "find_project", "is_job_file",
            "old_project_message", "outdated_names", "outdated_notebook_message", "check_session_names",
            "exclude_note", "read_exclude", "read_groups", "session_key", "settings_files", "standalone_note",
-           "step_lock", "write_groups"]
+           "step_lock", "StepStatus", "process_running", "started_from", "write_groups"]
 
 CONFIG_NAME = "config.yaml"
 #: The file holding each recording's arena-tool settings, in the project folder.
@@ -342,6 +344,17 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
     return [path for path in files if Path(path).is_file()]
 
 
+@dataclass(frozen=True)
+class StepStatus:
+    """Whether a step's output is up to date with the project, and why not, as the step's ``status`` says it."""
+
+    #: ``none`` (not run yet), ``current`` (up to date), ``stale`` (out of date) or ``blocked`` (waiting for the
+    #: step before it).
+    state: str
+    #: What the GUI says about it.
+    text: str
+
+
 class DecisionNeeded(Exception):
     """A question a step cannot answer itself, raised before it does any work or prints anything.
 
@@ -394,17 +407,18 @@ LOCK_FOLDER = ".moseq2"
 
 #: Each step as messages name it.
 _STEP_NAMES = {"extract": "Extract", "check-extractions": "Extraction diagnostics", "train-pca": "Train PCA",
-               "scores-and-changepoints": "Scores and changepoints"}
+               "scores-and-changepoints": "Scores and changepoints", "fit-model": "Fit model"}
 
 #: Where a run was started, as ``step_lock``'s ``where`` gives it, in a message's words.
 _STARTED_WHERE = {"notebook": "in another notebook", "command line": "on the command line",
-                  "script": "in a Python script"}
+                  "script": "in a Python script", "cluster": "on the cluster"}
 
 #: Where a run was started, as a lock file records it, by the front end ``moseq2_common.records`` detects.
 _WHERE = {"cli": "command line", "notebook": "notebook", "script": "script"}
 
 
-def _started_from() -> str:
+def started_from() -> str:
+    """Where this run was started, as a lock file records it: ``command line``, ``notebook`` or ``script``."""
     from moseq2_common.records import _invocation
 
     return _WHERE.get(_invocation()[0], "script")
@@ -425,7 +439,7 @@ def _lock_holder(path: Path) -> dict | None:
     return None
 
 
-def _running(pid: int) -> bool:
+def process_running(pid: int) -> bool:
     """Whether process ``pid`` on this computer is running. On Windows, ``os.kill`` would end it, so the
     process is opened and asked instead."""
     if os.name == "nt":
@@ -460,7 +474,7 @@ def _holder_gone(holder: Mapping | None) -> bool:
         pid = int(holder.get("pid"))
     except (TypeError, ValueError):
         return False
-    return not _running(pid)
+    return not process_running(pid)
 
 
 def _started_text(started: str) -> str:
@@ -488,7 +502,7 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{step}.running"
     mine = {"pid": os.getpid(), "host": socket.gethostname(),
-            "started": datetime.now().astimezone().isoformat(timespec="seconds"), "where": where or _started_from()}
+            "started": datetime.now().astimezone().isoformat(timespec="seconds"), "where": where or started_from()}
     for _ in range(3):
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)

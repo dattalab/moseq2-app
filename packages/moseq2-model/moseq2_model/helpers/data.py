@@ -1,131 +1,14 @@
 """
-Helper functions for reading data from index files, and preparing metadata prior to training.
+Preparing the scores for a fit: whitening, holding out recordings or frames, and the model's parameters.
 """
 
 import click
 import random
 import warnings
-import itertools
 import numpy as np
-import matplotlib.pyplot as plt
-from cytoolz import pluck, curried
 from collections import OrderedDict
-from os.path import join, exists, dirname
 from moseq2_model.util import count_frames
-from moseq2_model.train.models import flush_print
 from moseq2_model.train.util import whiten_all, whiten_each
-from moseq2_common.yaml import read_yaml
-
-
-def process_indexfile(index, data_metadata, default_group="n/a", select_groups=False):
-    """
-    Read index file (if applicable) and return dictionaries containing metadata in the index file.
-
-    Args:
-    index (dict, str or None): the sessions as an index in memory (``moseq2_common.bookkeeping.session_index``),
-        or a path to an index file.
-    data_metadata (dict): loaded metadata containing uuid and group information.
-    default_group (str): default group name to supply to data without assigned group labels
-    select_groups (bool): when True, print metadata describing group selection
-
-    Returns:
-    index_data (dict): loaded index file.
-    data_metadata (dict): updated metadata dictionary.
-    """
-
-    # if we have an index (in memory, or an index file), strip out the groups, match to the scores uuids
-    if isinstance(index, dict) or (index is not None and exists(index)):
-        if isinstance(index, dict):
-            index_data = index
-        else:
-            with open(index, "r") as f:
-                # reading in array of files
-                index_data = read_yaml(f)
-        yml_metadata = index_data["files"]
-
-        # reading corresponding groups and uuids
-        uuid_map = dict(pluck(["uuid", "group"], yml_metadata))
-
-        # Setting model metadata group array
-        data_metadata["groups"] = uuid_map
-
-        # Optionally display metadata to select groups to model
-        if select_groups:
-            get_subject_name = curried.get_in(
-                ["metadata", "SubjectName"], default="default"
-            )
-            get_session_name = curried.get_in(
-                ["metadata", "SessionName"], default="default"
-            )
-            for i, data in enumerate(index_data["files"], start=1):
-                print(
-                    f"[{i}]",
-                    "Session Name:",
-                    get_session_name(data),
-                    "; Subject Name:",
-                    get_subject_name(data),
-                    "; Group:",
-                    data["group"],
-                    "; Key:",
-                    data["uuid"],
-                )
-    else:
-        index_data = None
-
-    return index_data, data_metadata
-
-
-def select_data_to_model(index_data, data_dict, data_metadata, select_groups=False):
-    """
-    Select the data to model.
-
-    Args:
-    index_data (dict): loaded dictionary from index file
-    data_dict (dict): dictionary containing PC scores for all sessions
-    data_metadata (dict): dictionary containing metadata associated with the recording sessions
-    select_groups (bool): flag to solicit user input on which groups to select for modeling
-
-    Returns:
-    data_dict (dict): dictionary to model containing data from the selected session uuids
-    data_metadata (dict): updated metadata containing the selected uuids and groups
-    """
-
-    # If no input is given, load all the uuids and groups
-    use_keys, use_groups = zip(*pluck(["uuid", "group"], index_data["files"]))
-
-    if select_groups:
-        # Prompt user to select groups to include in training set
-        print("Select from the following groups:", list(np.unique(use_groups)))
-        groups_to_train = input(
-            "Input comma/space-separated names of the groups to model. "
-            "Empty string to model all the sessions/groups in the index file."
-        )
-        if "," in groups_to_train:
-            # Parse multiple inputted groups if comma is found
-            sel_groups = [g.strip() for g in groups_to_train.split(",")]
-            use_keys = [
-                f["uuid"] for f in index_data["files"] if f["group"] in sel_groups
-            ]
-            use_groups = [
-                f["group"] for f in index_data["files"] if f["uuid"] in use_keys
-            ]
-        elif len(groups_to_train) > 0:
-            # Parse multiple groups in case input is delimited by a space
-            sel_groups = [g for g in groups_to_train.split(" ")]
-            use_keys = [
-                f["uuid"] for f in index_data["files"] if f["group"] in sel_groups
-            ]
-            use_groups = [
-                f["group"] for f in index_data["files"] if f["uuid"] in use_keys
-            ]
-
-    use_groups = dict(zip(use_keys, use_groups))
-
-    data_dict = OrderedDict((k, data_dict[k]) for k in use_keys)
-    data_metadata["uuids"] = use_keys
-    data_metadata["groups"] = use_groups
-
-    return data_dict, data_metadata
 
 
 def prepare_model_metadata(data_dict, data_metadata, config_data):
@@ -145,10 +28,8 @@ def prepare_model_metadata(data_dict, data_metadata, config_data):
     """
 
     if config_data["kappa"] is None:
-        # Count total number of frames, then set it as kappa
-        total_frames = count_frames(data_dict)
-        flush_print(f"Setting kappa to the number of frames: {total_frames}")
-        config_data["kappa"] = total_frames
+        # kappa starts at the number of frames
+        config_data["kappa"] = count_frames(data_dict)
 
     # Optionally hold out sessions for testing
     if config_data["hold_out"] and len(data_dict) >= config_data["nfolds"]:
@@ -294,52 +175,3 @@ def get_training_data_splits(split_frac, data_dict):
         validation_data[k] = testing_X
 
     return training_data, validation_data
-
-
-def graph_modeling_loglikelihoods(config_data, iter_lls, iter_holls, model_dir):
-    """
-    Graph model training performance progress throughout modeling if verbose is True
-
-    Args:
-    config_data (dict): dictionary of model training parameters.
-    iter_lls (list): list of training log-likelihoods for each training iteration
-    iter_holls (list): list of held out log-likelihoods for each training iteration
-    model_dir (str): path to the directory the model is saved in.
-
-    Returns:
-    img_path (str): path to saved graph.
-    """
-
-    ll_type = "validation"
-    if config_data["hold_out"]:
-        ll_type = "held_out"
-
-    iterations = np.arange(len(iter_lls))
-
-    plt.plot(iterations, iter_lls, label="training")
-    if len(iter_holls) > 0:
-        plt.plot(iterations, iter_holls, label=ll_type)
-
-    plt.legend()
-    plt.ylabel("Average Syllable Log-Likelihood")
-    plt.xlabel("Iterations")
-
-    # Saving plots
-    if config_data["hold_out"]:
-        img_path = join(model_dir, "train_heldout_summary.png")
-        plt.title(
-            "ARHMM Training Summary With " + str(config_data["nfolds"]) + " Folds"
-        )
-        plt.savefig(img_path, dpi=300)
-    else:
-        img_path = join(
-            model_dir, f'train_val{config_data["percent_split"]}_summary.png'
-        )
-        plt.title(
-            "ARHMM Training Summary With "
-            + str(config_data["percent_split"])
-            + "% Train-Val Split"
-        )
-        plt.savefig(img_path, dpi=300)
-
-    return img_path

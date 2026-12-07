@@ -12,16 +12,16 @@ type between the command line and the notebook.
 
 A key in a section that no step of that stage declares is ignored, and the step
 prints one message naming every such key with the declared name closest to it,
-then runs. A one-run switch (``run_cmd``, ``get_cmd``, ``verbose``,
-``progress_bar``) in a section, ``camera_type`` inside a section and a setting at
-the top level outside the sections are ignored the same way, each with a message
-saying where the line belongs. A ``config.yaml`` without sections was written by
+then runs. A one-run switch (``progress_bar``, ``threads``) in a section,
+``camera_type`` inside a section and a setting at the top level outside the
+sections are ignored the same way, each with a message saying where the line
+belongs. A ``config.yaml`` without sections was written by
 1.5.0 or earlier and stops with the message that says how to finish that project.
 
 ``generate_config`` writes the sections and, for an Azure Kinect or Orbbec Femto
 project (``--camera-type azure``, or every recording an ``.mkv``), that camera's
-preset values in them. A job settings file a kappa scan writes names the project
-it belongs to, so a fit run from it finds the project and not the ``models/``
+preset values in them. The job settings file a fit writes names the project it
+belongs to, so the fit run from it finds the project and not the ``models/``
 folder the file sits in.
 """
 
@@ -158,24 +158,25 @@ def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
 
 
 def test_a_one_run_switch_in_config_is_ignored_naming_its_flag(tmp_path, monkeypatch):
-    """``verbose`` applies to one run; in config.yaml it is ignored, and the message names its flag."""
-    import moseq2_model.steps as model_steps
-    from moseq2_model.cli import cli
+    """``progress_bar`` applies to one run; in config.yaml it is ignored, and the message names its flag."""
+    import moseq2_extract.steps as extract_steps
+    from moseq2_app.cli import cli
 
-    fits = []
-    monkeypatch.setattr(model_steps, "learn_model", lambda input_file, dest_file, opts, **kwargs: fits.append(opts))
-    config = sectioned(tmp_path / "config.yaml", model={"verbose": True, "nlags": 2})
-    scores = tmp_path / "pca_scores.h5"
-    scores.write_bytes(b"\0")  # a placeholder: an empty input stops a step
+    extractions = []
+    monkeypatch.setattr(extract_steps, "extract",
+                        lambda recording, output_dir, opts, **kwargs: extractions.append(opts))
+    config = sectioned(tmp_path / "config.yaml", extract={"progress_bar": True, "chunk_size": 500})
+    recording = tmp_path / "depth.avi"
+    recording.write_bytes(b"\0")  # a placeholder: the extraction is stood in
 
-    result = CliRunner().invoke(cli, ["learn-model", str(scores), str(tmp_path / "model.p"),
-                                      "--config-file", str(config)])
+    result = CliRunner().invoke(cli, ["standalone", "extract", str(recording), "--config-file", str(config)],
+                                prog_name="moseq2")
 
     assert result.exit_code == 0, result.output
-    (opts,) = fits
-    assert opts.verbose is False
-    assert opts.nlags == 2
-    for named in ("`verbose`", "`model`", str(config), "--verbose", "verbose=", "ignored"):
+    (opts,) = extractions
+    assert opts.progress_bar is False
+    assert opts.chunk_size == 500
+    for named in ("`progress_bar`", "`extract`", str(config), "--progress-bar", "progress_bar=", "ignored"):
         assert named in result.output, (named, result.output)
 
 
@@ -267,14 +268,15 @@ def project(tmp_path):
 def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch):
     """Each step with two front ends gets equal options from both, types included."""
     import moseq2_extract.project as extract_project
-    import moseq2_model.steps as model_steps
+    import moseq2_model.project as fit_project
     import moseq2_viz.steps as viz_steps
     from moseq2_app.cli import cli as moseq2_cli
     from moseq2_app.notebook import extract as extract_gui
+    from moseq2_common.options import read_settings
+    from moseq2_common.project import Project
     from moseq2_extract.project import generate_config
-    from moseq2_model.cli import cli as model_cli
     from moseq2_app.notebook import scores_and_changepoints, train_pca
-    from moseq2_model.gui import learn_model_command
+    from moseq2_model.options import MODEL_STAGE, FitOptions
     from moseq2_viz.cli import cli as viz_cli
     from moseq2_viz.gui import get_best_fit_model
 
@@ -319,13 +321,18 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     assert [input_file for input_file, _ in extractions] == [str(project / "s0" / "depth.avi")] * 2
     _same(extractions[1][1], extractions[0][1])
 
-    # modeling
+    # modeling: `moseq2 fit-model`, then the project layer's fit_model, which shares its settings with the
+    # notebook's Fit model step; each fit's options as the job file it would run holds them
     fits = []
-    monkeypatch.setattr(model_steps, "learn_model", lambda input_file, dest_file, opts, **kwargs: fits.append(opts))
-    learn_model_command(str(project))
-    result = CliRunner().invoke(model_cli, ["learn-model", str(project / "_pca" / "pca_scores.h5"),
-                                            str(project / "models" / "model.p"), "--config-file", str(config)])
+    monkeypatch.setattr(fit_project, "run_job", lambda job_file, **_: fits.append(
+        FitOptions.resolve(config=read_settings(job_file, FitOptions, stage_classes=MODEL_STAGE))))
+    data = read_yaml(str(config))
+    data["model"]["target_duration"] = 0.4  # the changepoints file here is a placeholder, with nothing to aim for
+    write_yaml(data, str(config))
+    result = CliRunner().invoke(moseq2_cli, ["fit-model"])
     assert result.exit_code == 0, result.output
+    (project / "models" / "fit-submitted.yaml").unlink()  # the stand-in fit left no progress: it is no longer going
+    fit_project.fit_model(Project.at(project))
     _same(fits[1], fits[0])
 
     # model selection
@@ -360,28 +367,26 @@ def test_a_depth_range_passed_explicitly_is_used_as_given():
 # Job files, and 1.5.0 projects
 # --------------------------------------------------------------------------
 
-def test_a_job_file_names_its_project(project):
-    """A kappa scan's per-fit job settings file belongs to the project, not to models/."""
-    from moseq2_common.project import find_project
-    from moseq2_model.gui import learn_model_command
+def test_a_job_file_names_its_project(project, monkeypatch):
+    """A fit's job settings file belongs to the project, not to models/."""
+    import moseq2_model.project as fit_project
+    from moseq2_common.project import Project, find_project
 
     rng = np.random.default_rng(0)
     scores = project / "_pca" / "pca_scores.h5"
     with h5py.File(scores, "w") as f:
-        for key, n in {"s0": 120, "s1": 140}.items():
+        for key, n in {"s0": 120}.items():
             f[f"scores/{key}"] = rng.normal(size=(n, 10)).astype("float32")
             f[f"scores_idx/{key}"] = np.arange(n, dtype="float32")
-    config = read_yaml(str(project / "config.yaml"))
-    config["model"].update({"kappa": "scan", "n_models": 2})
-    write_yaml(config, str(project / "config.yaml"))
+    job_files = []
+    monkeypatch.setattr(fit_project, "run_job", lambda job_file, **_: job_files.append(job_file))
 
-    learn_model_command(str(project))
+    fit_project.fit_model(Project.at(project), settings={"target_duration": 0.4})
 
-    job_files = sorted((project / "models").glob("model-*-job.yaml"))
-    assert len(job_files) == 2
-    for job_file in job_files:
-        found = find_project(str(job_file))
-        assert found is not None and found.folder.resolve() == project.resolve(), (job_file, found)
+    (job_file,) = job_files
+    assert job_file.parent == project / "models"
+    found = find_project(str(job_file))
+    assert found is not None and found.folder.resolve() == project.resolve(), (job_file, found)
 
 
 def test_a_flat_config_stops_with_the_old_project_message(tmp_path, pca_steps, monkeypatch):

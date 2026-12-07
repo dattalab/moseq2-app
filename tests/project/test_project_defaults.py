@@ -4,18 +4,16 @@ Run from a project folder (or pointed at one with ``--project-file`` or
 ``--config-file``), a command whose input is something the project already holds
 can be run without naming it:
 
-- ``learn-model``, ``kappa-scan``, ``apply-model`` and ``count-frames`` read
-  the PC scores ``moseq2-project.yaml`` names;
 - ``make-df``, ``make-crowd-movies``, ``plot-transition-graph`` and
   ``plot-stats`` read the project's current model;
 - ``get-best-model`` reads the changepoints it names, compares the models in
   ``models/`` and draws ``plots/model_vs_pc_changepoints``, as the notebook does;
 - ``moseq2 extract`` extracts the recordings of the project it runs in, or the
   ones named;
-- ``learn-model`` writes ``models/model.p``, ``kappa-scan`` writes into
-  ``models/`` and ``apply-model`` into ``applied_models/``, as the notebook does;
 - ``moseq2 scores-and-changepoints`` reads the components the project names.
 
+``moseq2 fit-model`` takes no paths: it fits the PC scores
+``moseq2-project.yaml`` names into ``models/model.p``, as the notebook does.
 ``moseq2 standalone clip-scores`` reads no project: it clips the scores file it
 is given.
 
@@ -126,83 +124,26 @@ def stand_in(monkeypatch, module, *names):
 
 @pytest.fixture
 def model(monkeypatch):
-    import moseq2_model.cli as cli
+    """``moseq2``, with the fit stood in for by a recorder of what it was given, and what a fit does after it
+    (making its model the project's, drawing its figures, the closing line) left out."""
+    from moseq2_app.cli import cli
+    from moseq2_model import project as fit_project
+    from moseq2_model import steps
 
-    return cli.cli, stand_in(monkeypatch, cli.steps, "learn_model", "kappa_scan", "apply_model")
+    calls = stand_in(monkeypatch, steps, "fit_model")
+    for name in ("_make_current", "_save_figures"):
+        monkeypatch.setattr(fit_project, name, lambda *args: None)
+    monkeypatch.setattr(fit_project, "closing_line", lambda *args: "")
+    return cli, calls
 
 
-def test_learn_model_defaults_to_the_project_scores_and_models_folder(project, model):
+def test_fit_model_fits_the_project_scores_into_models_model_p(project, model):
     cli, calls = model
-    run(cli, "learn-model", cwd=project)
+    run(cli, "fit-model", "--target-duration", "0.4", cwd=project)
 
-    (input_file, dest_file, _), _ = calls["learn_model"]
+    (input_file, dest_file, _), _ = calls["fit_model"]
     assert Path(input_file) == project / SCORES
     assert Path(dest_file) == project / "models" / "model.p"
-
-
-def test_learn_model_typed_arguments_win(project, typed, model):
-    cli, calls = model
-    run(cli, "learn-model", typed / "scores.h5", typed / "fit.p", cwd=project)
-
-    (input_file, dest_file, _), _ = calls["learn_model"]
-    assert Path(input_file) == typed / "scores.h5"
-    assert Path(dest_file) == typed / "fit.p"
-
-
-def test_learn_model_with_only_the_scores_typed_writes_models_model_p(project, typed, model):
-    cli, calls = model
-    run(cli, "learn-model", typed / "scores.h5", cwd=project)
-
-    (input_file, dest_file, _), _ = calls["learn_model"]
-    assert Path(input_file) == typed / "scores.h5"
-    assert Path(dest_file) == project / "models" / "model.p"
-
-
-def test_learn_model_pointed_at_a_project_uses_its_scores(project, elsewhere, model):
-    cli, calls = model
-    run(cli, "learn-model", "--project-file", project / BOOKKEEPING, cwd=elsewhere)
-
-    (input_file, dest_file, _), _ = calls["learn_model"]
-    assert Path(input_file) == project / SCORES
-    assert Path(dest_file) == project / "models" / "model.p"
-
-
-def test_kappa_scan_defaults_to_the_project_scores_and_models_folder(project, typed, model):
-    cli, calls = model
-    run(cli, "kappa-scan", cwd=project)
-    (input_file, output_dir, _), _ = calls["kappa_scan"]
-    assert Path(input_file) == project / SCORES
-    assert Path(output_dir) == project / "models"
-
-    run(cli, "kappa-scan", typed / "scores.h5", typed / "models", cwd=project)
-    (input_file, output_dir, _), _ = calls["kappa_scan"]
-    assert Path(input_file) == typed / "scores.h5"
-    assert Path(output_dir) == typed / "models"
-
-
-def test_apply_model_defaults_to_the_project_scores_and_applied_models(project, typed, model):
-    cli, calls = model
-    run(cli, "apply-model", typed / "model.p", cwd=project)
-    (model_file, pc_file, dest_file, _), _ = calls["apply_model"]
-    assert Path(model_file) == typed / "model.p"
-    assert Path(pc_file) == project / SCORES
-    assert Path(dest_file) == project / "applied_models" / "model.p"
-
-    run(cli, "apply-model", typed / "model.p", typed / "scores.h5", typed / "applied.p", cwd=project)
-    (model_file, pc_file, dest_file, _), _ = calls["apply_model"]
-    assert Path(pc_file) == typed / "scores.h5"
-    assert Path(dest_file) == typed / "applied.p"
-
-
-def test_count_frames_defaults_to_the_project_scores(project, typed, monkeypatch):
-    import moseq2_model.cli as cli
-
-    calls = stand_in(monkeypatch, cli, "count_frames_wrapper")
-    run(cli.cli, "count-frames", cwd=project)
-    assert Path(calls["count_frames_wrapper"][1]["input_file"]) == project / SCORES
-
-    run(cli.cli, "count-frames", typed / "scores.h5", cwd=project)
-    assert Path(calls["count_frames_wrapper"][1]["input_file"]) == typed / "scores.h5"
 
 
 def test_standalone_clip_scores_clips_the_file_named(project, typed, monkeypatch):
@@ -219,24 +160,25 @@ def test_standalone_clip_scores_clips_the_file_named(project, typed, monkeypatch
 
 def test_a_project_with_no_scores_yet_says_how_to_make_them(project, model):
     cli, _ = model
-    write_yaml({"sessions": {}, "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}},
-                "applied_models": []}, str(project / BOOKKEEPING))
+    write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
+                                       "uuid": "u1"}},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+               str(project / BOOKKEEPING))
 
-    message = stops(invoke(cli, "learn-model", cwd=project))
+    message = stops(invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project))
 
-    assert "INPUT_FILE" in message
-    assert str(project / BOOKKEEPING) in message
-    assert "`moseq2 scores-and-changepoints` in the project folder" in message
+    assert "Fit model needs the PC scores and changepoints, and this project has no PC scores yet." in message
+    assert "run `moseq2 scores-and-changepoints`" in message
 
 
-def test_a_recorded_file_that_is_gone_is_named(project, model):
+def test_scores_recorded_but_gone_say_how_to_make_them(project, model):
     cli, _ = model
     (project / SCORES).unlink()
 
-    message = stops(invoke(cli, "learn-model", cwd=project))
+    message = stops(invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project))
 
-    assert str(project / SCORES) in message
-    assert "does not exist" in message
+    assert "this project has no PC scores yet" in message
+    assert "run `moseq2 scores-and-changepoints`" in message
 
 
 # ------------------------------------------------------------------ the current model
@@ -282,7 +224,7 @@ def test_a_project_with_no_current_model_says_how_to_pick_one(project, viz):
 
     assert "MODEL_FIT" in message
     assert "current model" in message
-    assert "learn-model" in message and "get-best-model" in message
+    assert "`moseq2 fit-model`" in message
 
 
 def test_get_best_model_defaults_to_the_project(project, typed, viz):
@@ -363,9 +305,6 @@ def test_scores_and_changepoints_read_the_project_components(project, pca):
 # ------------------------------------------------------------------ outside a project
 
 OUTSIDE = [
-    ("model", ["learn-model"], "INPUT_FILE"),
-    ("model", ["kappa-scan"], "INPUT_FILE"),
-    ("model", ["count-frames"], "INPUT_FILE"),
     ("viz", ["plot-stats"], "MODEL_FIT"),
     ("viz", ["get-best-model"], "MODEL_DIR"),
 ]

@@ -1,8 +1,8 @@
 """Split a command line moseq2 writes back into its arguments.
 
-A SLURM extraction records each recording's ``sbatch`` line, and ``kappa-scan``
-writes one per fit into a script, with paths as arguments. Tests run each
-written command to check what the job would do, so they split it first.
+A SLURM extraction or fit records its ``sbatch`` line, with paths as
+arguments. Tests run each written command to check what the job would do, so
+they split it first.
 """
 
 from __future__ import annotations
