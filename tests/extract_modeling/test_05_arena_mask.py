@@ -544,7 +544,7 @@ def plane_run(tmp_path_factory, raw_sessions):
     showed or wrote.
     """
     from moseq2_common.project import Project
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_extract.project import extract
     from moseq2_extract.io.image import read_image
     from moseq2_extract.session_config import recordings_options
@@ -552,7 +552,7 @@ def plane_run(tmp_path_factory, raw_sessions):
     root = tmp_path_factory.mktemp("plane") / "project"
     shutil.copytree(raw_sessions / STILL_RECORDING, root / STILL_RECORDING)
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data["use_plane_bground"] = True
         config_data["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
@@ -696,14 +696,14 @@ def test_arena_preview_matches_extraction_for_graduated_walls(tmp_path, raw_sess
     over the same frames with the same saved settings.
     """
     import h5py
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_extract.helpers.wrappers import extract_wrapper
     from moseq2_extract.session_config import recordings_options
 
     root = tmp_path / "project"
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data["graduate_walls"] = True
 
@@ -748,12 +748,12 @@ def test_the_tool_opens_and_previews_a_config_that_turns_a_filter_off(tmp_path, 
     ``config.yaml``'s values for a recording with no entry, has to take them too: open on a
     ``config.yaml`` holding one, preview an extraction, and save it unchanged.
     """
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     with update_config(str(config), section="extract") as config_data:
         config_data[key] = off
 

@@ -86,11 +86,11 @@ def test_the_labeler_and_the_comparison_tool_render_through_the_step(project, tm
 
 @pytest.fixture
 def arena_project(tmp_path, raw_sessions):
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     shutil.copytree(f"{raw_sessions}/saline_example_0", root / "saline_example_0")
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     return root
 
 

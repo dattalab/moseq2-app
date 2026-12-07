@@ -179,7 +179,16 @@ def _commands(kind: str) -> list[click.Command]:
 
 
 class _Moseq2(click.Group):
-    """``moseq2``: its help lists the steps, then each standalone command, then the records commands."""
+    """``moseq2``: its help lists the steps, then each standalone command, then the records commands. Looking a
+    command up adds the commands of every module first (``_build``)."""
+
+    def get_command(self, ctx: click.Context, cmd_name: str):
+        _build()
+        return super().get_command(ctx, cmd_name)
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        _build()
+        return super().list_commands(ctx)
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         limit = formatter.width - 6 - 24
@@ -209,6 +218,9 @@ def standalone():
 
 
 def _build() -> None:
+    """Add every module's commands to ``cli`` and ``standalone``. Run again, it adds those of a module that was
+    still being imported the first time: importing a module of ``moseq2_app.commands`` before this one imports
+    this one from inside it, and builds the groups while that module has declared nothing yet."""
     for command in _commands("STEPS") + _commands("RECORDS"):
         cli.add_command(command)
     for command in _commands("HIDDEN"):

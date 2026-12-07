@@ -7,7 +7,7 @@ on that file, instead of extracting. Each job has to
 extract with the project's config file, and the arena tool's settings from the
 recording's entry when the session config has one. ``threads`` and
 ``compress_threads`` are the CPUs the job asks for, whatever either file holds.
-A config written by ``generate-config`` names no config file of its own, and
+A config written by Setup names no config file of its own, and
 no ``--config-file`` reaches the written lines.
 
 The jobs go to the stand-ins in ``tests/fake_slurm``, which hold them in the
@@ -29,12 +29,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 import moseq2_extract.steps as extract_steps
 from commands import split_command
 from moseq2_app.cli import cli
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_extract.project import set_up
 from slurm_fakes import fake_slurm, job_file_of, submitted_lines  # noqa: F401 -- the fixture
 
 SESSION = "session_1"
@@ -52,7 +52,7 @@ def run(group, *args):
 
 @pytest.fixture
 def project(tmp_path, raw_sessions):
-    """One recording and a config from ``generate-config``, set to SLURM, naming the fixture's head/tail
+    """One recording and a config from Setup, set to SLURM, naming the fixture's head/tail
     classifier, and with values changed from their defaults."""
     session = tmp_path / SESSION
     session.mkdir()
@@ -61,7 +61,7 @@ def project(tmp_path, raw_sessions):
     shutil.copy(Path(raw_sessions) / CLASSIFIER, tmp_path / CLASSIFIER)
 
     config = tmp_path / "config.yaml"
-    run(extract_cli.cli, "generate-config", "-o", str(config))
+    set_up(tmp_path)
     data = read_yaml(str(config))
     # paths are not settings: config.yaml names no config file of its own
     assert "config_file" not in data["extract"]

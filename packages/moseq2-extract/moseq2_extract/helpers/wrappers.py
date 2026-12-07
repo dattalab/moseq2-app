@@ -222,10 +222,9 @@ def warn_without_flip_classifier(input_file, config_data):
         "it continuous from frame to frame, but nothing decides which end of the "
         "mouse is its head, so every frame of the recording may face the wrong way. "
         "To orient the mouse, get a flip classifier that matches your camera and "
-        "mice, either a pre-trained one with `moseq2-extract download-flip-file "
-        "config.yaml` (which writes its path into config.yaml) or one trained in the "
-        "Flip-Classifier-Training-Notebook, and pass it as flip_classifier in the "
-        "config file or with --flip-classifier.",
+        "mice, either a pre-trained one with `moseq2 standalone download-flip-classifier` "
+        "or one trained in the Flip-Classifier-Training-Notebook, and pass it as "
+        "flip_classifier in the config file or with --flip-classifier.",
         NoFlipClassifierWarning,
         stacklevel=2,
     )
@@ -311,9 +310,9 @@ def validate_flip_classifier(config_data, recording=None):
     if not exists(flip_classifier):
         raise FlipClassifierMissingError(
             f"The flip classifier {flip_classifier} (flip_classifier in config.yaml's extract section, or "
-            "--flip-classifier) does not exist. Correct the path; download a classifier with `moseq2-extract "
-            "download-flip-file config.yaml`, which writes its path into config.yaml; or set flip_classifier to "
-            "null to extract without one."
+            "--flip-classifier) does not exist. Correct the path, or set flip_classifier to null: in a project, "
+            "extraction then uses the head/tail detection of Setup's Animals setting (`moseq2 setup --animals`), "
+            "and outside one it extracts without one."
         )
 
     crop_size = tuple(config_data.get("crop_size", (80, 80)))
@@ -323,8 +322,9 @@ def validate_flip_classifier(config_data, recording=None):
     except Exception as error:
         raise FlipClassifierError(
             f"The flip classifier {flip_classifier} could not be read ({type(error).__name__}: {error}). Check "
-            "that flip_classifier names a classifier file: one downloaded with `moseq2-extract download-flip-file "
-            "config.yaml` (an .npz), or one saved by the Flip-Classifier-Training notebook."
+            "that flip_classifier names a classifier file: one downloaded for Setup's Animals setting (`moseq2 setup "
+            "--animals`) or with `moseq2 standalone download-flip-classifier` (an .npz), or one saved by the "
+            "Flip-Classifier-Training notebook."
         ) from None
 
     trained = training_settings(clf) or {}
@@ -355,11 +355,9 @@ def validate_flip_classifier(config_data, recording=None):
             f"  To fix this, either:\n"
             f"  1. Change crop_size in your config.yaml (in the arena tool, its crop size box)\n"
             f"     to ({expected_crop}, {expected_crop}) to match your current flip classifier.\n"
-            f"  2. Download a flip classifier that matches your current crop_size by\n"
-            f"     re-running the download step with the correct selection:\n"
-            f"       CLI:      moseq2-extract download-flip-file config.yaml\n"
-            f"       Notebook: change the 'selection' parameter in the download cell\n"
-            f"                 (selection=1 for K2, selection=3 for Azure/Orbbec)"
+            f"  2. Use the flip classifier for your camera: set the camera in Setup\n"
+            f"     (`moseq2 setup --camera-type`, or the notebook's Setup step) and set\n"
+            f"     flip_classifier to null, and extraction downloads the one for it."
         )
 
     if trained.get("cleaning"):

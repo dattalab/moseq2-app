@@ -144,11 +144,11 @@ DEFAULT_STORED = {"spatial_filter_size": [3], "temporal_filter_size": [0], "tail
 def flip_project(tmp_path):
     """Two extracted sessions, each with five labeled frames, listed in moseq2-project.yaml, and a
     config.yaml; session_b's arena-tool entry in session_config.yaml sets a spatial filter of 5."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     rng = np.random.default_rng(0)
     h5s = {}
     for i, name in enumerate(("session_a", "session_b")):
@@ -220,11 +220,11 @@ def test_a_sessions_recording_is_found_through_the_bookkeeping_file(tmp_path, mo
     """Labeled sessions are extraction files with no uuid and no results yaml beside them: the project's
     moseq2-project.yaml says which recording each one is, so session_b's arena-tool entry reaches training."""
     from moseq2_app.steps import train_flip_classifier
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     root.mkdir(parents=True)
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     rng = np.random.default_rng(0)
     h5s, sessions = {}, {}
     for i, name in enumerate(("session_a", "session_b")):

@@ -17,7 +17,8 @@ outputs go (its session's folder in ``aggregate_results/``), the uuid
 ``moseq2-project.yaml`` gives the session and the settings files the run reads,
 starts the run's record with the project, and calls the function here with that
 record. ``moseq2 standalone extract`` calls ``extract`` here once per recording
-named.
+named, ``moseq2 standalone generate-config`` calls ``generate_config``, and
+``moseq2 standalone download-flip-classifier`` calls ``download_flip_file``.
 
 Each step reports what it is doing through ``moseq2_common.report``: its
 ``reporter`` argument, or the reporter of the step that called it, or by default
@@ -50,9 +51,9 @@ from moseq2_common.records import Record, check_inputs, start_record, write_reco
 from moseq2_common.report import Reporter, current, reporting
 from moseq2_common.yaml import write_config
 from moseq2_extract.helpers.wrappers import extract_wrapper, get_roi_wrapper
-from moseq2_extract.options import ExtractOptions, RoiOptions
+from moseq2_extract.options import ExtractOptions, ProjectOptions, RoiOptions
 from moseq2_extract.recordings import standalone_outputs
-from moseq2_extract.setup import _CAMERA_TYPE, CAMERA_PRESETS, _computing, _defaults, _stages, project_camera
+from moseq2_extract.setup import CAMERA_PRESETS, CAMERA_TYPE, computing_blocks, defaults, project_camera, stages
 from moseq2_extract.util import filter_warnings
 
 #: ExtractOptions fields extract_wrapper takes as arguments rather than in its dict.
@@ -180,9 +181,10 @@ def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> P
 
     ``camera_type`` is ``kinect`` (or ``k2``), ``azure``, or ``auto``, which
     takes ``azure`` when every recording in ``output_file``'s folder is an
-    ``.mkv`` and ``kinect`` otherwise. An existing file is replaced only when
-    ``overwrite`` is True; otherwise it is kept as it is. The sections and
-    presets are ``moseq2_extract.setup``'s.
+    ``.mkv`` and ``kinect`` otherwise. The top level holds the camera,
+    ``animals`` at its default and an empty ``exclude``. An existing file is
+    replaced only when ``overwrite`` is True; otherwise it is kept as it is. The
+    sections and presets are ``moseq2_extract.setup``'s.
     """
     if exists(output_file) and not overwrite:
         return Path(output_file)
@@ -193,11 +195,12 @@ def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> P
         raise ValueError(f"generate-config takes the camera types auto, kinect (or k2) and azure, not "
                          f"{camera_type!r}. Pass one of those as --camera-type.")
     preset = CAMERA_PRESETS[camera]
-    data = {"camera_type": _CAMERA_TYPE[camera]}
-    for section, classes in _stages().items():
-        data[section] = {**_defaults(classes), **preset.get(section, {})}
-    data["computing"] = _computing()
-    data["exclude"] = []
+    project = defaults((ProjectOptions,))
+    data = {"camera_type": CAMERA_TYPE[camera], "animals": project["animals"]}
+    for section, classes in stages().items():
+        data[section] = {**defaults(classes), **preset.get(section, {})}
+    data["computing"] = computing_blocks()
+    data["exclude"] = project["exclude"]
     write_config(data, output_file)
     return Path(output_file)
 

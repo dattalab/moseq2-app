@@ -99,8 +99,8 @@ def old_project_message(file: Path, reason: str) -> str:
         "and MoSeq2 1.6.0 does not read or convert those projects. To finish this project, install the "
         "version it was started with in a separate environment: "
         '`python -m pip install "moseq2-app==1.5.0"`. To use 1.6.0, make a new project folder holding '
-        "(or linking to) the raw recordings and start there with the 1.6 notebooks or "
-        "`moseq2-extract generate-config`."
+        "(or linking to) the raw recordings and start there with `moseq2 setup` (or the notebook's Setup "
+        "step)."
     )
 
 

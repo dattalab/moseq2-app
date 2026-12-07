@@ -15,7 +15,7 @@ top-level ``computing`` section, keyed by the step's command name::
 so two steps that share their other settings can still run in different places.
 ``ComputingOptions`` declares the fields; each step subclasses it with its
 ``STEP`` and its own defaults, and its package lists the subclass in its options
-module's ``COMPUTING`` tuple, from which ``generate-config`` writes the blocks.
+module's ``COMPUTING`` tuple, from which ``moseq2_extract.steps.generate_config`` writes the blocks.
 ``moseq2_common.options.read_settings`` reads a computing class from
 ``computing.<STEP>`` and ``save_settings`` writes it there.
 

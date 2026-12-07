@@ -59,12 +59,12 @@ def write_session(path, uuid, key, start, *, frames=200, timestamps=None, seed=0
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of two extracted sessions, listed in its moseq2-project.yaml."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
     config["pca"].update({"cluster_type": "local", "nworkers": 1, "overwrite_pca_train": True,
                           "overwrite_pca_apply": True, "dask_cache_path": str(tmp_path / "cache")})
@@ -306,18 +306,17 @@ def test_a_frame_count_that_disagrees_with_the_timestamps_stops_before_work(proj
 
 
 def moseq2_extract_in(root, raw_sessions):
-    """``moseq2 extract`` run from the project ``root`` after ``generate-config``, its config naming the
+    """``moseq2 extract`` run from the project ``root`` after ``moseq2 setup``, its config naming the
     fixture's head/tail classifier so nothing is downloaded."""
     from moseq2_app.cli import cli as moseq2
-    from moseq2_extract.cli import cli
 
-    CliRunner().invoke(cli, ["generate-config", "--output-file", str(root / "config.yaml")])
-    config = read_yaml(str(root / "config.yaml"))
-    config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
-    write_yaml(config, str(root / "config.yaml"))
     before = os.getcwd()
     os.chdir(root)
     try:
+        CliRunner().invoke(moseq2, ["setup"])
+        config = read_yaml(str(root / "config.yaml"))
+        config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
+        write_yaml(config, str(root / "config.yaml"))
         return CliRunner().invoke(moseq2, ["extract"])
     finally:
         os.chdir(before)
