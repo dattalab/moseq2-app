@@ -12,6 +12,8 @@ download fails, it shows the problem and the fix. A classifier named in
 Under the frame is the arena widget (``moseq2_app.roi.widget.ArenaMaskWidget``):
 pick a recording, adjust its arena and the mouse settings while watching the
 preview, and save them as that recording's entry in ``session_config.yaml``.
+It lists every recording in the project, extracted or not, so an extracted
+recording's arena can be checked, or adjusted and the recording extracted again.
 Its extraction preview waits for the download and uses the project's head/tail
 detection, as extraction does (``ArenaFrame.head_tail``). What opening the
 widget prints is kept out of the cell: when it finds no recording to show, the
@@ -125,16 +127,17 @@ class ArenaTool:
         self.arena = self._open_widget() if Path(self.frame.project.config_file).is_file() else None
 
     def _open_widget(self):
-        """The arena widget on the frame's project, opened with what it prints kept out of the cell. When it
-        finds no recording to show, what its search printed becomes the frame's notes; when it cannot open,
-        the frame shows the problem."""
+        """The arena widget on the frame's project, listing every recording, extracted or not, and opened with
+        what it prints kept out of the cell. When it finds no recording to show, what its search printed becomes
+        the frame's notes; when it cannot open, the frame shows the problem."""
         from moseq2_app.roi.widget import ArenaMaskWidget
 
         reporter = _LineReporter(self.frame)
         details = io.StringIO()
         try:
             with reporting(reporter), capture.captured(reporter, details):
-                arena = ArenaMaskWidget(str(self.frame.project.folder), head_tail=self.frame.head_tail)
+                arena = ArenaMaskWidget(str(self.frame.project.folder), skip_extracted=False,
+                                        head_tail=self.frame.head_tail)
         except Exception as error:  # noqa: BLE001 -- shown in the frame, never as a traceback in the cell
             self.frame.report_problem(error, details.getvalue())
             return None

@@ -5,7 +5,9 @@ head/tail detection matters: the first time the tool opens in a project whose
 published classifier is not in the project folder yet, one line while it
 downloads, gone once it is in; a problem panel if the download fails, with the
 widget still open below it. The widget's extraction preview uses the project's
-head/tail detection, as extraction does. Outside a project the frame says how
+head/tail detection, as extraction does. The widget lists every recording in the
+project, extracted or not, so an extracted recording's arena can be checked or
+adjusted and the recording extracted again. Outside a project the frame says how
 to start one, and no widget opens.
 """
 
@@ -17,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from extract_projects import CLASSIFIER, small_project
+from extract_projects import CLASSIFIER, recorded_extraction, small_project
 from widgets import buttons_of, click
 
 #: The download line (approved in the design record).
@@ -163,6 +165,48 @@ def test_with_detection_present_no_line_shows(tmp_path, raw_sessions, monkeypatc
     monkeypatch.setattr(ipython_display, "display", lambda *objects, **kwargs: shown.extend(objects))
     tool._ipython_display_()
     assert shown == [tool.frame, tool.arena]
+
+
+def test_every_recording_is_listed_extracted_or_not(tmp_path, raw_sessions, monkeypatch, no_download):
+    project = small_project(tmp_path / "project", raw_sessions, ("saline_example_0", "saline_example_1"))
+    recorded_extraction(project, "saline_example_0/depth.avi")
+
+    tool = _open(project, monkeypatch)
+
+    listed = ["saline_example_0/depth.avi", "saline_example_1/depth.avi"]
+    assert list(tool.arena.sessions) == listed
+    assert tool.arena.session_data.param.path.objects == listed
+    assert tool.frame.lines == []
+
+
+def test_a_project_with_every_recording_extracted_still_opens_them(tmp_path, raw_sessions, monkeypatch,
+                                                                   no_download):
+    project = small_project(tmp_path / "project", raw_sessions)
+    recorded_extraction(project, "saline_example_0/depth.avi")
+
+    tool = _open(project, monkeypatch)
+
+    assert tool.arena.view is not None
+    assert list(tool.arena.sessions) == ["saline_example_0/depth.avi"]
+    assert tool.frame.lines == []
+    assert tool.frame.problem == {}
+
+
+def test_adjusting_an_extracted_recordings_arena_plans_it_again(tmp_path, raw_sessions, monkeypatch,
+                                                                no_download):
+    from moseq2_extract import project as extraction
+
+    project = small_project(tmp_path / "project", raw_sessions, ("saline_example_0", "saline_example_1"))
+    extracted, other = "saline_example_0/depth.avi", "saline_example_1/depth.avi"
+    recorded_extraction(project, extracted)
+    tool = _open(project, monkeypatch)
+
+    tool.arena.session_data.path = extracted
+    tool.arena.session_data.crop_size = 100
+    click(buttons_of(tool.arena.view)["Save session parameters"])
+
+    plans = {p.key: (p.plan, p.reason) for p in extraction.plan(project)}
+    assert plans == {extracted: ("redo", "its arena was adjusted"), other: ("new", "")}
 
 
 def test_outside_a_project_the_tool_says_how_to_start_one(tmp_path, monkeypatch, no_download):
