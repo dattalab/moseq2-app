@@ -320,5 +320,6 @@ def test_progress_flags_an_output_computed_with_a_session_exclude_now_leaves_out
 
     lines = stale_outputs(proj)
 
-    assert any(ANT in line and "exclude" in line and "run scores-and-changepoints again" in line for line in lines), lines
+    assert any(ANT in line and "Setup's recording list now leaves out" in line and "run scores-and-changepoints again" in line
+               for line in lines), lines
     assert not any(BEE in line for line in lines), lines
