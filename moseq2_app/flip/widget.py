@@ -19,7 +19,7 @@ from moseq2_extract.helpers.wrappers import FlipClassifierMissingError
 from moseq2_extract.util import gen_batch_sequence
 from moseq2_common.video import write_frames_preview
 from moseq2_app.flip.train import SAVE_AND_RETRAIN, default_classifier_path, notebook_project
-from moseq2_app.labels import (FLIP_LABELS_STEP, STOP, WIPE, labelled_in, remove_labels, save_record, stale,
+from moseq2_viz.labels import (FLIP_LABELS_STEP, STOP, WIPE, labelled_in, remove_labels, save_record, stale,
                                stale_labels_message, stopped_message)
 
 
@@ -402,7 +402,7 @@ class FlipClassifierWidget:
     def save_frame_ranges(self):
         """Write the ranges the widget shows to ``training_data_path``, replacing what it held, and the save's
         record beside it, naming each labeled session's extraction and the run that wrote it
-        (``moseq2_app.labels``)."""
+        (``moseq2_viz.labels``)."""
         if self.stale_labels is not None:
             raise ValueError(f'{self.stale_labels} Nothing was saved: choose {WIPE} or {STOP} in the labeling '
                              'widget above.')

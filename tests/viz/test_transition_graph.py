@@ -1,7 +1,7 @@
 """Transition graphs drawn by moseq2-viz.
 
-``moseq2-viz plot-transition-graph`` draws one graph per group and one per
-pair of groups showing how the two differ. A difference graph keeps only the
+The analysis's transition graph (``moseq2 analyze``, ``plots/transitions``) is
+one graph per group and one per pair of groups showing how the two differ. A difference graph keeps only the
 syllables with an edge above the threshold, so its nodes are a subset of the
 syllables and not numbered from zero.
 """

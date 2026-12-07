@@ -1,20 +1,16 @@
 """Every command runs on one project, wherever it is run from.
 
-A command finds its project from ``--project-file`` (the project's
-``moseq2-project.yaml``), else from ``--config-file``'s project, else from the
-folder it runs in. That one project gives the command its settings (its
-``config.yaml``), its sessions and groups, the bookkeeping file it records its
-outputs in, and the default places of those outputs: ``crowd_movies/`` for
-``make-crowd-movies`` and ``moseq_df.csv`` for ``make-df``. The line saying a
-command runs outside a project is printed only when there is no project. The
-``moseq2`` PCA steps and ``fit-model`` run in the project folder itself; the PCA
-steps' ``standalone`` forms write into the folder they run in, and ``moseq2
-standalone fit-model`` and ``apply-model`` take their settings from the
-``--config-file`` named and read no project.
+A command finds its project from the folder it runs in. That one project gives
+the command its settings (its ``config.yaml``), its sessions and groups, the
+bookkeeping file it records its outputs in, and the places of those outputs.
+The ``moseq2`` PCA steps, ``fit-model`` and ``analyze`` run in the project
+folder itself; the PCA steps' ``standalone`` forms write into the folder they
+run in, and ``moseq2 standalone fit-model`` and ``apply-model`` take their
+settings from the ``--config-file`` named and read no project.
 
-Each command here is run from a folder other than the project, pointed at the
-project with ``--project-file`` or ``--config-file``, with its step stood in for
-by a recorder of what it was given. The project's ``config.yaml`` sets values no
+Each ``standalone`` command here is run from a folder other than the project,
+pointed at its settings with ``--config-file``, with its step stood in for by a
+recorder of what it was given. The project's ``config.yaml`` sets values no
 class default has, so a setting that reaches the step can only have come from it.
 
 ``moseq2 find-roi`` follows ``moseq2 extract``'s rules: in the project in the
@@ -45,6 +41,7 @@ MODEL_NUM_ITER = 7
 MODEL_VAR_NAME = "scores_in_project"
 PCA_CHUNK_SIZE = 777
 
+#: The line a command prints when it runs outside a project; a ``standalone`` command never prints it.
 STANDALONE = "runs outside a project"
 
 
@@ -101,53 +98,6 @@ def _called(calls, name):
     def record(*args, **kwargs):
         calls[name] = (args, kwargs)
     return record
-
-
-# ------------------------------------------------------------------ viz
-
-
-@pytest.fixture
-def viz(monkeypatch):
-    import moseq2_viz.cli as cli
-
-    calls = {}
-    for name in ("make_crowd_movies", "make_df", "get_best_model"):
-        monkeypatch.setattr(cli.steps, name, _called(calls, name))
-    return cli.cli, calls
-
-
-def test_make_crowd_movies_uses_the_project_it_is_pointed_at(project, elsewhere, viz):
-    cli, calls = viz
-    result = run(cli, "make-crowd-movies", project / "model.p", "--project-file", project / BOOKKEEPING,
-                 cwd=elsewhere)
-
-    (index, _, output_dir, opts), _ = calls["make_crowd_movies"]
-    assert opts.max_examples == CROWD_MAX_EXAMPLES
-    assert [f["key"] for f in index["files"]] == [SESSION]
-    assert [f["group"] for f in index["files"]] == ["saline"]
-    assert Path(output_dir) == project / "crowd_movies"
-    assert STANDALONE not in result.output
-    assert list(elsewhere.iterdir()) == []
-
-
-def test_make_df_writes_into_the_project_it_is_pointed_at(project, elsewhere, viz):
-    cli, calls = viz
-    result = run(cli, "make-df", project / "model.p", "--project-file", project / BOOKKEEPING, cwd=elsewhere)
-
-    (_, index, output_file), _ = calls["make_df"]
-    assert [f["key"] for f in index["files"]] == [SESSION]
-    assert Path(output_file) == project / "moseq_df.csv"
-    assert STANDALONE not in result.output
-
-
-def test_get_best_model_records_in_the_project_it_is_pointed_at(project, elsewhere, viz):
-    cli, calls = viz
-    result = run(cli, "get-best-model", project / "models", project / "changepoints.h5", elsewhere / "best.p",
-                 "--project-file", project / BOOKKEEPING, cwd=elsewhere)
-
-    _, kwargs = calls["get_best_model"]
-    assert Path(kwargs["project"].folder) == project
-    assert STANDALONE not in result.output
 
 
 # ------------------------------------------------------------------ model

@@ -21,7 +21,6 @@ import h5py
 import joblib
 import numpy as np
 import pytest
-from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_yaml
 from reporting import CollectingReporter
@@ -102,18 +101,34 @@ def transition_groups(monkeypatch):
     return seen
 
 
-def plot_transitions(root, model):
-    from moseq2_common.bookkeeping import session_index
+def stand_in_extractions(root):
+    """An extraction for each session holding only its uuid and name, all the analysis reads of one before the
+    transition graph is drawn."""
+    for i, (key, uuid, _, _) in enumerate(SESSIONS):
+        folder = root / "aggregate_results" / f"s{i}"
+        folder.mkdir(parents=True, exist_ok=True)
+        with h5py.File(folder / "results.h5", "w") as f:
+            f["metadata/uuid"] = uuid
+            f["metadata/acquisition/SessionName"] = key
+
+
+def analyze_transitions(root, monkeypatch):
+    """``moseq2_viz.project.analyze`` in the project computing only its transition graph, which stops once it has
+    its groups (``transition_groups``); the status lines it said and what it printed."""
     from moseq2_common.project import Project
-    from moseq2_viz.options import TransitionGraphOptions
-    from moseq2_viz.steps import plot_transition_graph
+    from moseq2_viz import project as analysis
+
+    stand_in_extractions(root)
+    real = analysis._parts
+    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [part for part in real(ctx, crowd)
+                                                                if part.key == "transition_graph"])
+    reporter = CollectingReporter()
 
     def run():
         with contextlib.suppress(SystemExit):
-            plot_transition_graph(session_index(Project.at(root)), str(model), str(root / "plots" / "transitions"),
-                                  TransitionGraphOptions(max_syllable=5))
+            analysis.analyze(Project.at(root), reporter=reporter)
 
-    return printed(run)
+    return reporter.statuses, printed(run)
 
 
 def test_apply_model_gives_each_session_its_group(project):
@@ -129,24 +144,24 @@ def test_apply_model_gives_each_session_its_group(project):
     assert joblib.load(applied)["metadata"]["groups"] == groups
 
 
-def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, transition_groups):
+def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, transition_groups, monkeypatch):
     model = fit(project)
     moved = SESSIONS[1][0]
     change_group(project, moved, "amphetamine")
 
-    output = plot_transitions(project, model)
+    statuses, _ = analyze_transitions(project, monkeypatch)
 
-    assert (f"1 sessions are in a different group now than when {model} was fit: {moved} (saline then, "
-            "amphetamine now). The analysis uses the groups in config.yaml.") in output
+    assert statuses.count(f"1 sessions are in a different group now than when {model} was fit: {moved} (saline "
+                          "then, amphetamine now). The analysis uses the groups in config.yaml.") == 1
     # the transition graph groups the sessions as config.yaml does now
     assert sorted(transition_groups[0]) == ["amphetamine", "amphetamine", "amphetamine", "saline"]
 
 
-def test_a_separate_transition_model_uses_its_fit_time_groups(project, transition_groups):
+def test_a_separate_transition_model_uses_its_fit_time_groups(project, transition_groups, monkeypatch):
     model = fit(project, separate_trans=True)
     change_group(project, SESSIONS[1][0], "amphetamine")
 
-    output = plot_transitions(project, model)
+    _, output = analyze_transitions(project, monkeypatch)
 
     assert (f"{model} was fit with a separate transition matrix per group, so its transition analysis uses "
             "the groups it was fit with.") in output
@@ -214,22 +229,3 @@ def test_an_arena_entry_for_a_recording_not_yet_aggregated_is_not_a_warning(proj
         f"{project / 'session_config.yaml'} names cohort3/elsewhere/depth.avi, which is not a recording in this "
         "project. It is ignored; correct or delete the entry if the recording moved."
     ]
-
-
-def test_add_group_without_value_matches_its_default(project):
-    """``add-group`` with no ``-v`` matches its default value, ``Mouse``, instead of stopping under click 8.5."""
-    from moseq2_viz.cli import cli
-
-    for i, (key, _, _, _) in enumerate(SESSIONS):
-        folder = project / "aggregate_results" / f"s{i}"
-        folder.mkdir(parents=True)
-        with h5py.File(folder / "results.h5", "w") as f:
-            f["metadata/acquisition/SubjectName"] = "Mouse" if i == 0 else "rat"
-            f["metadata/acquisition/SessionName"] = f"s{i}"
-
-    result = CliRunner().invoke(cli, ["add-group", "-k", "SubjectName", "-g", "chosen", "-e",
-                                      "--project-file", str(project / "moseq2-project.yaml")],
-                                catch_exceptions=False)
-
-    assert result.exit_code == 0, result.output
-    assert read_yaml(str(project / "config.yaml"))["groups"] == {**GROUPS, SESSIONS[0][0]: "chosen"}

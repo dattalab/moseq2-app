@@ -20,7 +20,7 @@ and discards the rest, and cells 10, 11, 12 and 14 are all cut off there.
 Generating the movies is the longest step in the notebook. A second run
 of the cell finds them on disk and reuses them. How they are made (the
 number of examples, how long an instance must be) is config.yaml's
-``crowd_movies`` section, as for ``make-crowd-movies``.
+``crowd_movies`` section, as for ``moseq2 analyze``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import ipywidgets as widgets
 import numpy as np
 import pytest
 
-from moseq2_app.labels import read_syllable_labels
+from moseq2_viz.labels import read_syllable_labels
 from moseq2_app.main import label_syllables
 from moseq2_app.util import current_analysis
 from moseq2_viz.model.util import parse_model_results
@@ -498,7 +498,7 @@ def test_a_missing_movie_is_made_even_beside_an_unrelated_one(
     reuses the directory. A file that is not a crowd movie, such as a
     stray notes.mp4, does not stand in for the one that is missing.
     """
-    import moseq2_viz.steps as viz_steps
+    import moseq2_viz.helpers.wrappers as viz_wrappers
 
     shutil.copytree(analysis_project, tmp_path, dirs_exist_ok=True)
     paths = current_analysis(str(tmp_path))
@@ -510,12 +510,12 @@ def test_a_missing_movie_is_made_even_beside_an_unrelated_one(
 
     made = []
 
-    def make_movies(index_file, model_path, output_dir, config_data):
+    def make_movies(index_file, model_path, output_dir, config_data, syllables=None):
         made.append(output_dir)
         shutil.copy(next(crowd.glob("syllable_*.mp4")), last)
         return {"all": sorted(str(m) for m in crowd.glob("syllable_*.mp4"))}
 
-    monkeypatch.setattr(viz_steps, "make_crowd_movies_wrapper", make_movies)
+    monkeypatch.setattr(viz_wrappers, "make_crowd_movies_wrapper", make_movies)
     label_syllables(str(paths.project.folder), **LABELLING)
 
     assert made, "the movies were not regenerated"
@@ -578,7 +578,7 @@ def test_a_count_equal_to_what_the_model_uses_is_accepted(tmp_path, analysis_pro
     used. Typing it opens the labeller with that many syllables, after
     making the crowd movies the project does not have yet.
     """
-    import moseq2_viz.steps as viz_steps
+    import moseq2_viz.helpers.wrappers as viz_wrappers
 
     from widgets import capture_display
 
@@ -590,13 +590,13 @@ def test_a_count_equal_to_what_the_model_uses_is_accepted(tmp_path, analysis_pro
     crowd = paths.crowd_movies
     template = next(crowd.glob("syllable_*.mp4"))
 
-    def make_movies(index_file, model_path, output_dir, config_data):
+    def make_movies(index_file, model_path, output_dir, config_data, syllables=None):
         have = {int(MOVIE_NAME.search(m.name)["sorted_id"]) for m in crowd.glob("syllable_*.mp4")}
         for syllable in set(range(config_data["max_syllable"])) - have:
             shutil.copy(template, crowd / f"syllable_sorted-id-{syllable}_(usage)_original-id-{syllable}.mp4")
         return {"all": sorted(str(m) for m in crowd.glob("syllable_*.mp4"))}
 
-    monkeypatch.setattr(viz_steps, "make_crowd_movies_wrapper", make_movies)
+    monkeypatch.setattr(viz_wrappers, "make_crowd_movies_wrapper", make_movies)
     display = capture_display(monkeypatch)
 
     assert label_syllables(str(paths.project.folder), **{**LABELLING, "max_syllables": used}) == used

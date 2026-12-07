@@ -473,8 +473,8 @@ def session_frame_rates(scalar_df):
     if 'h5_path' not in scalar_df.columns:
         raise ValueError(
             'Syllable durations need each session\'s frame rate, which is read from its extraction file, and '
-            'this dataframe has no h5_path column naming the files. Make the dataframe with make-df (or the '
-            'Analysis notebook\'s dataframe cell), or pass fps= to compute_behavioral_statistics.'
+            'this dataframe has no h5_path column naming the files. Make the dataframe with `moseq2 analyze` (or '
+            'the notebook\'s Analysis step), or pass fps= to compute_behavioral_statistics.'
         )
     rates = {}
     for uuid, h5 in scalar_df.groupby('uuid')['h5_path'].first().items():
@@ -1253,7 +1253,7 @@ def make_separate_crowd_movies(config_data, sorted_index, group_keys, label_dict
 
         # Write crowd movie for given group and syllable(s)
         cm_paths[k] = write_crowd_movies(group_index, config_data, ordering,
-                                         labels, uuids, output_subdir)
+                                         labels, uuids, output_subdir, label=f"Rendering crowd movies ({k})")
 
     return cm_paths
 

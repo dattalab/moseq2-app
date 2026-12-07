@@ -1,4 +1,4 @@
-"""``make-crowd-movies``, the syllable labeler and the crowd-movie comparison tool render
+"""``moseq2 analyze``, the syllable labeler and the crowd-movie comparison tool render
 with one set of defaults, ``moseq2_viz.options.CrowdMovieOptions``.
 
 The defaults: examples of at least 4 frames, 20 examples, 10 frames of padding, a colour
@@ -58,23 +58,38 @@ def project(tmp_path, analysis_project_1_6):
 @pytest.fixture
 def rendered(monkeypatch, tmp_path):
     """The settings each call of the crowd-movie wrapper is handed, in call order."""
-    import moseq2_viz.steps as viz_steps
+    import moseq2_viz.helpers.wrappers as viz_wrappers
 
     calls = []
     groups = []
     movie = tmp_path / "movie.mp4"
     movie.write_bytes(b"")
 
-    def wrapper(index_file, model_path, output_dir, config_data):
+    def wrapper(index_file, model_path, output_dir, config_data, syllables=None):
         calls.append(dict(config_data))
         if config_data["specific_syllable"] is None:
-            # make-crowd-movies leaves the count to the wrapper, which this stub does not compute
-            return {"all": [_movie(output_dir, s) for s in range(config_data["max_syllable"] or 3)]}
+            count = len(syllables) if syllables is not None else config_data["max_syllable"] or 3
+            return {"all": [_movie(output_dir, s) for s in range(count)]}
         return {group: [str(movie)] for group in groups}
 
-    monkeypatch.setattr(viz_steps, "make_crowd_movies_wrapper", wrapper)
+    monkeypatch.setattr(viz_wrappers, "make_crowd_movies_wrapper", wrapper)
     # the comparison tool's groups, filled in once the tool knows them
     return calls, groups
+
+
+def _analyze_crowd_movies(project, *args):
+    """``moseq2 analyze`` in ``project`` with ``args`` typed, computing only its crowd movies."""
+    from moseq2_app.cli import cli
+    from moseq2_viz import project as analysis
+
+    with pytest.MonkeyPatch.context() as patch:
+        real = analysis._parts
+        patch.setattr(analysis, "_parts", lambda ctx, crowd: [part for part in real(ctx, crowd)
+                                                                if part.key == "crowd_movies"])
+        patch.chdir(project)
+        result = CliRunner().invoke(cli, ["analyze", *args], prog_name="moseq2", catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    return result
 
 
 def _cpus():
@@ -90,7 +105,6 @@ def test_three_crowd_movie_front_ends_share_one_set_of_defaults(project, analysi
     from moseq2_app.viz.controller import CrowdMovieComparison
     from moseq2_common.bookkeeping import session_index
     from moseq2_common.project import Project
-    from moseq2_viz.cli import cli
     from moseq2_viz.options import CrowdMovieOptions
 
     calls, groups = rendered
@@ -100,11 +114,8 @@ def test_three_crowd_movie_front_ends_share_one_set_of_defaults(project, analysi
     assert {k: reference[k] for k in DEFAULTS} == DEFAULTS
     assert reference["processes"] == _cpus()
 
-    # make-crowd-movies, with nothing typed but the files
-    result = CliRunner().invoke(cli, ["make-crowd-movies", str(analysis_project_1_6 / "models" / "model.p"),
-                                      "--project-file", str(analysis_project_1_6 / "moseq2-project.yaml"),
-                                      "-o", str(tmp_path / "cli")], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    # moseq2 analyze, with nothing typed
+    _analyze_crowd_movies(project)
 
     # the Analysis notebook's labeler cell
     label_syllables(str(project), max_syllables=3)
@@ -121,14 +132,14 @@ def test_three_crowd_movie_front_ends_share_one_set_of_defaults(project, analysi
 
     assert len(calls) == 3, calls
     shared = sorted(set(reference) - CHOSEN)
-    for front_end, settings in zip(("make-crowd-movies", "labeler", "comparison"), calls):
+    for front_end, settings in zip(("moseq2 analyze", "labeler", "comparison"), calls):
         assert {k: settings[k] for k in shared} == {k: reference[k] for k in shared}, front_end
 
 
 def test_the_crowd_movies_section_reaches_the_labeler_and_the_comparison_tool(project, rendered, tmp_path,
                                                                              monkeypatch, displayed):
     """The Analysis notebook's labeler and comparison tool render with the settings config.yaml's
-    ``crowd_movies`` section holds, as ``make-crowd-movies`` does."""
+    ``crowd_movies`` section holds, as ``moseq2 analyze`` does."""
     import ipywidgets
 
     from moseq2_app.main import interactive_crowd_movie_comparison, label_syllables
@@ -155,10 +166,9 @@ def test_the_crowd_movies_section_reaches_the_labeler_and_the_comparison_tool(pr
 
 
 @pytest.mark.parametrize("affinity", [True, False], ids=["affinity", "no-affinity"])
-def test_crowd_movie_workers_follow_the_cpus_available_to_the_process(affinity, rendered, tmp_path, monkeypatch):
+def test_crowd_movie_workers_follow_the_cpus_available_to_the_process(affinity, project, rendered, monkeypatch):
     """Inside a 3-CPU allocation of a 64-CPU machine, 3 workers; where the OS reports no
     affinity (macOS, Windows), the machine's count."""
-    from moseq2_viz.cli import cli
     from moseq2_viz.options import CrowdMovieOptions
 
     calls, _ = rendered
@@ -172,21 +182,16 @@ def test_crowd_movie_workers_follow_the_cpus_available_to_the_process(affinity, 
 
     assert CrowdMovieOptions().processes == expected
 
-    from configs import write_bookkeeping, write_session_labels
-
-    (tmp_path / "model.p").write_text("placeholder")  # an empty input stops a step
-    write_bookkeeping(tmp_path, ["aggregate_results/session_0"])  # a project with no session stops the command
-    write_session_labels(tmp_path, ["aggregate_results/session_0"])
-    project_file = str(tmp_path / "moseq2-project.yaml")
-    result = CliRunner().invoke(cli, ["make-crowd-movies", str(tmp_path / "model.p"), "--project-file", project_file,
-                                      "--specific-syllable", "0", "-o", str(tmp_path / "out")],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    _analyze_crowd_movies(project)
     assert calls[-1]["processes"] == expected
 
-    # a number typed on the command line is used as given
-    result = CliRunner().invoke(cli, ["make-crowd-movies", str(tmp_path / "model.p"), "--project-file", project_file,
-                                      "--specific-syllable", "0", "--processes", "2", "-o", str(tmp_path / "out")],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    # a number typed on the command line is used as given, and saved to config.yaml's crowd_movies section; the
+    # movies are made out of date first, since the number of workers alone does not change what they show
+    from moseq2_common.project import Project
+    from moseq2_common.records import sidecar_path
+    from moseq2_viz.project import CROWD_MOVIES, analysis_folder
+
+    sidecar_path(analysis_folder(Project.at(project)) / CROWD_MOVIES).unlink()
+    _analyze_crowd_movies(project, "--processes", "2")
     assert calls[-1]["processes"] == 2
+    assert read_yaml(str(project / "config.yaml"))["crowd_movies"]["processes"] == 2

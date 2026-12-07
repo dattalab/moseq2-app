@@ -69,9 +69,11 @@ def analysis_project(tmp_path_factory, analysis_bundle):
 
 @pytest.fixture(scope="session")
 def analysis_project_1_6(tmp_path_factory, analysis_bundle):
-    """A second copy of the finished project, for the ``moseq2-viz`` commands.
+    """A second copy of the finished project, never analyzed: what ``moseq2 analyze`` starts from.
 
-    Shared and read-only: a test that writes into it takes its own copy.
+    Shared and read-only: a test that writes into it takes its own copy
+    (``analysis_projects.light_copy``), and a step run on its files writes
+    elsewhere.
     """
     from fixtures import project_1_6_from_bundle
 
@@ -121,16 +123,47 @@ def sorted_index(analysis):
 
 
 @pytest.fixture(scope="session")
-def made_df(analysis):
-    """Cell 4, first half: ``make-df``'s step writes the dataframe and its statistics.
+def analyzed(tmp_path_factory, analysis_project_1_6):
+    """``moseq2 analyze`` in a copy of the finished project: everything the analysis notebook computes, written once.
 
-    Both go into the model's analysis folder as parquet, which reads back
-    with the types they were written with.
+    Run in the project folder, as a person types it, the command writes the
+    syllable statistics, the transition matrices, the figures and a crowd
+    movie of each syllable into the model's analysis folder, each with its
+    record. The copy (``analysis_projects.light_copy``) keeps what it wrote
+    apart from what the 1.x notebook cells write into ``analysis_project``.
+    Returns the project, its model, its analysis folder and the command's
+    result.
     """
-    from moseq2_common.bookkeeping import session_index
-    from moseq2_viz.steps import make_df
+    from click.testing import CliRunner
 
-    return make_df(str(analysis.model), session_index(analysis.project), analysis.folder / "moseq_df.parquet")
+    from analysis_projects import Analyzed, light_copy
+    from moseq2_app.cli import cli
+    from moseq2_viz.project import analysis_folder, model_file
+
+    project = light_copy(analysis_project_1_6, tmp_path_factory.mktemp("analyzed") / "project")
+    before = os.getcwd()
+    os.chdir(project.folder)
+    try:
+        result = CliRunner().invoke(cli, ["analyze"], prog_name="moseq2")
+    finally:
+        os.chdir(before)
+    assert result.exit_code == 0, result.output
+    return Analyzed(project=project, model=model_file(project), folder=analysis_folder(project), result=result)
+
+
+@pytest.fixture(scope="session")
+def made_df(analyzed):
+    """Cell 4, first half: the dataframe and its statistics, as ``moseq2 analyze`` wrote them.
+
+    Both are in the model's analysis folder as parquet, which reads back
+    with the types they were written with, and as csv beside it.
+    """
+    from moseq2_viz.steps import MakeDfResult
+
+    tables = [analyzed.folder / f"{name}.{suffix}" for name in ("moseq_df", "stats_df")
+              for suffix in ("parquet", "csv")]
+    return MakeDfResult(dataframe_file=analyzed.folder / "moseq_df.parquet",
+                        stats_file=analyzed.folder / "stats_df.parquet", files=tables)
 
 
 @pytest.fixture(scope="session")
@@ -151,7 +184,7 @@ def moseq_df(made_df):
     return pd.read_parquet(made_df.dataframe_file)
 
 
-#: What ``make-df``'s step computes its statistics with: usage as a probability
+#: What ``moseq2 analyze`` computes the statistics with: usage as a probability
 #: rather than a raw count, one row per session per syllable, syllables
 #: numbered by how much they are used.
 STATISTICS = {
@@ -164,7 +197,7 @@ STATISTICS = {
 
 @pytest.fixture(scope="session")
 def stats_df(made_df):
-    """Cell 6: one row per session per syllable, as ``make-df``'s step wrote it.
+    """Cell 6: one row per session per syllable, as ``moseq2 analyze`` wrote it.
 
     Collapses the frame-by-frame table into the unit every later cell
     works in. How much each session used each syllable, how long its bouts

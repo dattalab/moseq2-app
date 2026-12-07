@@ -23,17 +23,15 @@ import textwrap
 
 import pytest
 
+from analysis_projects import analysis_files
 from moseq2_viz.helpers.wrappers import make_crowd_movies_wrapper
 
 #: Long enough for one crowd movie of three examples and a fresh worker to
 #: import moseq2-viz on a slow disk; a hang never finishes.
 SECONDS = 300
 
-#: The options ``moseq2-viz make-crowd-movies`` passes when given only
-#: ``--specific-syllable 0``, ``--max-examples 3`` and ``--processes 2``.
-ONE_SYLLABLE = [
-    "--specific-syllable", "0", "--max-examples", "3", "--processes", "2",
-]
+#: One syllable's movie, of three examples, by two workers.
+ONE_SYLLABLE = {"specific_syllable": 0, "max_examples": 3, "processes": 2}
 
 
 class Refused(Exception):
@@ -42,9 +40,8 @@ class Refused(Exception):
 
 def test_crowd_movie_workers_are_not_forked(analysis_project_1_6, tmp_path, monkeypatch):
     """The pool is asked for with a start method that does not copy the caller."""
-    from moseq2_common.bookkeeping import session_index
-    from moseq2_common.project import Project
-    from moseq2_viz.cli import make_crowd_movies
+    from moseq2_viz.options import CrowdMovieOptions
+    from moseq2_viz.steps import recordings
 
     seen = []
 
@@ -55,18 +52,10 @@ def test_crowd_movie_workers_are_not_forked(analysis_project_1_6, tmp_path, monk
         raise Refused
 
     monkeypatch.setattr(multiprocessing.pool.Pool, "__init__", record)
-    # click fills in every option's default, which is what the wrapper expects
-    project = analysis_project_1_6
-    config = make_crowd_movies.make_context(
-        "make-crowd-movies",
-        [str(project / "models" / "model.p"), "--project-file", str(project / "moseq2-project.yaml"),
-         *ONE_SYLLABLE],
-    ).params
-    config.pop("project_file")
+    model, extractions, scores, groups = analysis_files(analysis_project_1_6)
     with pytest.raises(Refused):
-        make_crowd_movies_wrapper(
-            session_index(Project.at(project)), config.pop("model_path"), str(tmp_path), config
-        )
+        make_crowd_movies_wrapper(recordings(extractions, scores, groups), str(model), str(tmp_path),
+                                  CrowdMovieOptions(**ONE_SYLLABLE).as_dict())
     assert seen and "fork" not in seen, f"crowd movie workers were started with {seen}"
 
 
@@ -77,6 +66,7 @@ def test_linear_algebra_still_answers_after_crowd_movies(analysis_project_1_6, t
     test session with it, past any per-test timeout, since the blocked call
     holds the GIL.
     """
+    model, extractions, scores, groups = analysis_files(analysis_project_1_6)
     script = tmp_path / "crowd_then_lu.py"
     script.write_text(
         textwrap.dedent(
@@ -84,14 +74,13 @@ def test_linear_algebra_still_answers_after_crowd_movies(analysis_project_1_6, t
             import numpy as np
             from scipy.linalg import lu
 
-            from moseq2_viz.cli import make_crowd_movies
+            from moseq2_viz.options import CrowdMovieOptions
+            from moseq2_viz.steps import make_crowd_movies
 
             if __name__ == "__main__":
-                make_crowd_movies.main(
-                    {[str(analysis_project_1_6 / "models" / "model.p"),
-                      "--project-file", str(analysis_project_1_6 / "moseq2-project.yaml"),
-                      "-o", str(tmp_path / "crowd_movies"), *ONE_SYLLABLE]!r},
-                    standalone_mode=False,
+                make_crowd_movies(
+                    {str(model)!r}, {extractions!r}, {str(scores)!r}, {str(tmp_path / "crowd_movies")!r},
+                    CrowdMovieOptions(**{ONE_SYLLABLE!r}), groups={groups!r},
                 )
                 print("crowd movies written", flush=True)
                 lu(np.random.default_rng(0).random((400, 400)))

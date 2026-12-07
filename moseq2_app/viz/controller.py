@@ -26,7 +26,7 @@ from moseq2_app.util import merge_labels_with_scalars
 from moseq2_viz.model.util import parse_model_results
 from moseq2_app.viz.widgets import SyllableLabelerWidgets, CrowdMovieCompareWidgets
 from moseq2_app import steps
-from moseq2_app.labels import SYLLABLE_LABELS_STEP, index_project, read_syllable_labels, save_record
+from moseq2_viz.labels import SYLLABLE_LABELS_STEP, index_project, read_syllable_labels, save_record
 from moseq2_viz.steps import crowd_movies_out_of_date, rerender_message
 from moseq2_viz.helpers.wrappers import init_wrapper_function
 from moseq2_viz.options import CrowdMovieOptions
@@ -321,8 +321,9 @@ class SyllableLabeler(SyllableLabelerWidgets):
         stale = None
         if os.path.exists(crowd_movie_dir):
             # the movies are a cache of this model, these settings and these sessions
-            stale = crowd_movies_out_of_date(crowd_movie_dir, model_path, index,
-                                             steps.syllable_movie_options(opts, syllables))
+            extractions, scores, groups = steps.index_inputs(index)
+            stale = crowd_movies_out_of_date(crowd_movie_dir, model_path, extractions, scores,
+                                             steps.syllable_movie_options(opts, syllables), groups=groups)
         if not os.path.exists(crowd_movie_dir):
             print('Crowd movies not found. Generating movies...')
             # Generate movies if directory does not exist

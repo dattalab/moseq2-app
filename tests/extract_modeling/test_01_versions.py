@@ -1,7 +1,6 @@
 """Cell 1: what is installed.
 
     !moseq2 --version
-    !moseq2-viz --version
 
     import sys
     import moseq2_app
@@ -9,15 +8,15 @@
     print('MoSeq2 app version:', moseq2_app.__version__)
     print('Python path:', sys.executable)
 
-The two shell lines are the notebook's first contact with the installed
-stack and the only place it depends on console scripts being on ``PATH``.
-pip writes those scripts into the environment's ``bin/`` and never touches
-``PATH``; activating the environment puts that ``bin/`` first and writes
-nothing. Both halves are needed, and a cell that reports ``command not
-found`` here is almost always a launch that skipped the second one.
+The shell line is the notebook's first contact with the installed stack and
+the only place it depends on a console script being on ``PATH``. pip writes
+the script into the environment's ``bin/`` and never touches ``PATH``;
+activating the environment puts that ``bin/`` first and writes nothing. Both
+halves are needed, and a cell that reports ``command not found`` here is almost
+always a launch that skipped the second one.
 
-The commands are invoked by bare name, not by resolved path, so the test
-resolves them the same way the notebook's shell does.
+The command is invoked by bare name, not by resolved path, so the test
+resolves it the same way the notebook's shell does.
 """
 
 from __future__ import annotations
@@ -34,9 +33,9 @@ from packaging.version import InvalidVersion, Version
 import moseq2_app
 
 #: The console scripts the notebook asks to identify themselves, each with the
-#: distribution it belongs to: ``moseq2`` is moseq2-app's, ``moseq2-viz`` shares its
-#: distribution's name. moseq2-model installs no script: its steps are ``moseq2``'s.
-SCRIPTS = {"moseq2": "moseq2-app", "moseq2-viz": "moseq2-viz"}
+#: distribution it belongs to: ``moseq2`` is moseq2-app's. moseq2-model and moseq2-viz
+#: install no script: their steps are ``moseq2``'s.
+SCRIPTS = {"moseq2": "moseq2-app"}
 
 #: The four sibling packages moseq2-app drives, each pinned in its metadata.
 SIBLINGS = ("moseq2-extract", "moseq2-pca", "moseq2-model", "moseq2-viz")

@@ -1,188 +1,85 @@
-"""Each analysis step is one function in ``moseq2_viz.steps``, called by the front ends.
+"""Each part of the analysis is one function in ``moseq2_viz.steps``, called by the project layer.
 
-Every ``moseq2-viz`` pipeline command resolves its settings into one options
-object and hands it to its step, with the sessions of the project
-``--project-file`` names, which runs the work; the notebook's
-``get_best_fit_model`` calls the same ``get_best_model`` step as
-``moseq2-viz get-best-model``, with the changepoints the project's
-``moseq2-project.yaml`` names.
+``moseq2 analyze`` (and the notebook's Analysis step) runs
+``moseq2_viz.project.analyze``, which hands each part's files, the recordings'
+groups and its options object to its step in ``moseq2_viz.steps``, and writes
+the figures into the model's analysis folder's ``plots/``. The file layer takes
+files and a groups mapping, never a project.
 """
 
 from __future__ import annotations
 
+import inspect
+from pathlib import Path
+
 import pytest
-from click.testing import CliRunner
 
-import moseq2_viz.cli as viz_cli
+from analysis_projects import light_copy
 
-#: Each command, its step in ``moseq2_viz.steps``, its options class in
-#: ``moseq2_viz.options`` (None for ``make-df``, which has no settings) and the
-#: files it takes as arguments. Every command but ``get-best-model`` is also given
-#: ``--project-file``.
-COMMANDS = {
-    "add-group": ("add_group", "AddGroupOptions", ()),
-    "get-best-model": ("get_best_model", "BestModelOptions", ("models", "changepoints.h5", "best")),
-    "make-df": ("make_df", None, ("model.p",)),
-    "make-crowd-movies": ("make_crowd_movies", "CrowdMovieOptions", ("model.p",)),
-    "plot-scalar-summary": ("plot_scalar_summary", "ScalarSummaryOptions", ()),
-    "plot-group-position-heatmaps": ("plot_group_position_heatmaps", "HeatmapOptions", ()),
-    "plot-verbose-position-heatmaps": ("plot_verbose_position_heatmaps", "HeatmapOptions", ()),
-    "plot-transition-graph": ("plot_transition_graph", "TransitionGraphOptions", ("model.p",)),
-    "plot-stats": ("plot_stats", "StatsPlotOptions", ("model.p",)),
+#: The steps ``analyze`` calls with an options object, that object's class in ``moseq2_viz.options`` and the
+#: figure the step draws, in ``plots/``.
+STEPS = {
+    "make_crowd_movies": ("CrowdMovieOptions", None),
+    "plot_scalar_summary": ("ScalarSummaryOptions", "scalars"),
+    "plot_group_position_heatmaps": ("HeatmapOptions", "group_heat_map"),
+    "plot_verbose_position_heatmaps": ("HeatmapOptions", "session_heat_map"),
+    "plot_transition_graph": ("TransitionGraphOptions", "transitions"),
+    "plot_stats": ("StatsPlotOptions", "syll_stat"),
 }
 
-#: Options a command needs to start: none, each runs on its defaults.
-TYPED = {}
+#: Every step of the file layer.
+FILE_LAYER = ("make_df", "transition_matrices", "fingerprints", "dendrogram", *STEPS)
 
 
-@pytest.fixture
-def steps():
-    import moseq2_viz.steps
+@pytest.fixture(scope="module")
+def called(analysis_project_1_6, tmp_path_factory):
+    """``analyze`` run on a copy of the analysis project with every step replaced by a recorder of what it is
+    given, positional and keyword."""
+    import moseq2_viz.steps as steps
+    from moseq2_viz.project import analyze
 
-    return moseq2_viz.steps
+    project = light_copy(analysis_project_1_6, tmp_path_factory.mktemp("viz_steps") / "project")
+    calls = {}
 
-
-@pytest.fixture
-def options():
-    import moseq2_viz.options
-
-    return moseq2_viz.options
-
-
-@pytest.fixture
-def called(monkeypatch, steps):
-    """Each step replaced by a recorder of the options object it is given."""
-    calls = {step: [] for step, _, _ in COMMANDS.values()}
-
-    def recorder(step):
+    def recorder(name):
         def record(*args, **kwargs):
-            calls[step].append(next((a for a in [*args, *kwargs.values()] if hasattr(a, "as_dict")), None))
+            calls[name] = (args, kwargs)
         return record
 
-    for step in calls:
-        monkeypatch.setattr(steps, step, recorder(step))
-    return calls
+    with pytest.MonkeyPatch.context() as patch:
+        for name in FILE_LAYER:
+            patch.setattr(steps, name, recorder(name))
+        analyze(project)
+    return project, calls
 
 
-@pytest.fixture
-def files(tmp_path):
-    """The argument files, existing (the commands check that they do), in a project of one session (a command
-    with no session to work on stops)."""
-    from configs import write_bookkeeping, write_session_labels
+@pytest.mark.parametrize("step", STEPS)
+def test_analyze_calls_each_step_with_its_options(step, called):
+    import moseq2_viz.options as options
 
-    (tmp_path / "models").mkdir()
-    for name in ("model.p", "changepoints.h5"):
-        (tmp_path / name).write_text("")
-    (tmp_path / "config.yaml").write_text("camera_type: auto\n")
-    write_bookkeeping(tmp_path, ["aggregate_results/session_0"])
-    write_session_labels(tmp_path, ["aggregate_results/session_0"])
-    return tmp_path
+    _, calls = called
+    args, kwargs = calls[step]
+    given = [value for value in [*args, *kwargs.values()] if hasattr(value, "as_dict")]
+    assert [type(value) for value in given] == [getattr(options, STEPS[step][0])]
 
 
-@pytest.mark.parametrize("command", COMMANDS)
-def test_every_viz_command_calls_its_step(command, files, called, options):
-    step, cls, arguments = COMMANDS[command]
-    project = [] if command == "get-best-model" else ["--project-file", str(files / "moseq2-project.yaml")]
-    result = CliRunner().invoke(viz_cli.cli, [command, *(str(files / a) for a in arguments), *project,
-                                              *TYPED.get(command, [])], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-    assert len(called[step]) == 1
-    assert type(called[step][0]) is (type(None) if cls is None else getattr(options, cls))
+@pytest.mark.parametrize("step", [step for step, (_, figure) in STEPS.items() if figure])
+def test_each_figure_lands_in_the_analysis_folders_plots(step, called):
+    project, calls = called
+    args, _ = calls[step]
+    plots = Path(project.folder) / "models" / "model" / "plots"
+    assert Path(next(arg for arg in args if isinstance(arg, Path) and arg.parent == plots)) == plots / STEPS[step][1]
 
 
-def test_get_best_fit_model_calls_the_step(tmp_path, monkeypatch, steps, options):
-    from moseq2_viz.gui import get_best_fit_model
+def test_the_file_layer_takes_files_not_a_project():
+    """No step of ``moseq2_viz.steps`` takes a project, its bookkeeping file or a session index: each takes the
+    files it reads, and the groups by uuid."""
+    import moseq2_viz.steps as steps
 
-    calls = []
-
-    class Figure:
-        def show(self, warn=True):
-            pass
-
-    def record(model_dir, cp_path, output_file, opts, **_):
-        calls.append((model_dir, cp_path, output_file, opts))
-        return steps.BestModelResult(best_model_info={"best": "m.p"}, figure=Figure(), figure_files=[])
-
-    from configs import write_bookkeeping
-
-    monkeypatch.setattr(steps, "get_best_model", record)
-    changepoints = tmp_path / "changepoints.h5"
-    changepoints.write_text("")
-    write_bookkeeping(tmp_path, changepoints="changepoints.h5")
-
-    best = get_best_fit_model(str(tmp_path), plot_all=True, objective="duration (median match)")
-
-    assert best == {"best": "m.p"}
-    assert calls == [(str(tmp_path / "models") + "/", str(changepoints),
-                      str(tmp_path / "plots" / "model_vs_pc_changepoints"),
-                      options.BestModelOptions(plot_all=True, objective="duration (median match)"))]
-
-
-def test_get_best_fit_model_takes_its_defaults_from_the_options_class(tmp_path, monkeypatch, steps):
-    """A default changed in ``BestModelOptions`` reaches the notebook's model selection."""
-    import dataclasses
-
-    import moseq2_viz.gui as gui
-
-    @dataclasses.dataclass(frozen=True, kw_only=True)
-    class Changed(gui.BestModelOptions):
-        ext: str = "pkl"
-        objective: str = "jsd"
-
-    calls = []
-
-    class Figure:
-        def show(self, warn=True):
-            pass
-
-    def record(model_dir, cp_path, output_file, opts, **_):
-        calls.append(opts)
-        return steps.BestModelResult(best_model_info={}, figure=Figure(), figure_files=[])
-
-    from configs import write_bookkeeping
-
-    monkeypatch.setattr(gui, "BestModelOptions", Changed)
-    monkeypatch.setattr(steps, "get_best_model", record)
-    (tmp_path / "changepoints.h5").write_text("")
-    write_bookkeeping(tmp_path, changepoints="changepoints.h5")
-
-    gui.get_best_fit_model(str(tmp_path), plot_all=True)
-    gui.get_best_fit_model(str(tmp_path), objective="duration (mean match)")
-
-    assert [(o.plot_all, o.ext, o.objective) for o in calls] == [
-        (True, "pkl", "jsd"), (False, "pkl", "duration (mean match)")]
-
-
-def test_steps_take_no_argument_no_caller_passes(steps, options):
-    """``make_crowd_movies`` renders from ``opts.session_names``; ``make_df`` has no settings."""
-    import inspect
-
-    assert "sessions" not in inspect.signature(steps.make_crowd_movies).parameters
-    parameters = inspect.signature(steps.make_df).parameters.values()
-    assert [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY] == ["model_fit", "index", "output_file"]
-    # the sessions the run uses, as on every step after extraction
-    assert [p.name for p in parameters if p.kind is p.KEYWORD_ONLY] == ["exclude", "groups"]
-    assert not hasattr(options, "MakeDfOptions")
-
-
-#: Each plot command and the name its figures get when no --output-file is given.
-PLOT_NAMES = {"plot-scalar-summary": "scalars", "plot-group-position-heatmaps": "group_heat_map",
-              "plot-verbose-position-heatmaps": "session_heat_map", "plot-transition-graph": "transitions",
-              "plot-stats": "syll_stat"}
-
-
-@pytest.mark.parametrize("command", PLOT_NAMES)
-def test_a_plot_without_an_output_file_lands_in_the_projects_plots(command, files, tmp_path, monkeypatch, steps):
-    """Run from another folder with --project-file, a plot goes to the project's ``plots/`` folder, decided when
-    the command runs; it used to go to the folder moseq2-viz was imported in."""
-    step, _, arguments = COMMANDS[command]
-    written = []
-    monkeypatch.setattr(steps, step, lambda *args, **kwargs: written.append(args[-2]))
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-    result = CliRunner().invoke(viz_cli.cli, [command, *(str(files / a) for a in arguments),
-                                              "--project-file", str(files / "moseq2-project.yaml")],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-    assert written == [str(files / "plots" / PLOT_NAMES[command])]
+    for name in FILE_LAYER:
+        parameters = inspect.signature(getattr(steps, name)).parameters
+        assert not {"project", "project_file", "index", "index_file", "sessions"} & set(parameters), name
+        if name not in ("fingerprints", "dendrogram"):  # the two that compare no groups
+            assert "groups" in parameters, name
+    assert list(inspect.signature(steps.make_df).parameters) == ["model_file", "extractions", "scores_file",
+                                                                 "output_folder", "groups", "record"]

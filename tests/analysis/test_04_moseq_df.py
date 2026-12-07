@@ -1,7 +1,6 @@
 """Cell 4: line the scalars up against the syllables.
 
-    made = make_df(str(analysis.model), session_index(project), analysis.folder / 'moseq_df.parquet')
-    moseq_df = pd.read_parquet(made.dataframe_file)
+    moseq_df = pd.read_parquet(analysis.folder / 'moseq_df.parquet')
 
 The join the rest of the notebook rests on. Extraction measured a mouse
 frame by frame: where it was, how fast, how big, which way it faced. The
@@ -11,10 +10,9 @@ afterwards is a groupby on it: what a group's syllable usage looks like,
 how fast the mouse moves during one syllable, which syllables separate
 two conditions.
 
-The cell runs ``make-df``'s step, the one the command line runs, which
-writes the table and its per-syllable statistics into the model's analysis
-folder; the cell reads the table back. The two halves of the step fail
-differently. Resolving the wrong session paths gives an immediate read
+``moseq2 analyze`` writes the table and its per-syllable statistics into the
+model's analysis folder; the cell reads the table back. The two halves of the
+step fail differently. Resolving the wrong session paths gives an immediate read
 error. A misaligned join gives a table of
 the right shape, full of scalars attributed to the wrong syllable, and
 nothing downstream can tell.
@@ -184,14 +182,15 @@ def test_unlabelled_frames_are_negative_rather_than_missing(moseq_df):
     assert (moseq_df.loc[unlabelled, "labels (usage sort)"] < 0).all()
 
 
-def test_the_step_writes_the_table_and_its_statistics_into_the_analysis_folder(analysis, made_df, moseq_df):
-    """10. What ``make-df`` writes, beside the model's other analysis outputs.
+def test_the_step_writes_the_table_and_its_statistics_into_the_analysis_folder(analyzed, made_df, moseq_df):
+    """10. What ``moseq2 analyze`` writes, beside the model's other analysis outputs.
 
     The table cell 4 reads back is the file the step wrote, and its
-    statistics (cell 6) are written beside it, so the command line's
-    ``make-df`` and the notebook compute the two tables in one place.
+    statistics (cell 6, ``stats_df``) are written beside it, each also as
+    csv, so the command line and the notebook compute the two tables in one
+    place.
     """
-    assert made_df.dataframe_file == analysis.folder / "moseq_df.parquet"
-    assert made_df.stats_file == analysis.folder / "moseq_df_stats.parquet"
-    assert made_df.dataframe_file.is_file() and made_df.stats_file.is_file()
+    assert made_df.dataframe_file == analyzed.folder / "moseq_df.parquet"
+    assert made_df.stats_file == analyzed.folder / "stats_df.parquet"
+    assert all(path.is_file() for path in made_df.files), made_df.files
     assert len(moseq_df) > 0

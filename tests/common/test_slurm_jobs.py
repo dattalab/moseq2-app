@@ -26,7 +26,6 @@ import shlex
 import sys
 from pathlib import Path
 
-import h5py
 import pytest
 from click.testing import CliRunner
 
@@ -200,28 +199,3 @@ def test_a_submitted_session_has_its_uuid_before_the_job_runs(project, received,
     assert len(_extract(project)) == 2
     assert len(fake_slurm.calls("sbatch")) == 4
     assert {k: s.uuid for k, s in load(project).sessions.items()} == {k: s.uuid for k, s in sessions.items()}
-
-
-def test_get_best_model_registers_kappa_scan_models(tmp_path, monkeypatch):
-    """The fits a kappa scan's jobs wrote enter moseq2-project.yaml when get-best-model compares them."""
-    import moseq2_viz.steps as viz_steps
-    from moseq2_viz.options import BestModelOptions
-
-    project = Project.at(tmp_path)
-    write_yaml({"sessions": {}, "models": {"fitted": ["models/model.p"], "current": "models/model.p"}},
-               str(project.bookkeeping_file))
-    models = tmp_path / "models"
-    models.mkdir()
-    for name in ("model.p", "model-000-10.p", "model-001-1000.p"):
-        (models / name).touch()
-    (models / "model-000-10-job.yaml").touch()
-    best = str(models / "model-001-1000.p")
-    monkeypatch.setattr(viz_steps, "get_best_fit_model_wrapper",
-                        lambda *args: ({"best model - duration (mean match)": best}, None))
-
-    h5py.File(tmp_path / "changepoints.h5", "w").close()  # a placeholder: the comparison is stubbed
-    viz_steps.get_best_model(str(models), str(tmp_path / "changepoints.h5"), None, BestModelOptions(),
-                             project=project)
-
-    assert load(project).models["fitted"] == ["models/model.p", "models/model-000-10.p", "models/model-001-1000.p"]
-    assert load(project).models["current"] == "models/model-001-1000.p"

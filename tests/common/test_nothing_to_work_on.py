@@ -3,8 +3,8 @@
 Run in a folder that is not a project, a step that reads a project's sessions
 or extractions finds nothing. It stops before it writes anything (no empty
 ``_pca/``, no bookkeeping file), with a message naming what it looked for and
-where, and the ways out: run it from the project folder, or name the project
-(``--config-file``, ``--project-file``), or pass the input on the command line.
+where, and the ways out: run it from the project folder, or name the project's
+settings (``--config-file``), or pass the input on the command line.
 
 A required argument left out gets the same treatment: instead of click's bare
 "Missing argument", the message says what the argument is and where it usually
@@ -16,8 +16,6 @@ from __future__ import annotations
 import h5py
 import pytest
 from click.testing import CliRunner
-
-from moseq2_common.yaml import write_yaml
 
 
 @pytest.fixture
@@ -79,6 +77,7 @@ MOSEQ2 = [
     (["standalone", "fit-model"], ["SCORES", "PC scores", "_pca/pca_scores.h5"]),
     (["standalone", "apply-model"], ["MODEL", "models/model.p"]),
     (["standalone", "count-frames"], ["SCORES", "PC scores", "_pca/pca_scores.h5"]),
+    (["analyze"], ["`moseq2 analyze` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
 ]
 
 
@@ -114,39 +113,6 @@ def test_standalone_apply_model_given_a_model_says_what_scores_it_needs(empty):
     assert written(empty) == ["model.p"]
 
 
-# ---------------------------------------------------------------- moseq2-viz
-
-VIZ = [
-    ("add-group", ["-v", "x", "-g", "y"], ["{folder}", "project folder", "--project-file"]),
-    ("plot-scalar-summary", [], ["{folder}", "project folder", "--project-file"]),
-    ("plot-group-position-heatmaps", [], ["{folder}", "project folder", "--project-file"]),
-    ("plot-verbose-position-heatmaps", [], ["{folder}", "project folder", "--project-file"]),
-    ("make-df", [], ["MODEL_FIT", "models/model.p"]),
-    ("make-crowd-movies", [], ["MODEL_PATH", "models/model.p"]),
-    ("plot-transition-graph", [], ["MODEL_FIT", "models/model.p"]),
-    ("plot-stats", [], ["MODEL_FIT", "models/model.p"]),
-    ("get-best-model", [], ["MODEL_DIR", "`moseq2 fit-model`"]),
-]
-
-
-@pytest.mark.parametrize("command, args, expected", VIZ, ids=[c for c, *_ in VIZ])
-def test_viz_commands_with_nothing_to_work_on_say_where_they_looked(empty, command, args, expected):
-    check(empty, "viz", [command, *args], expected)
-
-
-def test_get_best_model_with_no_models_says_where_it_looked(empty):
-    (empty / "models").mkdir()
-    with h5py.File(empty / "changepoints.h5", "w") as f:
-        f["cps"] = [0]
-
-    message = stops(run("viz", ["get-best-model", str(empty / "models"), str(empty / "changepoints.h5"),
-                                str(empty / "best")]))
-
-    assert f"found no models in {empty / 'models'}" in message
-    assert ".p" in message
-    assert written(empty) == ["changepoints.h5", "models"]
-
-
 # ---------------------------------------------------------------- in a project that holds nothing yet
 
 
@@ -166,24 +132,13 @@ def test_train_pca_in_a_project_with_no_sessions_says_to_extract(new_project):
     assert written(new_project) == ["config.yaml"]
 
 
-@pytest.mark.parametrize("command", ["plot-scalar-summary", "make-df"])
-def test_viz_in_a_project_with_no_sessions_says_to_extract(new_project, command):
-    args = [command] if command != "make-df" else [command, "model.p"]
-    if command == "make-df":
-        (new_project / "model.p").write_bytes(b"0")
+def test_analyze_in_a_project_with_no_model_says_to_fit_one_first(new_project):
+    """W47: a project that holds nothing yet has no model to analyze."""
     before = written(new_project)
 
-    message = stops(run("viz", args))
+    message = stops(run("app", ["analyze"]))
 
-    assert f"no moseq2-project.yaml in {new_project}" in message
-    assert f"Run `moseq2 extract` in {new_project}" in message and "Extract step" in message
+    assert "`moseq2 analyze` analyzes the project's model, and this project has none yet." in message
+    assert "fit one with `moseq2 fit-model`" in message
     assert written(new_project) == before
 
-
-def test_viz_with_no_sessions_listed_says_so(new_project):
-    write_yaml({"sessions": {}}, str(new_project / "moseq2-project.yaml"))
-
-    message = stops(run("viz", ["plot-scalar-summary"]))
-
-    assert f"{new_project / 'moseq2-project.yaml'} lists no sessions" in message
-    assert written(new_project) == ["config.yaml", "moseq2-project.yaml"]

@@ -231,9 +231,9 @@ def session_index(project: Project, *, exclude=None, groups=None) -> dict:
     ``exclude`` None leaves out the sessions ``config.yaml``'s ``exclude`` lists; a list given (``[]`` for
     none) replaces it, and a key in it that is not a session stops (``check_given_exclude``). The sessions
     left out are listed in ``excluded`` and named in one printed line (``exclude_line``), printed also for a
-    list given empty. ``exclude=False`` lists every session and prints no line: the group widget and
-    ``add-group`` list them so. A key in ``groups``, ``exclude`` or ``session_config.yaml``
-    that is not a session of the project is printed as a warning (``check_session_names``).
+    list given empty. ``exclude=False`` lists every session and prints no line: the group widget lists them
+    so. A key in ``groups``, ``exclude`` or ``session_config.yaml`` that is not a session of the project is
+    printed as a warning (``check_session_names``).
     """
     bookkeeping = load(project)
     groups = read_groups(project) if groups is None else {str(key): str(value) for key, value in groups.items()}

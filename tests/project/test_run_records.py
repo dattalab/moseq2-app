@@ -19,9 +19,8 @@ The extraction record replaces the session's ``results.yaml`` and the ``.h5``'s
 ``results.h5`` exists, and an extraction stopped partway leaves the session's
 previous ``.h5``, its record and ``moseq2-project.yaml`` as they were.
 
-``print-record`` on ``moseq2`` and each of the two other programs prints an
-output's record, found from the output itself, a session's folder or its key,
-for pasting into an issue.
+``moseq2 print-record`` prints an output's record, found from the output
+itself, a session's folder or its key, for pasting into an issue.
 
 1.5.0 wrote the configured settings (not the detected ones) into the ``.h5`` and
 a ``results_00.yaml`` beside it, which it rewrote with ``complete: false`` when
@@ -196,15 +195,14 @@ def test_no_record_field_names_the_user_or_the_machine(project):
 
 def _clis():
     from moseq2_app.cli import cli as moseq2
-    from moseq2_viz.cli import cli as viz
 
-    return {"moseq2": moseq2, "moseq2-viz": viz}
+    return {"moseq2": moseq2}
 
 
 @pytest.mark.parametrize("given", ["h5", "folder", "key"])
 def test_print_record_prints_a_sessions_record(project, given):
     """``print-record`` takes the session's ``.h5``, its folder in aggregate_results or its key, and prints
-    one line naming the file, then the record as stored; every program has the command."""
+    one line naming the file, then the record as stored."""
     from moseq2_common.records import read_record
 
     h5 = session_h5(project)
@@ -269,7 +267,7 @@ def test_a_written_input_is_named_by_its_run(tmp_path):
     fitted = run_of(model)
     assert set(fitted) == {"step", "started", "ended"} and fitted["step"] == "fit-model"
 
-    entry = start_record("make-df", {}, [model]).finish({})["inputs"][0]
+    entry = start_record("analyze", {}, [model]).finish({})["inputs"][0]
     assert entry["run"] == fitted
     os.utime(model, (1e9, 1e9))
     assert unchanged(entry, model)

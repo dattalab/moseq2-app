@@ -223,7 +223,7 @@ def test_labels_for_a_model_fit_again_are_not_attached_silently(copy, monkeypatc
     label_syllables(folder, **FEW)
     _choice(display)["Wipe labels and continue"].click()
 
-    from moseq2_app.labels import read_syllable_labels
+    from moseq2_viz.labels import read_syllable_labels
     from moseq2_common.records import read_record, run_of
 
     dropdown = display.one(widgets.Dropdown)

@@ -1,0 +1,87 @@
+"""Copies of the analysis bundle's project, and its files, for the tests of Analysis.
+
+``light_copy`` copies a project folder, linking every file of a megabyte or more
+to the original instead of copying it: the extractions, the PC scores, the model
+and the large analysis tables. Analysis only reads those, or replaces one whole
+(each output is written under a temporary name and moved into place, and the
+crowd movies are deleted before they are rendered again), so a link stands in for
+a copy at no cost and the original stays as it was. Records find their inputs by
+their path in the project, so a copy's outputs are up to date as the original's
+were.
+
+``analysis_files`` gives what the file layer (``moseq2_viz.steps``) takes for a
+project: its model, its extractions, its scores file and each recording's group
+by uuid.
+
+``only_parts`` makes ``moseq2_viz.project.analyze`` run only the parts named,
+each with its step replaced by a recorder, so a test of what a run decides costs
+nothing to compute.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+from moseq2_common.project import Project
+
+#: Files this size or larger are linked rather than copied.
+LINKED = 1 << 20
+
+
+@dataclasses.dataclass(frozen=True)
+class Analyzed:
+    """A project ``moseq2 analyze`` ran in (``conftest.analyzed``)."""
+
+    project: Project
+    model: Path
+    #: The model's analysis folder, which the run wrote into.
+    folder: Path
+    #: The command's result: its output and exit code.
+    result: Any
+
+
+def light_copy(folder, dest) -> Project:
+    """A copy of the project in ``folder`` at ``dest``, its large files linked to the original's (module
+    docstring)."""
+
+    def copy(source, target):
+        if os.path.getsize(source) >= LINKED:
+            os.symlink(os.path.realpath(source), target)
+        else:
+            shutil.copy2(source, target)
+
+    shutil.copytree(folder, dest, copy_function=copy)
+    return Project.at(dest)
+
+
+def analysis_files(folder) -> tuple[Path, list[str], str, dict[str, str]]:
+    """The project in ``folder``'s current model, its included recordings' extractions, its scores file and each
+    recording's group by uuid."""
+    from moseq2_common.bookkeeping import session_index
+    from moseq2_viz.project import model_file
+
+    project = Project.at(folder)
+    index = session_index(project, exclude=None)
+    files = index["files"]
+    return (model_file(project), [entry["path"][0] for entry in files], index["pca_path"],
+            {entry["uuid"]: entry["group"] for entry in files})
+
+
+def only_parts(monkeypatch, keys=None) -> list[str]:
+    """Make ``moseq2_viz.project.analyze`` run the parts ``keys`` (every part when None), each recording its key
+    in the list returned instead of computing; the others are left out of the run."""
+    from moseq2_viz import project as analysis
+
+    ran = []
+    real = analysis._parts
+
+    def parts(ctx, crowd):
+        return [dataclasses.replace(part, run=lambda record, key=part.key: ran.append(key))
+                for part in real(ctx, crowd) if keys is None or part.key in keys]
+
+    monkeypatch.setattr(analysis, "_parts", parts)
+    return ran

@@ -1,20 +1,14 @@
 """
-Wrapper functions CLI and GUI.
+The work functions the analysis steps (``moseq2_viz.steps``) call, on recordings given as a session index in memory.
 """
 
 import os
 import matplotlib as mpl
-from glob import glob
 from cytoolz import keyfilter, groupby
-from os.path import exists, join, dirname
-from moseq2_common.records import atomic_output, partial_name
+from os.path import exists, dirname
 from moseq2_viz.scalars.util import scalars_to_dataframe, compute_all_pdf_data
 from moseq2_viz.io.video import write_crowd_movies
-from moseq2_viz.util import (
-    parse_index,
-    get_index_hits,
-    changepoint_frame_rates,
-)
+from moseq2_viz.util import parse_index
 from moseq2_viz.model.trans_graph import (
     get_trans_graph_groups,
     compute_and_graph_grouped_TMs,
@@ -25,17 +19,14 @@ from moseq2_viz.viz import (
     plot_mean_group_heatmap,
     plot_verbose_heatmap,
     save_fig,
-    plot_cp_comparison,
 )
 from moseq2_viz.model.util import (
     report_group_changes,
     relabel_by_usage,
     parse_model_results,
-    get_best_fit,
     get_num_syllables_for_coverage,
     compute_behavioral_statistics,
     make_separate_crowd_movies,
-    labels_to_changepoints,
 )
 
 
@@ -79,123 +70,6 @@ def init_wrapper_function(index_file=None, output_dir=None, output_file=None):
         index, sorted_index = None, None
 
     return index, sorted_index
-
-
-def add_group_wrapper(index, config_data):
-    """
-    Find the sessions whose metadata matches, to put them in a group.
-
-    Args:
-    index (dict): the project's sessions (``moseq2_common.bookkeeping.session_index``).
-    config_data (dict): dictionary for configuration parameters
-
-    Returns:
-    changed (dict): the group of each matching session, by session key.
-    """
-    files = index["files"]
-    metadata = [f["metadata"] for f in files]
-
-    value = config_data["value"]
-    key = config_data["key"]
-
-    if isinstance(value, str):
-        value = [value]
-
-    changed = {}
-    # Search for inputted key-value pair and relabel all found instances
-    for v in value:
-        if config_data["exact"]:
-            v = r"\b{}\b".format(v)
-
-        # Get matched keys
-        hits = get_index_hits(config_data, metadata, key, v)
-
-        for entry, hit in zip(files, hits):
-            if hit:
-                changed[entry["key"]] = config_data["group"]
-
-    print("Group(s) added successfully.")
-    return changed
-
-
-def models_in(model_dir, ext="p"):
-    """The model files in ``model_dir``: those ending ``.ext``."""
-    if not ext.startswith("."):
-        ext = "." + ext
-    return glob(join(model_dir, f"*{ext}"), recursive=True)
-
-
-def get_best_fit_model_wrapper(
-    model_dir,
-    cp_file,
-    output_file,
-    plot_all=False,
-    ext="p",
-    objective="duration (mean match)",
-):
-    """
-    find the model that best match the model-free changepoint given an objective.
-
-    Args:
-    model_dir (str): Path to directory containing multiple models.
-    cp_file (str): Path to model-free changepoints
-    output_file (str): Path to file to save figure to.
-    plot_all (bool): boolean flag that plots all model changepoint distributions.
-    ext (str): File extension to search for models with
-    objective (str): The objective for matching model-free changpoint and the model changepoint
-
-    Returns:
-    best_model_info (dict): Dictionary containing the best model info with respect to given objective.
-    fig (pyplot.figure): figure of model and model-free changepoint comparison.
-    """
-
-    models = models_in(model_dir, ext)
-
-    print(f"Found {len(models)} models in given input folder: {model_dir}")
-
-    # Load models into a single dict and compute their changepoints, each session's
-    # syllables timed at the frame rate the changepoints file records for it
-    def _load_models(pth):
-        mdl = parse_model_results(pth)
-        mdl["changepoints"] = labels_to_changepoints(
-            mdl["labels"], fs=changepoint_frame_rates(cp_file, mdl["keys"], model=pth)
-        )
-        return mdl
-
-    model_results = {name: _load_models(name) for name in models}
-
-    # Find the best fit model by comparing their median durations with the PC scores changepoints
-    best_model_info, pca_changepoints = get_best_fit(cp_file, model_results)
-
-    print(
-        f"Model closest to {objective} objective",
-        best_model_info[f"best model - {objective}"],
-    )
-    if objective != "median_loglikelihood":
-        print(
-            "Model kappa value is", best_model_info[f"best model - {objective} kappa"]
-        )
-
-    # Graph model CP difference(s)
-    fig, ax, model_stats = plot_cp_comparison(
-        model_results,
-        pca_changepoints,
-        plot_all=plot_all,
-        best_model=best_model_info[f"best model - {objective}"],
-    )
-
-    # Save the figure
-    if output_file is not None:
-        legends = [c for c in ax.get_children() if isinstance(c, mpl.legend.Legend)]
-        save_fig(fig, output_file, bbox_extra_artists=legends, bbox_inches="tight")
-
-    # Save the model_stats to csv
-    if model_stats is not None:
-        stats_file = os.path.join(model_dir, "model_kappa_scan_stats.csv")
-        with atomic_output(stats_file, partial_name(stats_file)) as partial:
-            model_stats.to_csv(partial)
-
-    return best_model_info, fig
 
 
 def plot_scalar_summary_wrapper(
@@ -484,15 +358,17 @@ def plot_transition_graph_wrapper(index_file, model_fit, output_file, config_dat
     return plt
 
 
-def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data):
+def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data, syllables=None):
     """
-    create crowd movie videos for each syllable.
+    create crowd movie videos for each syllable, most used first, one progress step per syllable.
 
     Args:
     index_file (str): path to index file
     model_path (str): path to trained model.
     output_dir (str): directory to store crowd movies in.
     config_data (dict): dictionary conataining all the necessary parameters to generate the crowd movies.
+    syllables (list or None): the syllables to render, in that order; None for ``specific_syllable``, else the
+        first ``max_syllable``.
 
     Returns:
     cm_paths (dict): Dictionary of syllables and their generated crowd movie paths
@@ -519,7 +395,7 @@ def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data):
             labels, count=config_data.get("count", "usage")
         )
     else:
-        ordering = list(range(config_data["max_syllable"]))
+        ordering = list(range(max([config_data["max_syllable"], *[s + 1 for s in (syllables or [])]])))
 
     # get train list uuids if available, otherwise default to 'keys'
     label_uuids = model_fit.get("train_list", model_fit["keys"])
@@ -539,7 +415,10 @@ def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data):
     label_uuids = list(label_dict)
 
     # Get syllable(s) to create crowd movies of
-    if config_data["specific_syllable"] is not None:
+    if syllables is not None:
+        config_data["crowd_syllables"] = list(syllables)
+        config_data["max_syllable"] = len(config_data["crowd_syllables"])
+    elif config_data["specific_syllable"] is not None:
         config_data["crowd_syllables"] = [config_data["specific_syllable"]]
         config_data["max_syllable"] = 1
     else:
@@ -587,32 +466,3 @@ def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data):
         }
 
     return cm_paths
-
-
-def make_df_wrapper(model_file, index_file, output_file: "Path", save_extension):
-    output_file = output_file.with_suffix(f".{save_extension}")
-    _, sorted_index = parse_index(index_file)
-
-    moseq_df = scalars_to_dataframe(sorted_index, model_path=model_file)
-
-    if save_extension == "csv":
-        moseq_df.to_csv(output_file)
-    elif save_extension == "parquet":
-        moseq_df.to_parquet(output_file, compression="brotli")
-    
-    # also compute averages across sessions
-    count = "usage"
-    syllable_key = "labels (usage sort)"
-    groupby = ["group", "uuid"]
-    usage_normalization = True
-
-    stats_df = compute_behavioral_statistics(
-        moseq_df, count=count, syllable_key=syllable_key,
-        usage_normalization=usage_normalization,
-        groupby=groupby
-    )
-
-    if save_extension == "csv":
-        stats_df.to_csv(output_file.with_name(output_file.stem + "_stats.csv"))
-    elif save_extension == "parquet":
-        stats_df.to_parquet(output_file.with_name(output_file.stem + "_stats.parquet"), compression="brotli")

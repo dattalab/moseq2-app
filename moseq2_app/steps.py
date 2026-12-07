@@ -22,6 +22,7 @@ from moseq2_app.flip.train import (create_training_dataset, default_classifier_p
                                    session_cleaning, train_classifier, training_settings)
 from moseq2_common.records import check_inputs, start_record, write_record
 from moseq2_viz import steps as viz_steps
+from moseq2_viz.labels import index_project
 from moseq2_viz.options import CrowdMovieOptions
 
 
@@ -34,6 +35,14 @@ def syllable_movie_options(opts: CrowdMovieOptions, syllables: Sequence[int]) ->
         return replace(opts, max_syllable=len(syllables), specific_syllable=None)
     raise ValueError(f"Crowd movies are rendered for one syllable or for the first n syllables, "
                      f"and {syllables} is neither. Pass one syllable, or range(n).")
+
+
+def index_inputs(index: dict) -> tuple[list[str], str, dict[str, str]]:
+    """What ``index`` (``moseq2_common.bookkeeping.session_index``) gives the analysis file layer
+    (``moseq2_viz.steps``): the extractions, the PC scores file, and each recording's group by uuid."""
+    files = index["files"]
+    return ([entry["path"][0] for entry in files], index.get("pca_path") or "",
+            {entry["uuid"]: entry["group"] for entry in files})
 
 
 def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, opts: CrowdMovieOptions, *,
@@ -53,9 +62,16 @@ def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, o
 
     Returns:
     (dict): the movies written, ``{"all": [...]}`` or one list per group or session.
+
+    The folder's record names the project ``index`` was read from, so each input carries its path in the project
+    and the movies are reused in a copy of it (``crowd_movies_out_of_date``).
     """
-    return viz_steps.make_crowd_movies(index, model_path, crowd_movie_dir,
-                                       syllable_movie_options(opts, syllables)).movies
+    extractions, scores, groups = index_inputs(index)
+    movie_opts = syllable_movie_options(opts, syllables)
+    inputs = [path for path in (model_path, scores, *extractions) if path]
+    record = start_record("make-crowd-movies", movie_opts, inputs, project=index_project(index))
+    return viz_steps.make_crowd_movies(model_path, extractions, scores, crowd_movie_dir, movie_opts, groups=groups,
+                                       record=record).movies
 
 
 @dataclass(frozen=True)

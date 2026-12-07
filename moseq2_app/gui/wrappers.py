@@ -6,7 +6,7 @@ import os
 import html
 import numpy as np
 import ipywidgets as widgets
-from moseq2_app.labels import (STOP, WIPE, index_project, read_syllable_labels, remove_labels,
+from moseq2_viz.labels import (STOP, WIPE, index_project, read_syllable_labels, remove_labels,
                                stale_labels_message, stale_syllable_labels, stopped_message)
 from ipywidgets import interactive_output
 from IPython.display import display

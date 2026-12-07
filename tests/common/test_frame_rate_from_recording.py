@@ -9,10 +9,9 @@ extraction older than ``/metadata/fps`` gives its rate from its timestamps.
 
 So a 15 fps recording is a 15 fps session all the way through: its preview
 movie plays at 15 fps, PCA places its dropped frames and times its
-changepoints at 15 fps, and ``get-best-model`` turns model syllables into
-seconds at 15 fps. ``fps`` is not a setting: an ``fps:`` line in
-``config.yaml`` is named in the message listing the settings no step reads,
-and ignored.
+changepoints at 15 fps, and its syllables' durations are in seconds at 15 fps.
+``fps`` is not a setting: an ``fps:`` line in ``config.yaml`` is named in the
+message listing the settings no step reads, and ignored.
 """
 
 from __future__ import annotations
@@ -158,37 +157,6 @@ def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_
     np.testing.assert_allclose(times * RATE, np.round(times * RATE), atol=1e-4)
 
 
-# ---------------------------------------------------------------- get-best-model reads it
-
-
-def test_best_model_times_syllables_at_each_sessions_rate(tmp_path, monkeypatch):
-    """Model labels become seconds at the rate the changepoints file records for their session."""
-    import moseq2_viz.helpers.wrappers as wrappers
-
-    cp_file = tmp_path / "changepoints.h5"
-    with h5py.File(cp_file, "w") as f:
-        f["metadata/fps"] = np.float32(RATE)
-        f["cps/a"] = np.array([0.4, 0.4], dtype="float32")
-        f["cps/a"].attrs["fps"] = np.float32(RATE)
-    model = tmp_path / "models" / "m.p"
-    model.parent.mkdir()
-    model.write_bytes(b"")
-    # one syllable 6 frames long between two others: 6 / 15 s = 0.4 s
-    labels = np.array([0, 0, 1, 1, 1, 1, 1, 1, 2, 2])
-    monkeypatch.setattr(wrappers, "parse_model_results",
-                        lambda path: {"labels": [labels], "keys": ["a"], "model_parameters": {"kappa": 1}})
-    seen = {}
-
-    def best_fit(cp_path, model_results):
-        seen.update(model_results)
-        raise RuntimeError("stop after loading the models")
-
-    monkeypatch.setattr(wrappers, "get_best_fit", best_fit)
-    with pytest.raises(RuntimeError, match="stop after loading"):
-        wrappers.get_best_fit_model_wrapper(str(model.parent), str(cp_file), None)
-    np.testing.assert_allclose(seen[str(model)]["changepoints"], [6 / RATE])
-
-
 # ---------------------------------------------------------------- fps is not a setting
 
 
@@ -225,9 +193,8 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
 def test_extraction_settings_have_no_fps():
     from moseq2_extract.options import ExtractOptions
     from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions
-    from moseq2_viz.options import BestModelOptions
 
-    for cls in (ExtractOptions, ApplyPCAOptions, ChangepointsOptions, BestModelOptions):
+    for cls in (ExtractOptions, ApplyPCAOptions, ChangepointsOptions):
         assert "fps" not in {f.name for f in dataclasses.fields(cls)}, cls.__name__
 
 

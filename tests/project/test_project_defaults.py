@@ -1,26 +1,24 @@
 """Inside a project, a step's data arguments default from the project, and a typed value overrides them.
 
-Run from a project folder (or pointed at one with ``--project-file`` or
-``--config-file``), a command whose input is something the project already holds
-can be run without naming it:
+Run from a project folder, a command whose input is something the project
+already holds can be run without naming it:
 
-- ``make-df``, ``make-crowd-movies``, ``plot-transition-graph`` and
-  ``plot-stats`` read the project's current model;
-- ``get-best-model`` reads the changepoints it names, compares the models in
-  ``models/`` and draws ``plots/model_vs_pc_changepoints``, as the notebook does;
 - ``moseq2 extract`` extracts the recordings of the project it runs in, or the
   ones named;
 - ``moseq2 scores-and-changepoints`` reads the components the project names.
 
 ``moseq2 fit-model`` takes no paths: it fits the PC scores
 ``moseq2-project.yaml`` names into ``models/model.p``, as the notebook does.
-``moseq2 standalone clip-scores`` reads no project: it clips the scores file it
-is given.
+``moseq2 analyze`` takes none either: it analyzes the project's current model
+(the one ``moseq2-project.yaml`` names, else ``models/model.p``) into its
+analysis folder (``models/model/``), and a project with neither says to fit one
+first. ``moseq2 standalone clip-scores`` reads no project: it clips the scores
+file it is given.
 
 A path typed on the command line is used instead, for that run. Outside a
-project the arguments stay required, and the message for one left out says it
-can be left out when run from a project folder. Each command runs here with its
-step stood in for by a recorder of what it was given.
+project the arguments stay required, and the message for one left out names it.
+Each command runs here with its step stood in for by a recorder of what it was
+given.
 """
 
 from __future__ import annotations
@@ -173,62 +171,29 @@ def test_a_project_with_no_scores_yet_says_how_to_make_them(project, model):
 # ------------------------------------------------------------------ the current model
 
 
-@pytest.fixture
-def viz(monkeypatch):
-    import moseq2_viz.cli as cli
+def test_the_analysis_reads_the_current_model(project):
+    from moseq2_common.project import Project
+    from moseq2_viz.project import analysis_folder, model_file
 
-    return cli.cli, stand_in(monkeypatch, cli.steps, "make_df", "make_crowd_movies", "plot_transition_graph",
-                             "plot_stats", "get_best_model")
-
-
-def _model_of(name, args):
-    return {"make_df": args[0], "make_crowd_movies": args[1], "plot_transition_graph": args[1],
-            "plot_stats": args[1]}[name]
+    assert model_file(Project.at(project)) == project / CURRENT
+    assert analysis_folder(Project.at(project)) == project / "models" / "model"
 
 
-VIZ_MODEL = {"make-df": "make_df", "make-crowd-movies": "make_crowd_movies",
-             "plot-transition-graph": "plot_transition_graph", "plot-stats": "plot_stats"}
+def test_a_project_with_no_current_model_says_to_fit_one(project):
+    """W47, before any work."""
+    from moseq2_app.cli import cli
 
-
-@pytest.mark.parametrize("command", VIZ_MODEL)
-def test_viz_commands_default_to_the_current_model(command, project, typed, viz):
-    cli, calls = viz
-    run(cli, command, cwd=project)
-    args, _ = calls[VIZ_MODEL[command]]
-    assert Path(_model_of(VIZ_MODEL[command], args)) == project / CURRENT
-
-    run(cli, command, typed / "model.p", cwd=project)
-    args, _ = calls[VIZ_MODEL[command]]
-    assert Path(_model_of(VIZ_MODEL[command], args)) == typed / "model.p"
-
-
-def test_a_project_with_no_current_model_says_how_to_pick_one(project, viz):
-    cli, _ = viz
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
                                        "uuid": "u1"}},
                 "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
                str(project / BOOKKEEPING))
+    (project / CURRENT).unlink()
 
-    message = stops(invoke(cli, "plot-stats", cwd=project))
+    message = stops(invoke(cli, "analyze", cwd=project))
 
-    assert "MODEL_FIT" in message
-    assert "current model" in message
-    assert "`moseq2 fit-model`" in message
-
-
-def test_get_best_model_defaults_to_the_project(project, typed, viz):
-    cli, calls = viz
-    run(cli, "get-best-model", cwd=project)
-    (model_dir, cp_path, output_file, _), _ = calls["get_best_model"]
-    assert Path(model_dir) == project / "models"
-    assert Path(cp_path) == project / CHANGEPOINTS
-    assert Path(output_file) == project / "plots" / "model_vs_pc_changepoints"
-
-    run(cli, "get-best-model", typed / "models", typed / "changepoints.h5", typed / "best", cwd=project)
-    (model_dir, cp_path, output_file, _), _ = calls["get_best_model"]
-    assert Path(model_dir) == typed / "models"
-    assert Path(cp_path) == typed / "changepoints.h5"
-    assert Path(output_file) == typed / "best"
+    assert "`moseq2 analyze` analyzes the project's model, and this project has none yet." in message
+    assert "fit one with `moseq2 fit-model`" in message
+    assert not (project / "models" / "model").exists()
 
 
 # ------------------------------------------------------------------ moseq2 extract
@@ -293,23 +258,6 @@ def test_scores_and_changepoints_read_the_project_components(project, pca):
 
 # ------------------------------------------------------------------ outside a project
 
-OUTSIDE = [
-    ("viz", ["plot-stats"], "MODEL_FIT"),
-    ("viz", ["get-best-model"], "MODEL_DIR"),
-]
-
-
-@pytest.mark.parametrize("program, args, name", OUTSIDE, ids=[a[0] for _, a, _ in OUTSIDE])
-def test_outside_a_project_a_left_out_argument_says_it_can_be_left_out_in_one(program, args, name, elsewhere):
-    import importlib
-
-    cli = importlib.import_module(f"moseq2_{program}.cli").cli
-    message = stops(invoke(cli, *args, cwd=elsewhere))
-
-    assert name in message
-    assert "left out when run from a project folder" in message
-    assert list(elsewhere.iterdir()) == []
-
 
 def test_clip_scores_with_only_the_count_names_the_scores(elsewhere):
     from moseq2_app.cli import cli
@@ -322,9 +270,9 @@ def test_clip_scores_with_only_the_count_names_the_scores(elsewhere):
 # ------------------------------------------------------------------ smaller fixes
 
 
-def test_plot_scalar_summary_help_names_the_file_it_writes():
-    from moseq2_viz.cli import cli
+def test_analyze_help_names_the_folder_it_writes():
+    from moseq2_app.cli import cli
 
-    result = CliRunner().invoke(cli, ["plot-scalar-summary", "--help"])
+    result = CliRunner().invoke(cli, ["analyze", "--help"])
 
-    assert "plots/scalars_summary" in " ".join(result.output.split())
+    assert "models/model" in " ".join(result.output.split())
