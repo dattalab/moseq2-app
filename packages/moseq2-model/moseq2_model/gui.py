@@ -27,8 +27,9 @@ def _scores(project):
     scores = load(project).pca.get("scores")
     if not scores:
         raise BookkeepingError(
-            f"{project.bookkeeping_file} names no PC scores yet. Compute them first, with the notebook's "
-            "apply-PCA cell or `moseq2-pca apply-pca` in the project folder."
+            f"{project.bookkeeping_file} names no PC scores yet. Compute them first, with "
+            "`moseq2 scores-and-changepoints` in the project folder (or the notebook's Scores and changepoints "
+            "step)."
         )
     return str(resolve_path(project, scores))
 

@@ -1,16 +1,15 @@
 """Dask's messages go to the command's log file, not the console.
 
-``train-pca``, ``apply-pca`` and ``compute-changepoints`` run under dask, and
-distributed logs freely to the console: worker memory warnings, port
-fallbacks, shutdown chatter. Users could not tell those harmless messages from
-a real failure. Each command already writes errors to its own log
-(``train.log``, ``scores.log``, ``changepoints.log``); dask's messages below
-ERROR now go there too, real errors still reach the console, and the console
-says once where the log is.
+Train PCA, the scores and the changepoints run under dask, and distributed logs
+freely to the console: worker memory warnings, port fallbacks, shutdown
+chatter. Users could not tell those harmless messages from a real failure. Each
+computation already writes errors to its own log (``train.log``, ``scores.log``,
+``changepoints.log``); dask's messages below ERROR now go there too, real errors
+still reach the console, and the step's reporter says once where the log is.
 
-Each test runs the command's wrapper on a few small sessions with a real local
-dask cluster and replaces the computation itself with one that logs the way
-distributed does.
+Each test runs the computation's wrapper on a few small sessions with a real
+local dask cluster and replaces the computation itself with one that logs the
+way distributed does.
 """
 
 from __future__ import annotations
@@ -26,8 +25,9 @@ import pytest
 
 import moseq2_pca.helpers.wrappers as wrappers
 import moseq2_pca.util as util
-from moseq2_pca.cli import apply_pca, compute_changepoints, train_pca
 from moseq2_pca.helpers.data import write_trained_settings
+from moseq2_pca.options import (ApplyPCAOptions, ChangepointsOptions, TrainPCAComputing, TrainPCAOptions,
+                                dask_settings)
 
 #: A warning distributed logs without rate limiting (its "Unmanaged memory use is
 #: high" and garbage-collection warnings are let through once per ten seconds,
@@ -65,10 +65,10 @@ def busy_port():
         yield str(s.getsockname()[1])
 
 
-def defaults(command, tmp_path, port, **extra):
-    config = {p.name: p.default for p in command.params if not p.required}
-    config.update(cluster_type="local", nworkers=1, dask_port=port,
-                  dask_cache_path=str(tmp_path / "cache"), **extra)
+def defaults(cls, tmp_path, port, **extra):
+    """What a step hands its wrapper: ``cls``'s defaults, on this computer with one dask worker."""
+    config = {**cls().as_dict(), **dask_settings(TrainPCAComputing(cores=1))}
+    config.update(dask_port=port, dask_cache_path=str(tmp_path / "cache"), **extra)
     return config
 
 
@@ -114,7 +114,7 @@ def test_train_pca(tmp_path, sessions, busy_port, capfd, monkeypatch):
 
     monkeypatch.setattr(wrappers, "train_pca_dask", train)
     out = tmp_path / "_pca"
-    wrappers.train_pca_wrapper(str(sessions), defaults(train_pca, tmp_path, busy_port), str(out), "pca")
+    wrappers.train_pca_wrapper(str(sessions), defaults(TrainPCAOptions, tmp_path, busy_port), str(out), "pca")
     # only Linux refuses the busy port; elsewhere distributed binds it and has nothing to warn about
     check(capfd, out / "train.log", port_warning=sys.platform.startswith("linux"))
 
@@ -134,10 +134,10 @@ def trained(tmp_path):
 
 def test_apply_pca(tmp_path, sessions, trained, busy_port, capfd, monkeypatch):
     monkeypatch.setattr(wrappers, "apply_pca_dask", lambda **kwargs: log_like_distributed())
-    config = defaults(apply_pca, tmp_path, busy_port, pca_file=str(trained / "pca.h5"),
+    config = defaults(ApplyPCAOptions, tmp_path, busy_port, pca_file=str(trained / "pca.h5"),
                       overwrite_pca_apply=True)
     wrappers.apply_pca_wrapper(str(sessions), config, str(trained), "pca_scores")
-    # apply-pca ignores every UserWarning, the port warning among them
+    # the scores ignore every UserWarning, the port warning among them
     check(capfd, trained / "scores.log", port_warning=False)
 
 
@@ -148,14 +148,14 @@ def test_compute_changepoints(tmp_path, sessions, trained, busy_port, capfd, mon
             f["cps/uuid-a"] = np.array([[1], [5], [9]])
 
     monkeypatch.setattr(wrappers, "get_changepoints_dask", changepoints)
-    config = defaults(compute_changepoints, tmp_path, busy_port, pca_file=str(trained / "pca.h5"))
+    config = defaults(ChangepointsOptions, tmp_path, busy_port, pca_file=str(trained / "pca.h5"))
     wrappers.compute_changepoints_wrapper(str(sessions), config, str(trained), "changepoints")
-    # compute-changepoints ignores every UserWarning, the port warning among them
+    # the changepoints ignore every UserWarning, the port warning among them
     check(capfd, trained / "changepoints.log", port_warning=False)
 
 
 def test_logging_is_restored_afterwards(tmp_path, sessions, busy_port, monkeypatch):
-    """After the command, distributed's loggers have the handlers they had before."""
+    """After the step, distributed's loggers have the handlers they had before."""
     names = ("distributed", "distributed.client", "distributed.gc", "dask", "tornado", "bokeh")
     before = {n: (list(logging.getLogger(n).handlers), logging.getLogger(n).propagate) for n in names}
     def trained(**kwargs):
@@ -163,7 +163,7 @@ def test_logging_is_restored_afterwards(tmp_path, sessions, busy_port, monkeypat
         return {"components": np.zeros((4, 64)), "explained_variance_ratio": np.full(4, 0.25)}
 
     monkeypatch.setattr(wrappers, "train_pca_dask", trained)
-    wrappers.train_pca_wrapper(str(sessions), defaults(train_pca, tmp_path, busy_port),
+    wrappers.train_pca_wrapper(str(sessions), defaults(TrainPCAOptions, tmp_path, busy_port),
                                str(tmp_path / "_pca"), "pca")
     after = {n: (list(logging.getLogger(n).handlers), logging.getLogger(n).propagate) for n in names}
     assert after == before

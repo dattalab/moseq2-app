@@ -1,7 +1,6 @@
 """Cell 1: what is installed.
 
     !moseq2 --version
-    !moseq2-pca --version
     !moseq2-model --version
     !moseq2-viz --version
 
@@ -11,7 +10,7 @@
     print('MoSeq2 app version:', moseq2_app.__version__)
     print('Python path:', sys.executable)
 
-The four shell lines are the notebook's first contact with the installed
+The three shell lines are the notebook's first contact with the installed
 stack and the only place it depends on console scripts being on ``PATH``.
 pip writes those scripts into the environment's ``bin/`` and never touches
 ``PATH``; activating the environment puts that ``bin/`` first and writes
@@ -38,8 +37,7 @@ import moseq2_app
 #: The console scripts the notebook asks to identify themselves, each with the
 #: distribution it belongs to: ``moseq2`` is moseq2-app's, the others share their
 #: distribution's name.
-SCRIPTS = {"moseq2": "moseq2-app", "moseq2-pca": "moseq2-pca", "moseq2-model": "moseq2-model",
-           "moseq2-viz": "moseq2-viz"}
+SCRIPTS = {"moseq2": "moseq2-app", "moseq2-model": "moseq2-model", "moseq2-viz": "moseq2-viz"}
 
 #: The four sibling packages moseq2-app drives, each pinned in its metadata.
 SIBLINGS = ("moseq2-extract", "moseq2-pca", "moseq2-model", "moseq2-viz")

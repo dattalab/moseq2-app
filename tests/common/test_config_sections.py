@@ -2,10 +2,11 @@
 
 A 1.6 ``config.yaml`` holds ``camera_type`` at its top level and the settings
 of each stage in a section of their own: ``extract``, ``pca``, ``model`` and
-``crowd_movies``, and ``computing`` holds where extraction runs, in its
-``extract`` block. A name that means different things in two stages
-(``max_height``, ``chunk_size``) or a compute resource (``cluster_type``) has a
-value per stage, so setting it for extraction leaves PCA alone. Both front ends
+``crowd_movies``, and ``computing`` holds where each step runs, in a block of its
+own (``extract``, ``train-pca``, ``scores-and-changepoints``). A name that means
+different things in two stages (``max_height``, ``chunk_size``) or a compute
+resource (``cluster_type``) has a value per stage or step, so setting it for
+extraction leaves PCA alone. Both front ends
 of a step resolve the same section the same way, with no difference in value or
 type between the command line and the notebook.
 
@@ -47,40 +48,72 @@ def sectioned(path: Path, **sections) -> Path:
 
 @pytest.fixture
 def pca_steps(monkeypatch):
-    """moseq2_pca's three steps in a project replaced by recorders of the options each is handed."""
-    import moseq2_pca.project as project_steps
+    """moseq2_pca's three computations replaced by recorders of the options each is handed, in the file layer, so
+    a project step resolves its settings as it does and hands them on; each recorder keeps (options, where it
+    runs)."""
     import moseq2_pca.steps as steps
 
     calls = {"train_pca": [], "apply_pca": [], "compute_changepoints": []}
-    results = {"train_pca": steps.TrainPCAResult, "apply_pca": steps.ApplyPCAResult,
-               "compute_changepoints": steps.ChangepointsResult}
+    results = {"train_pca": steps.TrainPCAResult(components_file=None),
+               "apply_pca": steps.ApplyPCAResult(scores_file=Path("_pca/pca_scores.h5")),
+               "compute_changepoints": steps.ChangepointsResult(changepoints_file=None)}
 
     def recorder(name):
-        def record(project, input_dir, output_dir, output_file, opts, **kwargs):
-            calls[name].append(opts)
-            # a result naming no file written
-            return results[name](**{f.name: None for f in dataclasses.fields(results[name])})
+        def record(extractions, *files, computing=None, **kwargs):
+            calls[name].append((files[-1], computing))
+            return results[name]
         return record
 
     for name in calls:
-        monkeypatch.setattr(project_steps, name, recorder(name))
+        monkeypatch.setattr(steps, name, recorder(name))
     return calls
 
 
-def run_pca(command, project, config_file, *typed):
-    from moseq2_pca.cli import cli
+def options_of(calls):
+    return [opts for opts, _ in calls]
 
-    return CliRunner().invoke(cli, [command, "-i", str(project / "aggregate_results"),
-                                    "-o", str(project / "_pca"), "--config-file", str(config_file), *typed])
+
+def listing_a_session(project: Path) -> Path:
+    """``project`` with one session listed and the components the scores read, trained with the settings its
+    config.yaml's ``pca`` section sets; the computations are stood in."""
+    from configs import write_bookkeeping, write_session_labels
+    from moseq2_pca.helpers.data import TRAINED_SETTINGS, write_trained_settings
+    from moseq2_pca.options import TrainPCAOptions
+
+    if (project / "_pca" / "components.h5").exists():
+        return project
+    write_bookkeeping(project, ["aggregate_results/s0"], components="_pca/components.h5")
+    write_session_labels(project, ["aggregate_results/s0"])
+    (project / "_pca").mkdir(exist_ok=True)
+    section = (read_yaml(str(project / "config.yaml")) or {}).get("pca") or {}
+    trained = TrainPCAOptions.resolve(config={k: v for k, v in section.items() if k in TRAINED_SETTINGS})
+    with h5py.File(project / "_pca" / "components.h5", "w") as f:
+        write_trained_settings(f, {k: list(v) if isinstance(v, tuple) else v for k, v in trained.as_dict().items()})
+    return project
+
+
+def run_pca(command, project, *typed):
+    """``moseq2 <command>`` in ``project``, with --debug so what it prints is shown."""
+    import os
+
+    from moseq2_app.cli import cli
+
+    listing_a_session(project)
+    before = os.getcwd()
+    os.chdir(project)
+    try:
+        return CliRunner().invoke(cli, [command, "--debug", *typed])
+    finally:
+        os.chdir(before)
 
 
 def test_pca_height_range_is_independent_of_extraction(tmp_path, pca_steps):
     """Extraction's height range stays extraction's: PCA keeps its own default."""
-    config = sectioned(tmp_path / "config.yaml", extract={"max_height": 110}, pca={"min_height": 5})
+    sectioned(tmp_path / "config.yaml", extract={"max_height": 110}, pca={"min_height": 5})
 
-    result = run_pca("train-pca", tmp_path, config)
+    result = run_pca("train-pca", tmp_path)
 
-    (opts,) = pca_steps["train_pca"]
+    (opts,) = options_of(pca_steps["train_pca"])
     assert opts.min_height == 5
     assert opts.max_height == 120
     assert result.exit_code == 0, result.output
@@ -90,18 +123,20 @@ def test_choosing_slurm_for_extraction_leaves_pca_local(tmp_path, pca_steps):
     """``cluster_type`` is set per stage: SLURM extraction (``computing.extract``) does not send PCA to SLURM."""
     from moseq2_common.options import read_settings
     from moseq2_extract.options import ExtractComputing
-    from moseq2_pca.options import PCA_STAGE, TrainPCAOptions
+    from moseq2_pca.options import ScoresComputing, TrainPCAComputing
 
     config = sectioned(tmp_path / "config.yaml", computing={"extract": {"cluster_type": "slurm"}})
 
     extraction = ExtractComputing.resolve(config=read_settings(config, ExtractComputing, stage_classes=()))
-    pca = TrainPCAOptions.resolve(config=read_settings(config, TrainPCAOptions, stage_classes=PCA_STAGE))
+    pca = [cls.resolve(config=read_settings(config, cls, stage_classes=())) for cls in (TrainPCAComputing,
+                                                                                         ScoresComputing)]
 
     assert extraction.cluster_type == "slurm"
-    assert pca.cluster_type == "local"
-    result = run_pca("train-pca", tmp_path, config)
+    assert [computing.cluster_type for computing in pca] == ["local", "local"]
+    result = run_pca("train-pca", tmp_path)
     assert result.exit_code == 0, result.output
-    assert pca_steps["train_pca"][0].cluster_type == "local"
+    ((_, computing),) = pca_steps["train_pca"]
+    assert computing.cluster_type == "local"
 
 
 def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
@@ -109,10 +144,10 @@ def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
     config = sectioned(tmp_path / "config.yaml",
                        pca={"chunk_size": 250, "gausfilter_space": [2, 2], "zzz_unheard_of": 1})
 
-    result = run_pca("train-pca", tmp_path, config)
+    result = run_pca("train-pca", tmp_path)
 
     assert result.exit_code == 0, result.output
-    (opts,) = pca_steps["train_pca"]
+    (opts,) = options_of(pca_steps["train_pca"])
     assert opts.chunk_size == 250
     assert opts.gaussfilter_space == (1.5, 1)
     message = (f"{config} has settings in its `pca` section that no pca step reads, so they are ignored: "
@@ -168,10 +203,10 @@ def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
     config = tmp_path / "config.yaml"
     write_yaml({"camera_type": "auto", "pca": {"min_height": 5}, "chunk_size": 250}, str(config))
 
-    result = run_pca("train-pca", tmp_path, config)
+    result = run_pca("train-pca", tmp_path)
 
     assert result.exit_code == 0, result.output
-    (opts,) = pca_steps["train_pca"]
+    (opts,) = options_of(pca_steps["train_pca"])
     assert opts.chunk_size == 4000
     assert opts.min_height == 5
     for named in (str(config), "`chunk_size`", "top level", "ignored"):
@@ -185,15 +220,14 @@ def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca
     for name in ("session_0", "session_1"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "depth.mkv").write_bytes(b"")
-    config = tmp_path / "config.yaml"
 
     with monkeypatch.context() as m:
         m.chdir(tmp_path)
         generated = CliRunner().invoke(moseq2, ["setup"])
     assert generated.exit_code == 0, generated.output
-    result = run_pca("train-pca", tmp_path, config)
+    result = run_pca("train-pca", tmp_path)
 
-    (opts,) = pca_steps["train_pca"]
+    (opts,) = options_of(pca_steps["train_pca"])
     assert opts.gaussfilter_space == (2.25, 1.5)
     assert opts.tailfilter_size == (13, 13)
     assert result.exit_code == 0, result.output
@@ -237,24 +271,33 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     import moseq2_viz.steps as viz_steps
     from moseq2_app.cli import cli as moseq2_cli
     from moseq2_app.notebook import extract as extract_gui
+    from moseq2_extract.project import generate_config
     from moseq2_model.cli import cli as model_cli
+    from moseq2_app.notebook import scores_and_changepoints, train_pca
     from moseq2_model.gui import learn_model_command
-    from moseq2_pca.gui import apply_pca_command, compute_changepoints_command, train_pca_command
     from moseq2_viz.cli import cli as viz_cli
     from moseq2_viz.gui import get_best_fit_model
 
     config = project / "config.yaml"
 
-    # PCA
-    train_pca_command(str(project), "pca")
-    assert run_pca("train-pca", project, config).exit_code == 0
-    apply_pca_command(str(project), "pca_scores")
-    assert run_pca("apply-pca", project, config).exit_code == 0
-    compute_changepoints_command(str(project), "changepoints")
-    assert run_pca("compute-changepoints", project, config).exit_code == 0
-    for name, (notebook, cli) in pca_steps.items():
+    # PCA, in a project of its own: each GUI's button, sending the settings it shows, then its `moseq2` command
+    pca_project = project / "pca_project"
+    pca_project.mkdir()
+    generate_config(str(pca_project / "config.yaml"), overwrite=True)
+    listing_a_session(pca_project)
+    monkeypatch.chdir(pca_project)
+    for step, command in ((train_pca, "train-pca"), (scores_and_changepoints, "scores-and-changepoints")):
+        widget = step()
+        widget.start(dict(widget.saved))
+        run = widget.wait(timeout=120)
+        assert run["state"] == "finished", (run, widget.problem)
+        assert run_pca(command, pca_project).exit_code == 0
+    monkeypatch.chdir(project)
+    for name, calls in pca_steps.items():
+        (notebook, notebook_place), (command_line, command_line_place) = calls
         assert notebook.timeout == 5 and type(notebook.timeout) is int, name
-        _same(cli, notebook)
+        _same(command_line, notebook)
+        _same(command_line_place, notebook_place)
 
     # extraction: the Extract GUI's button, sending the settings it shows, then `moseq2 extract`
     (project / "s0").mkdir()
@@ -341,19 +384,22 @@ def test_a_job_file_names_its_project(project):
         assert found is not None and found.folder.resolve() == project.resolve(), (job_file, found)
 
 
-def test_a_flat_config_stops_with_the_old_project_message(tmp_path, pca_steps):
+def test_a_flat_config_stops_with_the_old_project_message(tmp_path, pca_steps, monkeypatch):
     """A config.yaml without sections is a 1.5.0 project: the step stops and says how to finish it."""
-    from moseq2_common.project import OldProjectError
-    from moseq2_pca.gui import train_pca_command
+    from moseq2_app.notebook import train_pca as train_pca_gui
+    from moseq2_common.project import OldProjectError, Project
+    from moseq2_pca.project import train_pca
 
     config = tmp_path / "config.yaml"
     write_yaml({"chunk_size": 250, "max_height": 110, "gaussfilter_space": [1.5, 1]}, str(config))
 
-    result = run_pca("train-pca", tmp_path, config)
+    result = run_pca("train-pca", tmp_path)
 
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert 'python -m pip install "moseq2-app==1.5.0"' in result.output, result.output
     assert str(config) in result.output
     assert pca_steps["train_pca"] == []
     with pytest.raises(OldProjectError, match="1.5.0"):
-        train_pca_command(str(tmp_path), "pca")
+        train_pca(Project.at(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert 'python -m pip install "moseq2-app==1.5.0"' in train_pca_gui().problem["title"]

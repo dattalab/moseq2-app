@@ -112,8 +112,8 @@ def get_best_fit(cp_path, model_results):
     except OSError as error:
         raise InputError(
             f'The changepoints file {cp_path} could not be read ({error}). Compute the changepoints again '
-            '(moseq2-pca compute-changepoints, or the notebook\'s changepoints cell), or give the changepoints '
-            'file it wrote.'
+            '(`moseq2 scores-and-changepoints`, or the notebook\'s Scores and changepoints step), or give the '
+            'changepoints file it wrote.'
         ) from None
 
     

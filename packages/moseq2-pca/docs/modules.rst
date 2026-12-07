@@ -1,21 +1,6 @@
 moseq2\_pca package
 ===================
 
-CLI Module
-------------------------
-
-.. click:: moseq2_pca.cli:cli
-    :prog: moseq2-pca
-    :show-nested:
-
-GUI Module
-------------------------
-
-.. automodule:: moseq2_pca.gui
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 Utilities Module
 ------------------------
 

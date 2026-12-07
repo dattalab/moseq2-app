@@ -1,0 +1,127 @@
+// Step 5, Train PCA: its status (up to date or not, and why), the results once trained (how much of
+// the mouse's shape changes the first components capture, and the components themselves), where it
+// runs (saying the work runs inside the notebook), more settings folded away, and the button. While it
+// trains, a line follows its progress. State from Python: `status`, `results`, `sections`, `saved`,
+// `run`, `lines` and `problem`.
+
+const SVGNS = SVG_NS;
+
+function svgEl(parent, tag, attrs, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  parent.append(e);
+  return e;
+}
+
+// The share of shape change captured by the first n components, for n = 1 to all of them, with the
+// 90% line and the point where it's reached marked.
+function captureChart(results) {
+  const W = 640, H = 220, L = 44, R = 16, T = 14, B = 34;
+  const cum = results.cumulative;
+  const n = cum.length;
+  const x = (i) => L + (i / Math.max(1, n - 1)) * (W - L - R);
+  const y = (v) => T + (1 - v) * (H - T - B);
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "m2-chart");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Share of the mouse's shape change captured by the first components");
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+    svgEl(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "m2-grid" });
+    svgEl(svg, "text", { x: L - 8, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, `${v * 100}%`);
+  }
+  for (const i of [0, 4, 9, 14, 19, n - 1]) {
+    if (i < n) svgEl(svg, "text", { x: x(i), y: H - B + 18, class: "m2-tick", "text-anchor": "middle" }, String(i + 1));
+  }
+  svgEl(svg, "text", { x: (L + W - R) / 2, y: H - 2, class: "m2-tick", "text-anchor": "middle" }, "Components");
+  svgEl(svg, "line", { x1: L, x2: W - R, y1: y(0.9), y2: y(0.9), class: "m2-ref" });
+  svgEl(svg, "text", { x: W - R, y: y(0.9) + 14, class: "m2-tick", "text-anchor": "end" }, "90% line");
+  svgEl(svg, "polyline", { points: cum.map((v, i) => `${x(i)},${y(v)}`).join(" "), class: "m2-line" });
+  cum.forEach((v, i) => {
+    const on = i === results.n_for_90 - 1;
+    const c = svgEl(svg, "circle", { cx: x(i), cy: y(v), r: on ? 6 : 3.5, class: on ? "m2-point on" : "m2-point" });
+    svgEl(c, "title", {}, `First ${i + 1}: ${(v * 100).toFixed(1)}%`);
+  });
+  const k = results.n_for_90 - 1;
+  svgEl(svg, "text", { x: x(k) + 10, y: y(cum[k]) + 18, class: "m2-chart-label" }, `${results.n_for_90} components: ${(cum[k] * 100).toFixed(0)}%`);
+  return svg;
+}
+
+function componentsGrid(results) {
+  return h("div", {},
+    h("div", { class: "m2-components" },
+      results.components.map((src, i) => h("figure", { class: "m2-component" },
+        h("img", { src, alt: `Component ${i + 1}`, width: 96, height: 96 }),
+        h("figcaption", {}, String(i + 1))))),
+    h("div", { class: "m2-legend" },
+      h("span", {}, h("span", { class: "m2-swatch", style: "background: #2a78d6" }), "lower than the average shape"),
+      h("span", {}, h("span", { class: "m2-swatch", style: "background: #d8d6d0" }), "no change"),
+      h("span", {}, h("span", { class: "m2-swatch", style: "background: #e34948" }), "higher")));
+}
+
+// Settings sections from declarations; a section's `note` sits under its title, and a section with
+// `fold` starts folded.
+function noteSections(sections, values, folds, setValue) {
+  return sections.map((s) => {
+    const rows = s.fields.filter((f) => shown(f, values)).map((f) => row(f, control(f, values[f.key], (v) => setValue(f.key, v))));
+    const note = s.note ? h("div", { class: "m2-section-lead" }, s.note) : null;
+    if (!s.fold) return h("div", { class: "m2-section" }, h("div", { class: "m2-section-title" }, s.title), note, rows);
+    return h("div", { class: "m2-section" },
+      h("details", { class: "m2-fold", open: folds[s.title] || false, ontoggle: (e) => { folds[s.title] = e.target.open; } },
+        h("summary", {}, s.title), note, rows));
+  });
+}
+
+// While the step runs: where, and how far along. You can keep using the notebook meanwhile.
+function runningLine(run, verb) {
+  if (run.state !== "running") return null;
+  return h("div", { class: "m2-progress-line" }, h("span", { class: "m2-spinner", "aria-hidden": "true" }),
+    `${verb} on ${run.where}, ${run.progress || 0}%. You can keep using the notebook.`);
+}
+
+function runWarnings(run, lines) {
+  if (run.state !== "running" && run.state !== "finished") return null;
+  const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
+  if (!seen.length) return null;
+  return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+}
+
+function render({ model, el }) {
+  let draft = structuredClone(model.get("saved"));
+  const folds = {};
+  const root = h("div", { class: `m2 phase-${model.get("phase") || "pca"}` });
+  el.append(root);
+
+  function paint() {
+    root.className = `m2 phase-${model.get("phase") || "pca"}`;
+    const status = model.get("status");
+    const results = model.get("results");
+    const run = model.get("run");
+    root.replaceChildren(...[
+      problemPanel(model.get("problem")),
+      statusBand(status),
+      runningLine(run, "Training"),
+      runWarnings(run, model.get("lines")),
+      results.cumulative ? h("div", { class: "m2-section" },
+        h("div", { class: "m2-section-title" }, "Results"),
+        h("div", { class: "m2-section-lead" },
+          `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the mouse's `
+          + "shape changes from frame to frame."),
+        captureChart(results),
+        h("div", { class: "m2-section-lead", style: "margin-top: 16px" },
+          "Each component is one way the mouse's shape changes, most important first."),
+        componentsGrid(results)) : null,
+      ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
+      runFooter(status, run, { first: "Train PCA", again: "Train again", stale: "Train PCA again",
+        note: "The settings above are saved when training starts." }, () => model.send({ action: "start", settings: draft })),
+    ].filter(Boolean));
+  }
+
+  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
+  paint();
+  return () => { root.remove(); };
+}
+
+export default { render };
