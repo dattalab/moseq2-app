@@ -3,12 +3,13 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the four command-line programs, Setup (``moseq2
-setup`` and ``moseq2_extract.project.set_up``, which the notebook's Setup step
-calls), the project layer's config and flip-classifier writers and the
-notebooks' project cell (``moseq2_app.project.start``) stop on one before doing
-anything, naming the file that showed it and the two ways forward,
-and leave every file in it as it was.
+beside it. Every command of the three command-line programs (``moseq2-pca``,
+``-model`` and ``-viz``), ``moseq2 print-record`` and ``moseq2 find-roi``,
+Setup (``moseq2 setup`` and ``moseq2_extract.project.set_up``, which the
+notebook's Setup step calls), the project layer's config and flip-classifier
+writers and the notebooks' project cell (``moseq2_app.project.start``) stop on
+one before doing anything, naming the file that showed it and the two ways
+forward, and leave every file in it as it was.
 
 A 1.5 notebook run against 1.6.0 stops at its first project cell: each name a
 1.5.0 notebook imports that 1.6.0 removed stops the import with
@@ -104,16 +105,22 @@ def working_in(folder):
 
 
 def _groups():
-    from moseq2_extract.cli import cli as extract
+    from moseq2_app.cli import cli as moseq2
     from moseq2_model.cli import cli as model
     from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2-extract": extract, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+
+
+#: The ``moseq2`` commands run here: ``print-record``, which every program has. Its steps are checked on their
+#: own (``moseq2 setup``, ``moseq2 find-roi``), and ``moseq2 standalone`` reads no project.
+MOSEQ2_COMMANDS = ("print-record",)
 
 
 def _commands():
-    return [(program, name) for program, group in _groups().items() for name in sorted(group.commands)]
+    return [(program, name) for program, group in _groups().items() for name in sorted(group.commands)
+            if program != "moseq2" or name in MOSEQ2_COMMANDS]
 
 
 def _value(param: click.Parameter) -> list[str]:
@@ -165,6 +172,25 @@ def test_every_command_stops_on_a_1_5_project_and_writes_nothing(tmp_path, progr
     assert snapshot(folder) == before
 
 
+@pytest.mark.parametrize("kind", list(OLD_KINDS))
+def test_moseq2_find_roi_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
+    """``moseq2 find-roi``, run in a 1.5.0 project's folder with a setting typed, stops before saving it or
+    finding anything, saying what to do."""
+    from moseq2_app.cli import cli as moseq2
+
+    folder = old_project(tmp_path / "project", kind)
+    before = snapshot(folder)
+
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, ["find-roi", "session_1/depth.dat", "--noise-tolerance", "20"])
+
+    file, reason = OLD_KINDS[kind]
+    assert result.exit_code == 1, result.output
+    assert INSTALL_1_5 in result.output, (result.output, result.exception)
+    assert f"{file} shows that" in result.output and reason in result.output, result.output
+    assert snapshot(folder) == before
+
+
 @pytest.mark.parametrize("option", ["--config-file", "--project-file"])
 def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
     """A 1.5.0 project named by --config-file or --project-file stops the command, run from any folder."""
@@ -194,14 +220,12 @@ def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
 def test_help_still_answers_in_a_1_5_project(tmp_path):
     """--help and --version read nothing from the project, so they answer in one."""
     from moseq2_app.cli import cli as moseq2
-    from moseq2_extract.cli import cli
 
     folder = old_project(tmp_path / "project", "flat config")
     with working_in(folder):
         assert CliRunner().invoke(moseq2, ["extract", "--help"]).exit_code == 0
         assert CliRunner().invoke(moseq2, ["--version"]).exit_code == 0
-        assert CliRunner().invoke(cli, ["find-roi", "--help"]).exit_code == 0
-        assert CliRunner().invoke(cli, ["--version"]).exit_code == 0
+        assert CliRunner().invoke(moseq2, ["find-roi", "--help"]).exit_code == 0
 
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))

@@ -19,8 +19,9 @@ The extraction record replaces the session's ``results.yaml`` and the ``.h5``'s
 ``results.h5`` exists, and an extraction stopped partway leaves the session's
 previous ``.h5``, its record and ``moseq2-project.yaml`` as they were.
 
-``print-record`` on each of the four programs prints an output's record, found
-from the output itself, a session's folder or its key, for pasting into an issue.
+``print-record`` on ``moseq2`` and each of the three other programs prints an
+output's record, found from the output itself, a session's folder or its key,
+for pasting into an issue.
 
 1.5.0 wrote the configured settings (not the detected ones) into the ``.h5`` and
 a ``results_00.yaml`` beside it, which it rewrote with ``complete: false`` when
@@ -67,12 +68,6 @@ def ok(cli, *args, cwd):
     result = invoke(cli, *args, cwd=cwd)
     assert result.exit_code == 0, result.output
     return result
-
-
-def extract_cli():
-    from moseq2_extract.cli import cli
-
-    return cli
 
 
 def moseq2_cli():
@@ -200,12 +195,12 @@ def test_no_record_field_names_the_user_or_the_machine(project):
 
 
 def _clis():
-    from moseq2_extract.cli import cli as extract
+    from moseq2_app.cli import cli as moseq2
     from moseq2_model.cli import cli as model
     from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2-extract": extract, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
 
 
 @pytest.mark.parametrize("given", ["h5", "folder", "key"])
@@ -225,7 +220,7 @@ def test_print_record_prints_a_sessions_record(project, given):
 
 
 def test_print_record_names_what_it_could_not_find(project):
-    result = invoke(extract_cli(), "print-record", "no/such/session.avi", cwd=project)
+    result = invoke(moseq2_cli(), "print-record", "no/such/session.avi", cwd=project)
     assert result.exit_code != 0
     assert "no/such/session.avi" in result.output
 

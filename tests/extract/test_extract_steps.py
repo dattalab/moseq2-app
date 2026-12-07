@@ -1,6 +1,6 @@
 """Each extraction step is one function, called by both front ends.
 
-``moseq2-extract find-roi`` and ``moseq2 standalone extract`` resolve their
+``moseq2 standalone find-roi`` and ``moseq2 standalone extract`` resolve their
 settings into one options object (``moseq2_extract.options``) and hand it to
 the file layer, ``moseq2_extract.steps``, as ``moseq2 standalone
 generate-config`` and ``download-flip-classifier`` do. ``moseq2 setup`` and the
@@ -26,7 +26,6 @@ import os
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 from moseq2_app.cli import cli
 from moseq2_common.yaml import write_yaml
 
@@ -115,8 +114,8 @@ def working_in(folder):
         os.chdir(before)
 
 
-def invoke(*args, group=extract_cli.cli):
-    """``ARGS`` on ``group``'s command line: ``moseq2-extract`` unless ``group`` is another."""
+def invoke(*args, group=cli):
+    """``ARGS`` on ``group``'s command line: ``moseq2`` unless ``group`` is another."""
     result = CliRunner().invoke(group, [str(a) for a in args], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     return result
@@ -125,7 +124,7 @@ def invoke(*args, group=extract_cli.cli):
 def test_every_extract_command_calls_its_step(project, called, options):
     root, recording, config = project
 
-    invoke("find-roi", recording, "--config-file", config)
+    invoke("standalone", "find-roi", recording, "--config-file", config, group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, group=cli)
     with working_in(root):
         invoke("extract", group=cli)
@@ -137,6 +136,7 @@ def test_every_extract_command_calls_its_step(project, called, options):
     for name, cls in expected.items():
         assert len(called[name]) == 1, name
         assert type(called[name][0]) is cls, name
+    assert called["find_roi"][0].noise_tolerance == 20
     assert called["extract"][0].noise_tolerance == 20
     assert called["project_extract"] == [{"folder": os.path.realpath(root), "recordings": None, "settings": {}}]
     assert called["set_up"] == [{"folder": os.path.realpath(root), "settings": {"animals": "fiber"}}]
@@ -162,9 +162,9 @@ def test_the_notebook_functions_call_the_steps(project, called, options):
     assert called["set_up"] == [{"folder": os.path.realpath(root), "settings": {"animals": "fiber"}}]
 
 
-@pytest.mark.parametrize("command", ["standalone-extract", "find-roi", "extract"])
+@pytest.mark.parametrize("command", ["standalone-extract", "standalone-find-roi", "extract"])
 def test_extract_commands_stop_on_a_missing_config_file(project, command):
-    """``--config-file`` naming no file stops ``moseq2 standalone extract`` and ``moseq2-extract find-roi``,
+    """``--config-file`` naming no file stops ``moseq2 standalone extract`` and ``moseq2 standalone find-roi``,
     naming it; ``moseq2 extract``, whose config file is the working folder's ``config.yaml``, stops in a folder
     without one, naming the folder."""
     root, recording, _ = project
@@ -179,9 +179,8 @@ def test_extract_commands_stop_on_a_missing_config_file(project, command):
         assert not missing.exists()
         return
     missing = root / "missing.yaml"
-    group, words = (cli, ["standalone", "extract"]) if command == "standalone-extract" else (extract_cli.cli,
-                                                                                            [command])
-    result = CliRunner().invoke(group, [*words, str(recording), "--config-file", str(missing)])
+    words = ["standalone", command.removeprefix("standalone-")]
+    result = CliRunner().invoke(cli, [*words, str(recording), "--config-file", str(missing)])
     assert result.exit_code != 0
     assert str(missing) in result.output
     assert not missing.exists()
@@ -244,10 +243,11 @@ def test_batch_extract_without_typed_options_hands_the_step_none(project, called
 
 
 def test_a_typed_depth_range_is_used_as_given(project, called):
-    """A --bg-roi-depth-range typed on ``moseq2-extract find-roi`` or ``moseq2 standalone extract`` is used as
-    given (``RoiOptions.resolve``)."""
+    """A --bg-roi-depth-range typed on ``moseq2 standalone find-roi`` or ``moseq2 standalone extract`` is used
+    as given (``RoiOptions.resolve``)."""
     root, recording, config = project
-    invoke("find-roi", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700)
+    invoke("standalone", "find-roi", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700,
+           group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700, group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, group=cli)
     assert [o.manual_set_depth_range for o in called["find_roi"] + called["extract"]] == [True, True, False]

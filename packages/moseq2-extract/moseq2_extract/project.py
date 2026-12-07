@@ -111,9 +111,9 @@ from moseq2_extract.session_config import extract_settings, read_entries, record
 from moseq2_extract.setup import CAMERA_PRESETS, project_camera
 from moseq2_extract.util import camera_for, filter_warnings
 
-__all__ = ["AZURE_NOTE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE", "SETTING_LINE",
-           "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun", "HeadTail",
-           "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
+__all__ = ["AZURE_NOTE", "DOWNLOAD_LINE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE",
+           "SETTING_LINE", "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun",
+           "HeadTail", "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
            "detection_line", "download_flip_file", "ensure_head_tail_detection", "extract", "extract_recording",
            "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line", "included_recordings",
            "plan", "published_classifier", "recording_keys", "recordings_info", "run_job", "set_up", "stop"]
@@ -177,6 +177,10 @@ _DETECTS = {"c57": "adult C57 mice", "other": "adult C57 mice", "fiber": "large 
 
 class HeadTailDownloadError(ExpectedError):
     """The published head/tail classifier could not be downloaded."""
+
+
+#: What a step says while it downloads the published head/tail classifier, the first time one is needed.
+DOWNLOAD_LINE = "Getting head/tail detection for {label} (first time only)…"
 
 
 def head_tail_detection(project: Project) -> HeadTail:
@@ -266,7 +270,7 @@ def ensure_head_tail_detection(project: Project, *, reporter: Reporter | None = 
         detection = head_tail_detection(project)
         if detection.source != "published" or detection.path.is_file():
             return detection
-        reporter.status(f"Getting head/tail detection for {detection.label} (first time only)…")
+        reporter.status(DOWNLOAD_LINE.format(label=detection.label))
         partial = detection.path.with_name(f".{detection.path.name}.partial")
         try:
             urllib.request.urlretrieve(detection.url, partial)
@@ -1094,14 +1098,28 @@ def _run_job(job_file):
 # ------------------------------------------------------------------------------- one recording
 
 
+def _full_path(project: Project, name: str | os.PathLike) -> str:
+    """The full path of a recording named by its path from the working folder or by its path in the project (its
+    session key), as ``extract`` reads the recordings named to it: a relative ``name`` that is no file from the
+    working folder but is one in the project folder is the project's."""
+    path = Path(name)
+    if not path.is_absolute() and not path.exists() and (Path(project.folder) / path).exists():
+        return abspath(Path(project.folder) / path)
+    return abspath(path)
+
+
 def find_roi(project: Project, input_file: str, opts: RoiOptions, *,
              output_dir: str | None = None, reporter: Reporter | None = None) -> steps.FindRoiResult:
     """Find the arena and background of ``input_file`` in ``project``; write the background and arena images.
 
-    They go into ``output_dir`` when given, else into the recording's session folder in the project's
-    ``aggregate_results/``, where ``extract`` writes its outputs. The record lists the recording, then the
-    project's ``config.yaml`` and ``session_config.yaml``.
+    ``input_file`` is the recording's path from the working folder, or its path in the project (its session
+    key); the file layer is given its full path. The images go into ``output_dir`` when given, else into the
+    recording's session folder in the project's ``aggregate_results/``, where ``extract`` writes its outputs.
+    The record lists the recording, then the project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2
+    1.5.0 project stops with ``OldProjectError`` before anything is written.
     """
+    check_not_old(project.folder)
+    input_file = _full_path(project, input_file)
     record = start_record("find-roi", opts, [input_file, *settings_files(project)], project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)

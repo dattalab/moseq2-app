@@ -14,10 +14,11 @@ project with ``--project-file`` or ``--config-file``, with its step stood in for
 by a recorder of what it was given. The project's ``config.yaml`` sets values no
 class default has, so a setting that reaches the step can only have come from it.
 
-``find-roi`` follows ``extract``'s rules: in a project, the arena tool's entry
-for the recording in ``session_config.yaml`` is laid over ``config.yaml``'s
-``extract`` section, and the images go into the session's folder in
-``aggregate_results/``; nothing is written beside the recording.
+``moseq2 find-roi`` follows ``moseq2 extract``'s rules: in the project in the
+working folder, the arena tool's entry for the recording in
+``session_config.yaml`` is laid over ``config.yaml``'s ``extract`` section, and
+the images go into the session's folder in ``aggregate_results/``; nothing is
+written beside the recording.
 """
 
 from __future__ import annotations
@@ -260,8 +261,8 @@ def test_pca_commands_outside_a_project_default_to_the_folder_they_run_in(comman
 
 
 def test_find_roi_in_a_project_uses_the_arena_entry_and_writes_into_the_session_folder(project, monkeypatch):
-    import moseq2_extract.cli as cli
     import moseq2_extract.steps as steps
+    from moseq2_app.cli import cli
 
     write_yaml({"extract": {"noise_tolerance": 20}}, str(project / "config.yaml"))
     write_yaml({SESSION: {"noise_tolerance": 35}}, str(project / "session_config.yaml"))
@@ -277,7 +278,7 @@ def test_find_roi_in_a_project_uses_the_arena_entry_and_writes_into_the_session_
     recording_folder = (project / SESSION).parent
     before = sorted(recording_folder.iterdir())
 
-    run(cli.cli, "find-roi", project / SESSION, cwd=project)
+    run(cli, "find-roi", project / SESSION, cwd=project)
 
     assert received["noise_tolerance"] == 35
     assert Path(received["output_dir"]) == project / SESSION_FOLDER
