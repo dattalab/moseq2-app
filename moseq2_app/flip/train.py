@@ -15,10 +15,11 @@ from moseq2_common.bookkeeping import load, resolve_path, session_h5
 from moseq2_common.frames import CleaningOptions, cleaning_arguments, odd_kernel
 from moseq2_common.options import read_settings
 from moseq2_common.records import atomic_output, partial_name, read_record
-from moseq2_common.project import find_project
+from moseq2_common.project import Project, find_project
 from moseq2_extract.extract.flip_classifier import TRAINING_SETTINGS_ATTRIBUTE
 from moseq2_extract.extract.proc import clean_frames
 from moseq2_extract.options import EXTRACT_STAGE
+from moseq2_extract.project import TRAINED_FLIP_CLASSIFIER
 from moseq2_extract.session_config import read_entries, recording_entry
 from sklearn.model_selection import cross_val_score, KFold
 from sklearn.preprocessing import StandardScaler, FunctionTransformer
@@ -34,6 +35,25 @@ __getattr__ = outdated_names(__name__, ("CleanParameters",))
 SAVE_AND_RETRAIN = (
     "click Save Labels (or run the notebook's save cell), then run training again"
 )
+
+
+def notebook_project() -> Project:
+    """The project the Flip-Classifier-Training notebook works in: its kernel's working folder, where the
+    notebook sits, as the pipeline notebook's steps find theirs (``moseq2_app.notebook``). Stops with the
+    pipeline notebook's expected error when that folder holds no config.yaml (W7)."""
+    project = Project.at(Path.cwd())
+    if not Path(project.config_file).is_file():
+        from moseq2_app.notebook._widget import no_project
+
+        raise no_project(Path(project.folder))
+    return project
+
+
+def default_classifier_path(project: Project) -> Path:
+    """Where training saves ``project``'s trained classifier: ``flip_classifier_trained.pkl`` in the project
+    folder, which extraction and the arena tool use in place of Setup's Animals choice
+    (``moseq2_extract.project.head_tail_detection``)."""
+    return Path(project.folder) / TRAINED_FLIP_CLASSIFIER
 
 
 def _load_frame_ranges(data_index_path: Path):

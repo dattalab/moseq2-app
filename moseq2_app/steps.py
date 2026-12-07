@@ -4,9 +4,12 @@ The notebook-only pipeline steps of moseq2-app.
 ``render_syllable_movies`` renders the crowd movies the syllable labeler and the
 crowd-movie comparison tool show, through moseq2-viz's ``make_crowd_movies`` step.
 ``train_flip_classifier`` trains a flip classifier on the frames labeled in the
-Flip-Classifier-Training notebook, each session's cleaned as extraction cleans that
-recording. The classifier's record (``moseq2_common.records``) is written beside it as
-``<classifier>.yaml``.
+Flip-Classifier-Training notebook, in the project the notebook works in, each
+session's cleaned as extraction cleans that recording, and saves it as the
+project's trained classifier, which extraction and the arena tool use in place of
+Setup's Animals choice. ``train_flip_classifier_from_files`` trains one on the files
+it is given, outside a project. The classifier's record (``moseq2_common.records``)
+is written beside it as ``<classifier>.yaml``.
 """
 
 from __future__ import annotations
@@ -15,8 +18,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
-from moseq2_app.flip.train import (create_training_dataset, save_classifier, session_cleaning, train_classifier,
-                                   training_settings)
+from moseq2_app.flip.train import (create_training_dataset, default_classifier_path, notebook_project, save_classifier,
+                                   session_cleaning, train_classifier, training_settings)
 from moseq2_common.records import check_inputs, start_record, write_record
 from moseq2_viz import steps as viz_steps
 from moseq2_viz.options import CrowdMovieOptions
@@ -63,11 +66,44 @@ class FlipTrainingResult:
     classifier: Path
 
 
-def train_flip_classifier(frame_ranges_file: str, out_path: str, config_file: str | None = None, *,
+def train_flip_classifier(frame_ranges_file: str, out_path: str | None = None, *,
                           classifier: str = "RF") -> FlipTrainingResult:
+    """
+    Train a flip classifier on the labeled frames in ``frame_ranges_file``, in the project the notebook works in.
+
+    The project is the working folder, which holds its config.yaml
+    (``moseq2_app.flip.train.notebook_project``). Each session's frames are cleaned
+    with the settings its recording is extracted with in the project
+    (``train_flip_classifier_from_files`` with the project's config.yaml). The
+    classifier is saved as the project's trained classifier, ``flip_classifier_trained.pkl``
+    in the project folder (``moseq2_app.flip.train.default_classifier_path``), which
+    extraction and the arena tool use in place of Setup's Animals choice
+    (``moseq2_extract.project.head_tail_detection``). Given ``out_path``, it is saved
+    there instead, and the project's trained classifier is left as it is.
+
+    Args:
+    frame_ranges_file (str): the saved frame ranges (``flip-training-frame-ranges.p``).
+    out_path (str): where to save another classifier; None for the project's trained classifier.
+    classifier (str): ``RF`` for a random forest, ``SVM`` for a support vector machine.
+
+    Returns:
+    (FlipTrainingResult): the training set and the classifier written.
+    """
+    project = notebook_project()
+    if out_path is None:
+        out_path = default_classifier_path(project)
+    return train_flip_classifier_from_files(frame_ranges_file, str(out_path), str(project.config_file),
+                                            classifier=classifier)
+
+
+def train_flip_classifier_from_files(frame_ranges_file: str, out_path: str, config_file: str | None = None, *,
+                                     classifier: str = "RF") -> FlipTrainingResult:
     """
     Train a flip classifier on the labeled frames in ``frame_ranges_file`` and save it to ``out_path``.
 
+    It reads the files it is given and nothing in the working folder;
+    ``train_flip_classifier`` runs it in the notebook's project, and
+    ``scripts/train_flip_classifier.py`` on the files named on its command line.
     The training set, written beside ``frame_ranges_file`` as ``training_data.npz``,
     includes a copy of the labeled frames cleaned as extraction cleans them. Each
     session's frames are cleaned with the settings its recording is extracted with:
