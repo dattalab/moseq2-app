@@ -1,15 +1,16 @@
-"""Cell 15: express every frame in the basis the decomposition learned.
+"""The Scores and changepoints step, its first half: express every frame in the basis Train PCA learned.
 
-    scores_filename = 'pca_scores'
+    from moseq2_app.notebook import scores_and_changepoints
+    scores_and_changepoints()
 
-    apply_pca_command(str(project.folder), scores_filename)
-
-Cell 13 learned what mouse poses look like. This projects each recording's
+Train PCA learned what mouse poses look like. This projects each recording's
 frames onto that basis, so a frame stops being 6400 pixels and becomes a
 couple of dozen coordinates. The model in cell 18 is fit on these and never
-sees a pixel.
+sees a pixel. The cell opens the GUI; pressing its button runs
+``moseq2_pca.project.scores_and_changepoints``, which ``moseq2
+scores-and-changepoints`` runs too, and which goes on to the changepoints.
 
-The projection is deterministic given the basis, so unlike cell 13 there is
+The projection is deterministic given the basis, so unlike Train PCA there is
 no randomness here to work around. What it inherits instead is the gaps: a
 frame the extraction could not measure has no pose to project, and that
 absence has to survive into the scores rather than being quietly filled with
@@ -135,7 +136,7 @@ def test_the_leading_components_carry_the_most_movement(scores, grouped):
 
     Cell 17 keeps the first ten components. That is only sensible if the
     variance in the scores falls off the same way the decomposition said it
-    would, which is a different claim from cell 13's: it is about these
+    would, which is a different claim from Train PCA's: it is about these
     recordings rather than about the basis.
     """
     with h5py.File(scores) as f:
@@ -147,7 +148,7 @@ def test_the_leading_components_carry_the_most_movement(scores, grouped):
 
 
 def test_the_bookkeeping_file_records_where_the_scores_went(scores, project, pca):
-    """7. Where cells 16 and 18 find them."""
+    """7. Where the changepoints and cell 18 find them."""
     from moseq2_common.yaml import read_yaml
 
     assert read_yaml(str(project / "moseq2-project.yaml"))["pca"]["scores"] == "_pca/pca_scores.h5"

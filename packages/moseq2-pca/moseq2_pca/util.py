@@ -9,7 +9,6 @@ import h5py
 import time
 import dask
 import logging
-import click
 import psutil
 import warnings
 import platform
@@ -20,6 +19,7 @@ import scipy.signal
 from glob import glob
 from copy import deepcopy
 from contextlib import contextmanager
+from moseq2_common import report
 from moseq2_common.bookkeeping import recording_order
 from moseq2_common.errors import ExpectedError
 from moseq2_common.frames import clean_frames as clean_frames_spatial, odd_kernel
@@ -27,7 +27,6 @@ from moseq2_common.h5 import extraction_labels
 from moseq2_common.records import StepInputError
 from moseq2_common.timestamps import frame_steps, timestamps_path
 from moseq2_common.yaml import write_yaml
-from tqdm.auto import tqdm
 from dask.distributed import Client
 from dask_jobqueue import SLURMCluster
 from os.path import join, exists, abspath, expanduser
@@ -634,7 +633,7 @@ def _slurm_cpu_and_mem(job_id):
     if per_cpu and per_cpu.isdigit() and int(per_cpu) > 0 and cpus is not None:
         return cpus, int(per_cpu) * cpus * SLURM_MEMORY_UNITS['M']
 
-    click.echo('Detected slurm environment, using "sacct" to detect cpu and memory requirements')
+    report.current().status('Detected slurm environment, using "sacct" to detect cpu and memory requirements')
     cmd = f'sacct -j {job_id} --format AllocCPUS,ReqMem -X -n -p'
     output = subprocess.check_output(cmd.split(' '))
     alloc_cpus, reqmem = output.decode('utf-8').strip().split('|')[:2]
@@ -770,7 +769,7 @@ def dask_messages_to(log_file):
             show(message, category, filename, lineno, file, line)
 
     warnings.showwarning = showwarning
-    click.echo(f'Dask\'s messages are written to {log_file}; errors are shown here too.')
+    report.current().status(f'Dask\'s messages are written to {log_file}; errors are shown here too.')
     try:
         yield
     finally:
@@ -827,8 +826,8 @@ TRAINING_MEMORY_TARGET = 0.9
 class TrainingMemoryWarning(Warning):
     """
     The PCA training data is larger than the dask workers' memory, so dask
-    spills to disk. A Warning rather than a UserWarning, because the notebook's
-    PCA cell hides UserWarnings.
+    spills to disk. A Warning rather than a UserWarning, so a filter that hides
+    the libraries' UserWarnings leaves it shown.
     """
 
 
@@ -864,6 +863,13 @@ def _free_disk(path):
         return shutil.disk_usage(path).free
     except OSError:
         return None
+
+
+def _train_pca_memory():
+    """The memory each Train PCA cluster job asks for by default."""
+    from moseq2_pca.options import TrainPCAComputing
+
+    return TrainPCAComputing().memory
 
 
 def check_training_memory(h5s, config_data):
@@ -936,8 +942,8 @@ def check_training_memory(h5s, config_data):
     # a train_on_subset that brings the training data under the workers' memory
     fit_subset = _round_down(subset * TRAINING_MEMORY_TARGET * have / needed)
     fit_frames = used_frames(fit_subset)
-    # SLURM workers of the memory already set (train-pca's default when there is none)
-    memory = config_data.get('memory') or '15GB'
+    # SLURM workers of the memory already set (Train PCA's Memory per job when there is none)
+    memory = config_data.get('memory') or _train_pca_memory()
     per_job = dask.utils.parse_bytes(memory)
     processes = max(1, int(config_data.get('processes', 1)))
     jobs_needed = int(np.ceil(needed / (TRAINING_MEMORY_TARGET * per_job)))
@@ -954,11 +960,11 @@ def check_training_memory(h5s, config_data):
         f'({fit_frames:,} frames, about {_format_bytes(fit_frames * bytes_per_frame)}).\n'
         f'  - If you have a SLURM cluster, run the workers there: set cluster_type slurm, '
         f'nworkers {slurm_workers}, memory {memory} per worker '
-        f'({_format_bytes(jobs_needed * per_job)} in all), and queue to your cluster\'s partition.\n'
-        f'In the notebook\'s PCA cell these are config_data[\'train_on_subset\'], '
-        f'config_data[\'cluster_type\'], config_data[\'nworkers\'], config_data[\'memory\'] and '
-        f'config_data[\'queue\']; on the command line, --train-on-subset, --cluster-type, '
-        f'--nworkers, --memory and --queue.'
+        f'({_format_bytes(jobs_needed * per_job)} in all), and partition to your cluster\'s partition.\n'
+        f'In the notebook\'s Train PCA step these are Frames to train on, under More settings '
+        f'({fit_subset:g} is {fit_subset * 100:g}%), and Run on, Jobs at once, Memory per job and Partition, '
+        f'under Where it runs; on the command line, `moseq2 train-pca` with --train-on-subset, --cluster-type, '
+        f'--nworkers, --memory and --partition.'
     )
 
     if no_room:
@@ -1007,20 +1013,21 @@ def initialize_dask(nworkers=50, processes=1, memory='4GB', cores=1,
     workers (dask Workers): intialized workers
     """
 
-    click.echo(f'Access dask dashboard at http://localhost:{dashboard_port}')
+    report.current().status(f'Access dask dashboard at http://localhost:{dashboard_port}')
 
     if cluster_type == 'local':
 
         requested = nworkers
         nworkers, mem_limit = local_workers(nworkers)
         if nworkers < requested:
-            click.echo(f'Reducing number of workers to {nworkers} to account for worker base memory and the number of CPUs')
+            report.current().status(f'Reducing number of workers to {nworkers} to account for worker base memory '
+                                    'and the number of CPUs')
 
         # display some diagnostic info
         if data_size is not None:
-            click.echo(f'Dataset size: {round(data_size / 1e9, 2)}GB')
-        click.echo(f'Setting number of workers to: {nworkers}')
-        click.echo(f'Overriding memory per worker to {round(mem_limit / 1e9, 2)}GB')
+            report.current().status(f'Dataset size: {round(data_size / 1e9, 2)}GB')
+        report.current().status(f'Setting number of workers to: {nworkers}')
+        report.current().status(f'Overriding memory per worker to {round(mem_limit / 1e9, 2)}GB')
 
         client = Client(processes=local_processes,
                         threads_per_worker=1,
@@ -1053,29 +1060,27 @@ def initialize_dask(nworkers=50, processes=1, memory='4GB', cores=1,
             ip = client_info['address'].split('://')[1].split(':')[0]
             port = client_info['services']['bokeh']
             hostname = platform.node()
-            click.echo(f'Web UI served at {ip}:{port} (if port forwarding use internal IP not localhost)')
-            click.echo(f'Tunnel command:\n ssh -NL {port}:{ip}:{port} {hostname}')
-            click.echo(f'Tunnel command (gcloud):\n gcloud compute ssh {hostname} -- -NL {port}:{ip}:{port}')
+            report.current().status(f'Web UI served at {ip}:{port} (if port forwarding use internal IP not localhost)')
+            report.current().status(f'Tunnel command:\n ssh -NL {port}:{ip}:{port} {hostname}')
+            report.current().status(
+                f'Tunnel command (gcloud):\n gcloud compute ssh {hostname} -- -NL {port}:{ip}:{port}')
 
     if cluster_type == 'slurm':
 
         active_workers = len(client.scheduler_info()['workers'])
         start_time = time.time()
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), report.progress("Intializing workers", nworkers) as pbar:
             warnings.simplefilter('ignore')
-            pbar = tqdm(total=nworkers, desc="Intializing workers")
 
             elapsed_time = (time.time() - start_time) / 60
 
             while active_workers < nworkers and elapsed_time < timeout:
                 tmp = len(client.scheduler_info()['workers'])
                 if tmp - active_workers > 0:
-                    pbar.update(tmp - active_workers)
+                    pbar.advance(tmp - active_workers)
                 active_workers = tmp
                 time.sleep(1)
                 elapsed_time = (time.time() - start_time) / 60
-
-            pbar.close()
 
     workers = cluster.workers
 
@@ -1099,8 +1104,8 @@ def close_dask(client, cluster, timeout):
             client.close(timeout=timeout)
             cluster.close(timeout=timeout)
         except Exception as e:
-            print('Error:', e)
-            print('Could not shutdown dask client')
+            report.current().status(f'Error: {e}')
+            report.current().status('Could not shutdown dask client')
 
 
 def get_rps(frames, rps=600, normalize=True):

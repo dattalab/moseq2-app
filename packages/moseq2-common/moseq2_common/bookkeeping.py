@@ -52,8 +52,8 @@ SESSION_FILE = "results.h5"
 
 #: What to do when a session's extraction, which a step after extraction reads, is unusable.
 SESSION_ADVICE = ("Extract that session again (`moseq2 extract`, or the notebook's Extract step), then "
-                  "run this step again; or, to leave the session out, list its recording under exclude in "
-                  "config.yaml (the group widget's exclude column).")
+                  "run this step again; or, to leave the session out, untick its recording in Setup's recording "
+                  "list (or `moseq2 setup --exclude`).")
 
 #: The group of a session ``config.yaml``'s ``groups`` does not name.
 DEFAULT_GROUP = "default"

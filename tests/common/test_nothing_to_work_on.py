@@ -69,6 +69,12 @@ MOSEQ2 = [
     (["standalone", "generate-config"], ["OUTPUT", "settings file", "config.yaml's shape"]),
     (["standalone", "download-flip-classifier"], ["OUTPUT_DIR", "head/tail classifier"]),
     (["print-record"], ["OUTPUT", "aggregate_results", "session key"]),
+    (["train-pca"], ["`moseq2 train-pca` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
+    (["scores-and-changepoints"], ["`moseq2 scores-and-changepoints` runs in a project folder",
+                                   "{folder} has no config.yaml", "moseq2 setup"]),
+    (["standalone", "train-pca"], ["Name at least one extraction", "--files-from"]),
+    (["standalone", "scores-and-changepoints"], ["--pca-file"]),
+    (["standalone", "clip-scores"], ["SCORES_FILE", "_pca/pca_scores.h5"]),
 ]
 
 
@@ -77,45 +83,18 @@ def test_moseq2_commands_with_nothing_to_work_on_say_where_they_looked(empty, ar
     check(empty, "app", args, expected)
 
 
-# ---------------------------------------------------------------- moseq2-pca
-
-PCA = [
-    ("train-pca", [], ["{folder}", "extractions", "project folder", "--config-file", "--input-dir"]),
-    ("apply-pca", [], ["{folder}", "extractions", "project folder", "--config-file", "--input-dir"]),
-    ("compute-changepoints", [], ["{folder}", "extractions", "project folder", "--config-file", "--input-dir"]),
-    ("clip-scores", [], ["PCA_FILE", "_pca/pca_scores.h5"]),
-]
-
-
-@pytest.mark.parametrize("command, args, expected", PCA, ids=[c for c, *_ in PCA])
-def test_pca_commands_with_nothing_to_work_on_say_where_they_looked(empty, command, args, expected):
-    check(empty, "pca", [command, *args], expected)
-
-
-def test_a_typed_input_dir_with_no_extractions_names_it(empty):
-    (empty / "extractions").mkdir()
-
-    message = stops(run("pca", ["train-pca", "-i", str(empty / "extractions")]))
-
-    assert f"found no extractions in {empty / 'extractions'}" in message
-    assert written(empty) == ["extractions"]
-
-
-@pytest.mark.parametrize("command, by_hand", [("apply-pca", "--pca-file"), ("compute-changepoints", "--pca-file")])
-def test_pca_components_not_found_outside_a_project_name_both_ways_out(empty, command, by_hand):
+def test_standalone_scores_without_components_say_which_option_takes_them(empty):
     import numpy as np
 
-    (empty / "session_1").mkdir()
-    with h5py.File(empty / "session_1" / "results.h5", "w") as f:
+    with h5py.File(empty / "results.h5", "w") as f:
         f["frames"] = np.zeros((10, 80, 80), dtype="uint8")
         f["timestamps"] = np.arange(10) * 33.3
         f["metadata/uuid"] = "uuid-1"
 
-    message = stops(run("pca", [command]))
+    message = stops(run("app", ["standalone", "scores-and-changepoints", str(empty / "results.h5")]))
 
-    assert f"{empty / '_pca' / 'pca.h5'}, which does not exist" in message
-    assert "project folder" in message and "--config-file" in message and by_hand in message
-    assert written(empty) == ["session_1", "session_1/results.h5"]
+    assert "--pca-file" in message
+    assert written(empty) == ["results.h5"]
 
 
 # ---------------------------------------------------------------- moseq2-model
@@ -185,11 +164,10 @@ def new_project(empty):
     return empty
 
 
-def test_train_pca_in_a_project_with_no_sessions_names_input_dir(new_project):
-    message = stops(run("pca", ["train-pca"]))
+def test_train_pca_in_a_project_with_no_sessions_says_to_extract(new_project):
+    message = stops(run("app", ["train-pca"]))
 
     assert "`moseq2 extract`" in message and "Extract step" in message
-    assert "--input-dir" in message
     assert written(new_project) == ["config.yaml"]
 
 

@@ -155,7 +155,7 @@ def test_an_excluded_session_is_left_out_and_named(project):
 
     left_out = SESSIONS[3][0]
     write_config(project, groups=dict(GROUPS), exclude=[left_out])
-    note = f"Leaving out the 1 sessions under exclude in config.yaml: {left_out}."
+    note = f"Leaving out the 1 sessions unticked in Setup's recording list: {left_out}."
 
     output = printed(fit, project)
     model = joblib.load(project / "models" / "model.p")

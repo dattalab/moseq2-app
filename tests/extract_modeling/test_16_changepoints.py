@@ -1,15 +1,9 @@
-"""Cell 16: find where the pose changes, without a model.
+"""The Scores and changepoints step, its second half: find where the pose changes, without a model.
 
-    changepoints_filename = 'changepoints'
+    from moseq2_app.notebook import scores_and_changepoints
+    scores_and_changepoints()
 
-    # with update_config(project.config_file, section='pca') as config_data:
-    #     config_data['dims'] = 300
-
-    compute_changepoints_command(str(project.folder), changepoints_filename)
-
-    display(Image(str(project.folder / '_pca' / (changepoints_filename + '_dist.png'))))
-
-Not an output of the pipeline so much as a yardstick for it. The cell looks
+Not an output of the pipeline so much as a yardstick for it. The step looks
 for moments where the PC scores change sharply and calls those the boundaries
 between behavioural units, using no model at all. Cell 19 then scores a fitted
 model by how closely its syllable durations match these, which is how a kappa
@@ -107,10 +101,9 @@ def test_the_boundaries_are_spaced_like_behaviour(changepoints, grouped):
 
 
 def test_the_distribution_figure_is_drawn(changepoints, pca):
-    """5. What the cell displays, and what a user reads a kappa from.
+    """5. The figure saved with the changepoints, and what a user reads a kappa from.
 
-    The notebook shows this plot so a user can see the duration distribution
-    the model will be asked to match.
+    It shows the duration distribution the model will be asked to match.
     """
     from PIL import Image
 

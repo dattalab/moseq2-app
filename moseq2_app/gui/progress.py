@@ -1,5 +1,5 @@
 """
-Finding a project's recordings and extractions, for the notebooks' project, arena and QC cells.
+Finding a project's recordings and extractions, for the notebooks' project, arena and preview cells.
 """
 
 import os

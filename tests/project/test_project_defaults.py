@@ -4,8 +4,8 @@ Run from a project folder (or pointed at one with ``--project-file`` or
 ``--config-file``), a command whose input is something the project already holds
 can be run without naming it:
 
-- ``learn-model``, ``kappa-scan``, ``apply-model``, ``count-frames`` and
-  ``clip-scores`` read the PC scores ``moseq2-project.yaml`` names;
+- ``learn-model``, ``kappa-scan``, ``apply-model`` and ``count-frames`` read
+  the PC scores ``moseq2-project.yaml`` names;
 - ``make-df``, ``make-crowd-movies``, ``plot-transition-graph`` and
   ``plot-stats`` read the project's current model;
 - ``get-best-model`` reads the changepoints it names, compares the models in
@@ -14,8 +14,10 @@ can be run without naming it:
   ones named;
 - ``learn-model`` writes ``models/model.p``, ``kappa-scan`` writes into
   ``models/`` and ``apply-model`` into ``applied_models/``, as the notebook does;
-- ``compute-changepoints`` reads the components the project names, or the ones
-  given with ``--pca-file``.
+- ``moseq2 scores-and-changepoints`` reads the components the project names.
+
+``moseq2 standalone clip-scores`` reads no project: it clips the scores file it
+is given.
 
 A path typed on the command line is used instead, for that run. Outside a
 project the arguments stay required, and the message for one left out says it
@@ -203,16 +205,13 @@ def test_count_frames_defaults_to_the_project_scores(project, typed, monkeypatch
     assert Path(calls["count_frames_wrapper"][1]["input_file"]) == typed / "scores.h5"
 
 
-def test_clip_scores_defaults_to_the_project_scores(project, typed, monkeypatch):
-    import moseq2_pca.cli as cli
+def test_standalone_clip_scores_clips_the_file_named(project, typed, monkeypatch):
+    import moseq2_pca.helpers.wrappers as wrappers
+    from moseq2_app.cli import cli
 
-    calls = stand_in(monkeypatch, cli, "clip_scores_wrapper")
-    run(cli.cli, "clip-scores", "10", cwd=project)
-    (pca_file, clip_samples, _), _ = calls["clip_scores_wrapper"]
-    assert Path(pca_file) == project / SCORES
-    assert clip_samples == 10
+    calls = stand_in(monkeypatch, wrappers, "clip_scores_wrapper")
 
-    run(cli.cli, "clip-scores", typed / "scores.h5", "20", cwd=project)
+    run(cli, "standalone", "clip-scores", typed / "scores.h5", "20", cwd=project)
     (pca_file, clip_samples, _), _ = calls["clip_scores_wrapper"]
     assert Path(pca_file) == typed / "scores.h5"
     assert clip_samples == 20
@@ -227,7 +226,7 @@ def test_a_project_with_no_scores_yet_says_how_to_make_them(project, model):
 
     assert "INPUT_FILE" in message
     assert str(project / BOOKKEEPING) in message
-    assert "moseq2-pca apply-pca" in message
+    assert "`moseq2 scores-and-changepoints` in the project folder" in message
 
 
 def test_a_recorded_file_that_is_gone_is_named(project, model):
@@ -325,41 +324,40 @@ def test_moseq2_extract_works_on_the_project_it_runs_in(project, monkeypatch):
     assert calls[1][1] == [SESSION]
 
 
-# ------------------------------------------------------------------ compute-changepoints --pca-file
+# ------------------------------------------------------------------ the components
 
 
 @pytest.fixture
 def pca(monkeypatch):
-    """compute-changepoints with its file layer stood in for: the step, recorded, returning a result that names
-    no file, and its reading of the extractions, which this project does not hold."""
-    import moseq2_pca.cli as cli
+    """``moseq2 scores-and-changepoints`` with its file layer stood in for: the scores and changepoints, recorded,
+    and its reading of the extractions, which this project does not hold."""
+    from moseq2_app.cli import cli
+    from moseq2_pca import steps
 
     calls = {}
 
+    def apply_pca(*args, **kwargs):
+        calls["apply_pca"] = (args, kwargs)
+        return steps.ApplyPCAResult(scores_file=Path(args[2]))
+
     def compute_changepoints(*args, **kwargs):
         calls["compute_changepoints"] = (args, kwargs)
-        return cli.steps.ChangepointsResult(changepoints_file=None)
+        return steps.ChangepointsResult(changepoints_file=None)
 
-    monkeypatch.setattr(cli.steps, "compute_changepoints", compute_changepoints)
-    monkeypatch.setattr(cli.steps, "check_extractions", lambda *args: None)
-    monkeypatch.setattr(cli.steps, "extraction_inputs", lambda sessions: [])
-    return cli.cli, calls
+    monkeypatch.setattr(steps, "apply_pca", apply_pca)
+    monkeypatch.setattr(steps, "compute_changepoints", compute_changepoints)
+    monkeypatch.setattr(steps, "check_extractions", lambda *args: None)
+    monkeypatch.setattr(steps, "extraction_inputs", lambda sessions: [])
+    return cli, calls
 
 
-def test_compute_changepoints_reads_the_project_components(project, pca):
+def test_scores_and_changepoints_read_the_project_components(project, pca):
     cli, calls = pca
-    run(cli, "compute-changepoints", cwd=project)
+    run(cli, "scores-and-changepoints", "--overwrite-pca-apply", "true", cwd=project)
 
-    _, kwargs = calls["compute_changepoints"]
-    assert Path(kwargs["components_file"]) == project / COMPONENTS
-
-
-def test_compute_changepoints_pca_file_wins(project, typed, pca):
-    cli, calls = pca
-    run(cli, "compute-changepoints", "--pca-file", typed / "pca.h5", cwd=project)
-
-    _, kwargs = calls["compute_changepoints"]
-    assert Path(kwargs["components_file"]) == typed / "pca.h5"
+    for step in ("apply_pca", "compute_changepoints"):
+        args, _ = calls[step]
+        assert Path(args[1]) == project / COMPONENTS, step
 
 
 # ------------------------------------------------------------------ outside a project
@@ -368,7 +366,6 @@ OUTSIDE = [
     ("model", ["learn-model"], "INPUT_FILE"),
     ("model", ["kappa-scan"], "INPUT_FILE"),
     ("model", ["count-frames"], "INPUT_FILE"),
-    ("pca", ["clip-scores"], "PCA_FILE"),
     ("viz", ["plot-stats"], "MODEL_FIT"),
     ("viz", ["get-best-model"], "MODEL_DIR"),
 ]
@@ -386,12 +383,12 @@ def test_outside_a_project_a_left_out_argument_says_it_can_be_left_out_in_one(pr
     assert list(elsewhere.iterdir()) == []
 
 
-def test_clip_scores_outside_a_project_with_only_the_count_names_the_scores(elsewhere):
-    from moseq2_pca.cli import cli
+def test_clip_scores_with_only_the_count_names_the_scores(elsewhere):
+    from moseq2_app.cli import cli
 
-    message = stops(invoke(cli, "clip-scores", "10", cwd=elsewhere))
+    message = stops(invoke(cli, "standalone", "clip-scores", "10", cwd=elsewhere))
 
-    assert "PCA_FILE" in message
+    assert "SCORES_FILE" in message
 
 
 # ------------------------------------------------------------------ smaller fixes

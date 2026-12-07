@@ -1,5 +1,10 @@
 """
 Wrapper functions for PCA.
+
+Each wrapper is one computation's work: it reads the extractions, starts the
+dask cluster ``config_data`` places (``initialize_dask``, with the settings
+``moseq2_pca.options.dask_settings`` gives) and writes its ``.h5``. What it is
+doing goes to the running step's reporter (``moseq2_common.report.current``).
 """
 
 import os
@@ -10,7 +15,7 @@ import warnings
 import numpy as np
 import dask.array as da
 from moseq2_common.h5 import h5_to_dict
-from tqdm.auto import tqdm
+from moseq2_common import report
 from moseq2_pca.viz import plot_pca_results, changepoint_dist
 from os.path import abspath, join, exists, splitext, basename, dirname
 from moseq2_pca.helpers.data import get_pca_paths, load_pcs_for_cp, trained_cleaning, write_trained_settings
@@ -19,6 +24,20 @@ from moseq2_common.frames import select_strel
 from moseq2_pca.util import find_extractions, initialize_dask, set_dask_config, close_dask, \
             check_timestamps, check_frame_shapes, check_frames_match_pca, \
             check_training_memory, dask_messages_to
+
+#: The settings that say where a step's dask cluster runs (``moseq2_pca.options.dask_settings``): on this
+#: computer, ``cluster_type``, ``nworkers``, ``cores`` and ``processes``; on a SLURM cluster, also ``queue``,
+#: ``memory``, ``wall_time`` and what each job runs first.
+PLACE = ('cluster_type', 'nworkers', 'cores', 'processes', 'memory', 'wall_time', 'queue', 'job_script_prologue')
+
+
+def _start_cluster(config_data, **more):
+    """``initialize_dask`` with where ``config_data`` places the cluster (``PLACE``, the settings it holds), its
+    timeout, cache folder and dashboard port, and ``more``."""
+    return initialize_dask(**{key: config_data[key] for key in PLACE if key in config_data},
+                           timeout=config_data['timeout'], cache_path=config_data['dask_cache_path'],
+                           dashboard_port=config_data['dask_port'], **more)
+
 
 def load_and_check_data(input_dir, output_dir, config_data):
     """
@@ -103,7 +122,7 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
 
     # Subset extracted frames, then read them into chunked Dask arrays
     arrays = []
-    for fp in tqdm(h5ps):
+    for fp in report.iterate(h5ps, 'Reading the extractions'):
         temp_extracted = fp[config_data['h5_path']]
         num_frames = int(len(temp_extracted) * config_data.get('train_on_subset', 1))
         arrays.append(
@@ -123,21 +142,10 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
 
     with dask_messages_to(join(output_dir, 'train.log')):
         # Initialize Dask client
-        client, cluster, workers = \
-            initialize_dask(cluster_type=config_data['cluster_type'],
-                            nworkers=config_data['nworkers'],
-                            cores=config_data['cores'],
-                            processes=config_data['processes'],
-                            memory=config_data['memory'],
-                            wall_time=config_data['wall_time'],
-                            queue=config_data['queue'],
-                            timeout=config_data['timeout'],
-                            cache_path=config_data['dask_cache_path'],
-                            local_processes=config_data['local_processes'],
-                            dashboard_port=config_data['dask_port'],
-                            data_size=config_data['data_size'])
+        client, cluster, workers = _start_cluster(config_data, local_processes=config_data['local_processes'],
+                                                  data_size=config_data['data_size'])
 
-        click.echo(f'Processing {len(stacked_array)} total frames')
+        report.current().status(f'Processing {len(stacked_array)} total frames')
 
         # Optionally read corresponding frame masks if for recording sessions that contain inscopix,
         # photometry, or ephys cables. These sessions in particular include frame-by-frame masks
@@ -149,7 +157,7 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
             stacked_array_mask = da.concatenate(mask_arrays, axis=0).astype('float32')
             stacked_array_mask = da.logical_and(stacked_array_mask < config_data['mask_threshold'],
                                                 stacked_array > config_data['mask_height_threshold'])
-            click.echo('Loaded mask for missing data')
+            report.current().status('Loaded mask for missing data')
 
         else:
             stacked_array_mask = None
@@ -167,8 +175,8 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
         except BaseException:
             # Clearing all data from Dask client in case of interrupted PCA; no components were computed, so
             # the step stops with the error
-            click.echo(f'Training interrupted. Closing Dask Client. Dask\'s messages are in '
-                       f'{join(output_dir, "train.log")}.')
+            report.current().status(f'Training interrupted. Closing Dask Client. Dask\'s messages are in '
+                                    f'{join(output_dir, "train.log")}.')
             raise
         finally:
             # After Success or failure: Shutting down Dask client and clearing any residual data
@@ -227,7 +235,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
     # Get path to trained PCA file to load PCs from
     config_data, pca_file, pca_file_scores = get_pca_paths(config_data, output_dir)
 
-    print('Loading PCs from', pca_file)
+    report.current().status(f'Loading PCs from {pca_file}')
     with h5py.File(config_data['pca_file'], 'r') as f:
         pca_components = f[config_data['pca_path']][()]
 
@@ -251,18 +259,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
         else:
             with dask_messages_to(join(output_dir, 'scores.log')):
                 # Initialize Dask client
-                client, cluster, workers = \
-                    initialize_dask(cluster_type=config_data['cluster_type'],
-                                    nworkers=config_data['nworkers'],
-                                    cores=config_data['cores'],
-                                    processes=config_data['processes'],
-                                    memory=config_data['memory'],
-                                    wall_time=config_data['wall_time'],
-                                    queue=config_data['queue'],
-                                    timeout=config_data['timeout'],
-                                    cache_path=config_data['dask_cache_path'],
-                                    dashboard_port=config_data['dask_port'],
-                                    data_size=config_data.get('data_size', None))
+                client, cluster, workers = _start_cluster(config_data, data_size=config_data.get('data_size'))
 
                 logging.basicConfig(filename=f'{output_dir}/scores.log', level=logging.ERROR)
 
@@ -277,7 +274,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
                 except BaseException:
                     # Clearing all data from Dask client in case of interrupted PCA; the scores were not all
                     # written, so the step stops rather than keep them
-                    click.echo('Operation interrupted. Closing Dask Client.')
+                    report.current().status('Operation interrupted. Closing Dask Client.')
                     raise
                 finally:
                     # After Success or failure: Shutting down Dask client and clearing any residual data
@@ -323,18 +320,7 @@ def compute_changepoints_wrapper(input_dir, config_data, output_dir, output_file
 
     with dask_messages_to(join(output_dir, 'changepoints.log')):
         # Initialize Dask client
-        client, cluster, workers = \
-            initialize_dask(cluster_type=config_data['cluster_type'],
-                            nworkers=config_data['nworkers'],
-                            cores=config_data['cores'],
-                            processes=config_data['processes'],
-                            memory=config_data['memory'],
-                            wall_time=config_data['wall_time'],
-                            queue=config_data['queue'],
-                            timeout=config_data['timeout'],
-                            cache_path=config_data['dask_cache_path'],
-                            dashboard_port=config_data['dask_port'],
-                            data_size=config_data.get('data_size', None))
+        client, cluster, workers = _start_cluster(config_data, data_size=config_data.get('data_size'))
 
         logging.basicConfig(filename=f'{output_dir}/changepoints.log', level=logging.ERROR)
 
@@ -348,7 +334,7 @@ def compute_changepoints_wrapper(input_dir, config_data, output_dir, output_file
                                   h5_mask_path=config_data['h5_mask_path'], verbose=config_data['verbose'])
         except BaseException:
             # the changepoints were not all written, so the step stops rather than keep them
-            click.echo('Operation interrupted. Closing Dask Client.')
+            report.current().status('Operation interrupted. Closing Dask Client.')
             close_dask(client, cluster, config_data['timeout'])
             raise
 
@@ -390,7 +376,7 @@ def clip_scores_wrapper(pca_file, clip_samples, from_end=False):
 
         with h5py.File(new_filename, 'w') as f2:
             f.copy('/metadata', f2)
-            for key in tqdm(f['/scores'].keys(), desc='Copying data'):
+            for key in report.iterate(list(f['/scores'].keys()), 'Copying data'):
                 if from_end:
                     f2[f'/scores/{key}'] = f[f'/scores/{key}'][:-clip_samples]
                     f2[f'/scores_idx/{key}'] = f[f'/scores_idx/{key}'][:-clip_samples]

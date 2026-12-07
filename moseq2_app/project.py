@@ -65,12 +65,18 @@ def _outputs(project, bookkeeping):
     return [(path, resolve_path(project, path), all_sessions) for path, all_sessions in stored if path]
 
 
+#: The command that runs again what a record's step made, where it is not the step's own name: the scores
+#: and the changepoints are both made by ``moseq2 scores-and-changepoints``.
+_RUN_AGAIN = {"apply-pca": "scores-and-changepoints", "compute-changepoints": "scores-and-changepoints"}
+
+
 def stale_outputs(project: Project) -> list[str]:
     """A line for each output the bookkeeping file names that is older than its inputs: an input that is no
     longer the file the output's record holds (``unchanged``), an input that no longer exists, and, for a
     PCA output or a fitted model, a listed session ``config.yaml`` does not exclude that is not among its
     inputs (aggregated after it was computed); and, for any output, a session it was computed with that
-    ``config.yaml``'s ``exclude`` now leaves out. The settings files are not inputs in this sense; a changed
+    ``config.yaml``'s ``exclude`` now leaves out. Each line says to run again the command that made the output
+    (``_RUN_AGAIN``). The settings files are not inputs in this sense; a changed
     setting takes effect when a step is run again. An input the pipeline wrote is compared by the run its record
     names, any other by size and content, never by time."""
     bookkeeping = load(project)
@@ -86,6 +92,7 @@ def stale_outputs(project: Project) -> list[str]:
         except (OSError, ValueError):
             continue
         step = record.get("step", "the step that wrote it")
+        step = _RUN_AGAIN.get(step, step)
         read = set()
         for entry in record.get("inputs") or []:
             if not isinstance(entry, dict) or not (isinstance(entry.get("fingerprint"), dict) or entry.get("run")):
@@ -98,8 +105,8 @@ def stale_outputs(project: Project) -> list[str]:
             if not path.is_file():
                 if str(path) in sessions:
                     lines.append(f"{stored} was computed from the extraction of {sessions[str(path)]} ({name}), "
-                                 "which no longer exists; extract that session again, or list its recording "
-                                 f"under exclude in config.yaml, then run {step} again.")
+                                 "which no longer exists; extract that session again, or leave it out in Setup's "
+                                 f"recording list (or `moseq2 setup --exclude`), then run {step} again.")
                 else:
                     lines.append(f"{stored} was computed from {name}, which no longer exists; run {step} again.")
                 continue
@@ -113,7 +120,7 @@ def stale_outputs(project: Project) -> list[str]:
             else:
                 lines.append(f"{stored} was computed before {name} was written again{when}; run {step} again "
                              "to use it.")
-        lines += [f"{stored} was computed with {sessions[h5]}, which exclude in config.yaml now leaves out; run "
+        lines += [f"{stored} was computed with {sessions[h5]}, which Setup's recording list now leaves out; run "
                   f"{step} again to leave it out." for h5 in sorted(read) if sessions.get(h5) in excluded]
         if all_sessions and read & set(sessions):
             lines += [f"{stored} was computed before {sessions[h5]} was added to the project; run {step} again "

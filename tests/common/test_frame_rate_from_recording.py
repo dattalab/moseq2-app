@@ -193,29 +193,32 @@ def test_best_model_times_syllables_at_each_sessions_rate(tmp_path, monkeypatch)
 
 
 def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
-    """An `fps:` line in the pca section is listed with the settings no step reads; apply-pca runs."""
-    import moseq2_pca.project as project_steps
+    """An `fps:` line in the pca section is listed with the settings no step reads; the scores run."""
     import moseq2_pca.steps as steps
-    from moseq2_pca.cli import cli
+    from configs import write_bookkeeping, write_session_labels
+    from moseq2_app.cli import cli
 
     calls = []
 
-    def record(project, input_dir, output_dir, output_file, opts, **kwargs):
+    def record(extractions, components_file, output_file, opts, **kwargs):
         calls.append(opts)
-        return steps.ApplyPCAResult(**{f.name: None for f in dataclasses.fields(steps.ApplyPCAResult)})
+        return steps.ApplyPCAResult(scores_file=None)
 
-    monkeypatch.setattr(project_steps, "apply_pca", record)
-    config = tmp_path / "config.yaml"
-    write_yaml({"camera_type": "auto", "pca": {"fps": 20, "chunk_size": 250}}, str(config))
+    monkeypatch.setattr(steps, "apply_pca", record)
+    write_yaml({"camera_type": "auto", "pca": {"fps": 20, "chunk_size": 250}}, str(tmp_path / "config.yaml"))
+    write_bookkeeping(tmp_path, ["aggregate_results/s0"])
+    write_session_labels(tmp_path, ["aggregate_results/s0"])
+    (tmp_path / "_pca").mkdir()
+    h5py.File(tmp_path / "_pca" / "pca.h5", "w").close()  # the components the scores read; they are stood in
+    monkeypatch.chdir(tmp_path)
 
-    result = CliRunner().invoke(cli, ["apply-pca", "-i", str(tmp_path / "aggregate_results"),
-                                      "-o", str(tmp_path / "_pca"), "--config-file", str(config)])
+    result = CliRunner().invoke(cli, ["scores-and-changepoints", "--debug"])
 
     assert result.exit_code == 0, result.output
     (opts,) = calls
     assert opts.chunk_size == 250
     assert not hasattr(opts, "fps")
-    assert "no pca step reads, so they are ignored: `fps`" in result.output, result.output
+    assert "no pca step reads, so they are ignored: `fps`" in result.stderr, result.output
 
 
 def test_extraction_settings_have_no_fps():

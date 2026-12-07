@@ -196,14 +196,14 @@ def test_a_recording_without_metadata_gets_one_subject_name_on_both_front_ends(t
 @pytest.fixture(scope="module")
 def notebook_chain(tmp_path_factory, raw_sessions):
     """The notebooks' steps on two recordings: project, config, the arena tool (Save and move on, for each),
-    the Extract GUI, QC, the preview list; then one recording again with ``moseq2 extract``.
+    the Extract GUI, Extraction diagnostics, the preview list; then one recording again with ``moseq2 extract``.
 
     Returns the project folder and the listing of each recording's folder before the first cell.
     """
     import panel as pn
 
     from moseq2_app.gui.progress import get_session_paths
-    from moseq2_app.main import validate_extractions
+    from moseq2_app.notebook import diagnostics
     from moseq2_app.project import start
     from moseq2_app.roi.widget import ArenaMaskWidget
     from moseq2_app.util import update_config
@@ -223,7 +223,8 @@ def notebook_chain(tmp_path_factory, raw_sessions):
         click(buttons["Save session parameters and move to next"])
 
     extract_in_the_gui(root)
-    validate_extractions(str(root))
+    with working_in(root):
+        assert diagnostics().problem == {}
     previews = get_session_paths(str(root), extracted=True)
     ok(moseq2_cli(), "extract", KEY, "--num-frames", 30, cwd=root)
     return {"root": root, "before": before, "previews": previews}
@@ -237,9 +238,11 @@ def test_no_file_is_written_beside_or_into_a_recording(notebook_chain):
 
 def test_previews_leave_no_copies(notebook_chain):
     """Each session's preview movie is one file, in the session's folder, and the preview cell lists it
-    (1.5.0 kept one in ``proc/`` and a copy in ``aggregate_results/``)."""
+    (1.5.0 kept one in ``proc/`` and a copy in ``aggregate_results/``). The only other movies are Extraction
+    diagnostics' clips of the recordings it flags, in ``_diagnostics/clips/``."""
     root = notebook_chain["root"]
-    movies = sorted(root.rglob("*.mp4"))
+    clips = root / "_diagnostics" / "clips"
+    movies = sorted(movie for movie in root.rglob("*.mp4") if movie.parent != clips)
     assert len(movies) == len(RECORDINGS), movies
     assert all(movie.parent.parent == root / "aggregate_results" for movie in movies)
     assert sorted(Path(p) for p in notebook_chain["previews"].values()) == movies

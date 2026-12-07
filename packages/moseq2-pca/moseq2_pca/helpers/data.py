@@ -5,6 +5,7 @@ Helper functions for reading and loading PCA data.
 import io
 
 import h5py
+from moseq2_common import report
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_common.records import StepInputError
 from os.path import join, exists
@@ -58,7 +59,7 @@ def load_pcs_for_cp(pca_file, config_data):
     mask_params (dict): Mask parameters to use when computing CPs
     """
 
-    print(f'Loading PCs from {pca_file}')
+    report.current().status(f'Loading PCs from {pca_file}')
     with h5py.File(pca_file, 'r') as f:
         pca_components = f[config_data['pca_path']][()]
 
@@ -67,7 +68,7 @@ def load_pcs_for_cp(pca_file, config_data):
     missing_data = trained['missing_data']
     mask_params = None
     if missing_data:
-        print('Detected missing data...')
+        report.current().status('Detected missing data...')
         mask_params = {'mask_height_threshold': trained['mask_height_threshold'],
                        'mask_threshold': trained['mask_threshold']}
         if not exists(config_data['pca_file_scores']):
@@ -85,8 +86,8 @@ def load_pcs_for_cp(pca_file, config_data):
     return pca_components, changepoint_params, missing_data, mask_params
 
 
-#: The ``train-pca`` settings a components file carries (``write_trained_settings``): the filters, the height
-#: range, FFT, and missing-data PCA with its masks. ``apply-pca`` and ``compute-changepoints`` prepare each
+#: The Train PCA settings a components file carries (``write_trained_settings``): the filters, the height
+#: range, FFT, and missing-data PCA with its masks. The scores and the changepoints prepare each
 #: session's frames with these values, the ones the components were trained on.
 TRAINED_SETTINGS = ('gaussfilter_space', 'gaussfilter_time', 'medfilter_space', 'medfilter_time',
                     'tailfilter_shape', 'tailfilter_size', 'min_height', 'max_height', 'use_fft',
@@ -122,15 +123,15 @@ def read_trained_settings(pca_file):
         raise TrainedSettingsError(
             f'The PCA components in {pca_file} do not say which settings they were trained with (filters, '
             'height range, missing-data PCA), so their scores and changepoints cannot be computed the same way. '
-            'They were trained by MoSeq2 1.5.0 or earlier. Train PCA again: `moseq2-pca train-pca`, or the '
-            'notebook\'s PCA training cell.'
+            'They were trained by MoSeq2 1.5.0 or earlier. Train PCA again: `moseq2 train-pca` (or the '
+            'notebook\'s Train PCA step).'
         )
     stored = read_yaml(io.StringIO(text.decode() if isinstance(text, bytes) else text)) or {}
     missing = [key for key in TRAINED_SETTINGS if key not in stored]
     if missing:
         raise TrainedSettingsError(
             f'The PCA components in {pca_file} do not say which {", ".join(missing)} they were trained with. '
-            'Train PCA again: `moseq2-pca train-pca`, or the notebook\'s PCA training cell.'
+            'Train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).'
         )
     return {key: stored[key] for key in TRAINED_SETTINGS}
 
@@ -153,9 +154,9 @@ def trained_cleaning(pca_file):
     use_fft = trained['use_fft']
     missing_data = trained['missing_data']
     if use_fft:
-        print('Will use FFT...')
+        report.current().status('Will use FFT...')
     if missing_data:
-        print('Detected missing data...')
+        report.current().status('Detected missing data...')
 
     clean_params = {
         'gaussfilter_space': trained['gaussfilter_space'],
