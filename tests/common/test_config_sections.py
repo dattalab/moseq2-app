@@ -220,7 +220,6 @@ def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca
     for name in ("session_0", "session_1"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "depth.mkv").write_bytes(b"")
-    config = tmp_path / "config.yaml"
 
     with monkeypatch.context() as m:
         m.chdir(tmp_path)
