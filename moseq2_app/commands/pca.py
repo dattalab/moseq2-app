@@ -27,7 +27,6 @@ from pathlib import Path
 import click
 
 from moseq2_app.cli import common_options, project_here, run_step, settings_flags, typed_settings
-from moseq2_app.commands.extract import files_from
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
 from moseq2_common.interface import ask_overwrite
@@ -123,6 +122,9 @@ def scores_and_changepoints(ctx, quiet, debug, **_):
 
 def _named(ctx, extractions, list_file) -> list[str]:
     """The extractions named on the command line, then those ``list_file`` lists."""
+    # imported here: a module of moseq2_app.commands imported first imports the others while it is half-imported
+    from moseq2_app.commands.extract import files_from
+
     named = list(extractions)
     if list_file:
         named.extend(files_from(list_file))
