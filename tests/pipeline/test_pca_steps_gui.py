@@ -5,9 +5,12 @@ its status (up to date or not, and why), its results once it has run, where it
 runs and more settings. Pressing the button runs the step in the background
 through ``moseq2_pca.project``; when it ends, the results and every open GUI's
 status follow. Both say that the work runs inside the notebook, even on a
-cluster. Train PCA is out of date once the recordings included change, and
-Scores and changepoints waits for it then. Every chart a GUI shows is also saved
-in the project with the record of the run that made it.
+cluster, and "Where it runs" shows every setting the command line takes for
+it: on the cluster, the partition, the jobs at once, each job's memory and
+time, and the commands each job runs first. Train PCA is out of date once the
+recordings included change, and Scores and changepoints waits for it then.
+Every chart a GUI shows is also saved in the project with the record of the run
+that made it.
 """
 
 from __future__ import annotations
@@ -19,9 +22,10 @@ from pathlib import Path
 import pytest
 
 import moseq2_pca.util as util
-from pca_projects import SESSIONS, pca_project, set_exclude
+from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 
 from moseq2_common.records import read_record
+from moseq2_common.yaml import read_yaml
 
 #: What both GUIs say beside "Where it runs" (W20).
 W20 = "This runs inside this notebook, even on the cluster: closing the notebook or restarting its kernel stops it."
@@ -94,6 +98,61 @@ def test_both_panels_say_closing_the_notebook_stops_it(tmp_path, in_folder):
         assert where["title"] == "Where it runs"
         assert where["note"] == W20
         assert [field["key"] for field in where["fields"]][:2] == ["cluster_type", "cores"]
+
+
+#: What both GUIs show under "Where it runs", in order: where, this computer's cores, then the cluster's settings.
+WHERE_IT_RUNS = ["cluster_type", "cores", "partition", "nworkers", "memory", "wall_time", "prefix"]
+ON_THE_CLUSTER = {"key": "cluster_type", "value": "slurm"}
+
+
+def _where(widget) -> dict:
+    where = widget.sections[0]
+    assert where["title"] == "Where it runs"
+    return {field["key"]: field for field in where["fields"]}
+
+
+def test_scores_where_it_runs_shows_workers_and_prefix_on_the_cluster(tmp_path, in_folder):
+    """Jobs at once and the commands each job runs first show on the cluster, holding the values the command line
+    saved (``moseq2 scores-and-changepoints --nworkers 3 --prefix ...``), and a change on the page is saved when
+    the step runs."""
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "scores-and-changepoints", nworkers=3, prefix="module load python")
+
+    widget = _open(project, in_folder, "scores_and_changepoints")
+    fields = _where(widget)
+
+    assert list(fields) == WHERE_IT_RUNS
+    assert {key: fields[key]["show_if"] for key in ("partition", "nworkers", "memory", "wall_time", "prefix")} == \
+        dict.fromkeys(("partition", "nworkers", "memory", "wall_time", "prefix"), ON_THE_CLUSTER)
+    assert {key: fields["nworkers"][key] for key in ("type", "label", "min", "max")} == \
+        {"type": "number", "label": "Jobs at once", "min": 1, "max": 64}
+    assert {key: fields["prefix"][key] for key in ("type", "label", "placeholder")} == \
+        {"type": "text", "label": "Commands before each job", "placeholder": "none"}
+    assert (widget.saved["nworkers"], widget.saved["prefix"]) == (3, "module load python")
+
+    _trained(project)
+    widget = _open(project, in_folder, "scores_and_changepoints")
+    widget.start({**widget.saved, "nworkers": 4, "prefix": "module load conda"})
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    saved = read_yaml(str(project.config_file))["computing"]["scores-and-changepoints"]
+    assert (saved["nworkers"], saved["prefix"]) == (4, "module load conda")
+    assert (widget.saved["nworkers"], widget.saved["prefix"]) == (4, "module load conda")
+
+
+def test_train_pca_where_it_runs_shows_prefix(tmp_path, in_folder):
+    """The commands each training job runs first show on the cluster, holding the value the command line saved
+    (``moseq2 train-pca --prefix ...``)."""
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "train-pca", prefix="source ~/envs/moseq2/bin/activate")
+
+    widget = _open(project, in_folder, "train_pca")
+    fields = _where(widget)
+
+    assert list(fields) == WHERE_IT_RUNS
+    assert (fields["prefix"]["type"], fields["prefix"]["show_if"]) == ("text", ON_THE_CLUSTER)
+    assert widget.saved["prefix"] == "source ~/envs/moseq2/bin/activate"
 
 
 def test_each_cluster_job_may_run_six_hours_by_default(tmp_path, in_folder):
