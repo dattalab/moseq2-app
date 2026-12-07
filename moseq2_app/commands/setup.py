@@ -4,10 +4,14 @@
 (``moseq2_extract.project.set_up``): it writes the folder's ``config.yaml`` when
 there is none, making it a project, and saves the project settings typed
 (``--camera-type``, ``--animals``; ``--exclude KEY`` leaves a recording out and
-``--include KEY`` takes it back, each named by its path in the project). Then it
-prints the recordings found and how many are left out, which head/tail detection
-extraction will use, and the installation checks (``moseq2_app.checks``), a
-problem as a warning. ``moseq2 standalone generate-config OUTPUT`` writes a
+``--include KEY`` takes it back, each named by its path in the project;
+``--trained-model PATH`` and ``--trained-pca PATH`` name a model fitted before
+and its PCA, saved as absolute paths, and ``--trained-model none`` goes back to
+learning the syllables from the recordings, ``moseq2_common.trained.normalized``).
+Then it prints the recordings found and how many are left out, which head/tail
+detection extraction will use, the model fitted before when one is named (a
+missing file as a warning), and the installation checks
+(``moseq2_app.checks``), a problem as a warning. ``moseq2 standalone generate-config OUTPUT`` writes a
 settings file in ``config.yaml``'s shape at OUTPUT, reading no project; ``moseq2
 standalone download-flip-classifier OUTPUT_DIR`` downloads the published
 head/tail classifier for the animals and camera given into OUTPUT_DIR.
@@ -20,6 +24,7 @@ from pathlib import Path
 import click
 
 from moseq2_app.cli import common_options, run_step, settings_flags, typed_settings
+from moseq2_common.errors import ExpectedError
 from moseq2_common.options import described_argument
 from moseq2_extract.options import ANIMALS, ProjectOptions
 
@@ -48,8 +53,32 @@ def check_lines(reporter, checks) -> None:
         reporter.warning(text)
 
 
+#: The project settings ``moseq2 setup`` takes, in the order its "Saved" line names them.
+SETTINGS = ("camera_type", "animals", "exclude", "trained_model", "trained_pca")
+
+
+def _problem_text(problem: ExpectedError) -> str:
+    return f"{problem} To fix it: {problem.fix}" if problem.fix else str(problem)
+
+
+def trained_lines(reporter, project) -> None:
+    """When Setup names a model fitted before: a line naming it and its PCA (Claude's draft), and a warning for
+    each that is not a file (W54 and its model form)."""
+    from moseq2_common.trained import missing_model, missing_pca, trained
+
+    named = trained(project)
+    if named is None:
+        return
+    reporter.status(f"Syllables from: the model at {named.model}, with its PCA at {named.pca}. Train PCA uses that "
+                    "PCA and Fit model labels the recordings with that model.")
+    if not Path(named.model).is_file():
+        reporter.warning(_problem_text(missing_model(named.model)))
+    if not Path(named.pca).is_file():
+        reporter.warning(_problem_text(missing_pca(named.pca)))
+
+
 @click.command("setup", short_help="Start a project in this folder, or change its camera, animals or recordings.")
-@settings_flags(ProjectOptions, names=("camera_type", "animals", "exclude"))
+@settings_flags(ProjectOptions, names=SETTINGS)
 @click.option("--include", "include", multiple=True, type=str,
               help="A recording left out to take back into every step, by its path in the project folder; give it "
                    "once per recording.")
@@ -61,9 +90,14 @@ def setup(ctx, include, quiet, debug, **_):
     Run it in the folder holding your recordings. Without a config.yaml there, it writes one, which makes the
     folder a project; the settings typed as options are saved to it. Then it says which recordings it found,
     which head/tail detection extraction will use, and whether MoSeq2 is installed correctly.
+
+    To label the recordings with a model fitted before instead of fitting one, name it with --trained-model:
+    Train PCA then uses its PCA and Fit model labels the recordings, so they get its syllables.
+    --trained-model none goes back to learning the syllables from these recordings.
     """
     from moseq2_app.checks import installation_checks
     from moseq2_common.project import Project, read_exclude
+    from moseq2_common.trained import TRAINED_MODEL, TRAINED_PCA, normalized
     from moseq2_extract import project as extraction
 
     typed = typed_settings(ctx, (ProjectOptions,))
@@ -72,7 +106,10 @@ def setup(ctx, include, quiet, debug, **_):
         folder = Path.cwd()
         project = Project.at(folder)
         existed = Path(project.config_file).is_file()
-        settings = {key: value for key, value in typed.items() if key != "exclude"}
+        settings = {key: value for key, value in typed.items()
+                    if key not in ("exclude", TRAINED_MODEL, TRAINED_PCA)}
+        settings.update(normalized(project, {key: typed[key] for key in (TRAINED_MODEL, TRAINED_PCA)
+                                             if key in typed}))
         if typed.get("exclude") or include:
             before = read_exclude(project)
             added = extraction.recording_keys(project, [k for k in typed.get("exclude", ()) if k not in before])
@@ -85,11 +122,12 @@ def setup(ctx, include, quiet, debug, **_):
         if not existed:
             reporter.status(f"Started a project in {folder}; its settings are in config.yaml.")
         elif settings:
-            names = [name for name in ("camera_type", "animals", "exclude") if name in settings]
+            names = [name for name in SETTINGS if name in settings]
             reporter.status(f"Saved {', '.join(names)} in {project.config_file}.")
         found = [info.key for info in extraction.recordings_info(project)]
         reporter.status(_left_out_line(len(found), [key for key in read_exclude(project) if key in found]))
         reporter.status(extraction.head_tail_line(project))
+        trained_lines(reporter, project)
         check_lines(reporter, installation_checks())
 
     run_step(work, quiet=quiet, debug=debug)

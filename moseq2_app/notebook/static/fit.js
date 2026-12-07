@@ -4,7 +4,8 @@
 // where it runs (saying the fit runs apart from the notebook), more settings folded away, and the button.
 // The fit runs outside the notebook's kernel; while one runs, the page asks Python every few seconds how
 // far it has got, and Stop ends it. State from Python: `status`, `results`, `sections`, `saved`, `run`,
-// `lines` and `problem`.
+// `lines`, `problem` and `mode`: `trained` when Setup names a model fitted before, which the step labels
+// the recordings with ("Label recordings") instead of fitting one.
 
 // How often, in milliseconds, the page asks where a running fit stands.
 const POLL_EVERY = 3000;
@@ -87,18 +88,22 @@ function results(r) {
 }
 
 // While a fit runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
-function fitFooter(status, run, hasModel, onStart, onStop) {
+function fitFooter(status, run, hasModel, labelling, onStart, onStop) {
   if (run.state === "running") {
+    const verb = run.labelling ? "Labelling" : "Fitting";
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
-        h("div", { class: "m2-footer-title" }, run.where === "the cluster" ? "Fitting on the cluster" : "Fitting on this computer"),
-        "The fit keeps running if you close the notebook; run this cell again to see where it stands."),
+        h("div", { class: "m2-footer-title" }, `${verb} ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`),
+        `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again to see where it stands.`),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   // waiting for Scores and changepoints with no model yet: the button still names the first fit
   const shownStatus = status.blocked && !hasModel ? { ...status, state: "none" } : status;
-  return runFooter(shownStatus, run, { first: "Fit the model", again: "Fit again", stale: "Fit again",
-    note: "The settings above are saved when fitting starts." }, onStart);
+  return runFooter(shownStatus, run, labelling
+    ? { first: "Label recordings", again: "Label again", stale: "Label recordings",
+      note: "The settings above are saved when labelling starts." }
+    : { first: "Fit the model", again: "Fit again", stale: "Fit again",
+      note: "The settings above are saved when fitting starts." }, onStart);
 }
 
 function render({ model, el }) {
@@ -118,12 +123,12 @@ function render({ model, el }) {
       runWarnings(run, model.get("lines")),
       results(r),
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      fitFooter(status, run, r.median !== undefined,
+      fitFooter(status, run, r.median !== undefined, model.get("mode") === "trained",
         () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" })),
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines", "mode"]) model.on(`change:${name}`, paint);
   model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
   paint();
   // Ask where a running fit stands while this page shows it.

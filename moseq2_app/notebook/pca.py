@@ -16,6 +16,11 @@ again, so Scores and changepoints' status follows.
 The work runs in the notebook's own Python, even when its dask workers are
 cluster jobs, so closing the notebook stops it; "Where it runs" says so (W20).
 
+When Setup names a model fitted before (``moseq2_common.trained``), the step
+uses that model's PCA rather than training one (``mode`` ``trained``): "The
+PCA" names it in place of the settings, and the button, "Use it", copies it
+into the project (``moseq2_pca.project.adopt_pca``, through ``train_pca``).
+
 ``PCAStep`` is what this step and Scores and changepoints share
 (``moseq2_app.notebook.scores``). Each setting shown is declared once, with its
 control, in ``moseq2_pca.options``.
@@ -26,10 +31,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import ClassVar
 
+import traitlets
+
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
 from moseq2_common.computing import available_cores
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
+from moseq2_common.trained import trained
 from moseq2_pca.options import PCA_STAGE, TrainPCAComputing, TrainPCAOptions
 from moseq2_pca.pca.util import TRAINING_BAR
 
@@ -38,6 +46,9 @@ __all__ = ["PCAStep", "TrainPCAWidget", "train_pca"]
 #: What both PCA steps say beside "Where it runs" (W20).
 RUNS_IN_THE_NOTEBOOK = ("This runs inside this notebook, even on the cluster: closing the notebook or restarting its "
                         "kernel stops it.")
+#: What Train PCA says in place of its settings when Setup names a model fitted before (Claude's draft).
+USES_PCA = ("Setup names a model fitted before, so this project uses its PCA, {pca}, from {project}. Use it copies "
+            "the PCA into this project with the settings it was trained with.")
 
 
 class _Phase:
@@ -201,7 +212,18 @@ class TrainPCAWidget(PCAStep):
     OPTIONS = (TrainPCAOptions,)
     MORE_SETTINGS = ("rank", "missing_data", "train_on_subset")
     PHASES = (TRAINING_BAR,)
+    #: ``trained`` when Setup names a model fitted before, whose PCA the step uses; else ``learn``.
+    mode = traitlets.Unicode("learn").tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "pca.js")
+
+    def _read(self) -> None:
+        super()._read()
+        named = trained(self.project)
+        self.mode = "learn" if named is None else "trained"
+        if named is not None:
+            self.sections = [{"title": "The PCA", "note": USES_PCA.format(pca=named.pca, project=named.project),
+                              "fields": []}]
+            self.saved = {}
 
     def _results(self, name) -> dict:
         from moseq2_pca import project as pca

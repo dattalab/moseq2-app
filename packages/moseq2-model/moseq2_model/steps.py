@@ -16,7 +16,8 @@ script::
   syllable length, so the syllables move toward that length; a ``kappa`` set in
   the options holds it there instead. It writes the model file and its record.
 - ``apply_model`` labels the recordings of a scores file with a model fitted
-  before, writing the labels with what Analysis reads of the model.
+  before, one recording at a time on the bar ``APPLY_BAR``, writing the labels
+  with what Analysis reads of the model.
 - ``count_frames`` counts the frames a fit would be fitted to.
 
 What each step does is reported through ``moseq2_common.report``: a progress bar
@@ -46,14 +47,17 @@ import numpy as np
 from moseq2_common.bookkeeping import DEFAULT_GROUP
 from moseq2_common.errors import ExpectedError
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
-from moseq2_common.report import Reporter, reporting
+from moseq2_common.report import Reporter, checkpoint, progress, reporting
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
 from moseq2_model.options import ApplyOptions, FitOptions
 from moseq2_model.util import count_frames as _count_frames
 from moseq2_model.util import load_dict, load_pcs, save_dict
 
-__all__ = ["MODEL_ADVICE", "SCORES_ADVICE", "ApplyResult", "FitResult", "apply_model", "count_frames", "fit_model",
-           "used_syllables"]
+__all__ = ["APPLY_BAR", "MODEL_ADVICE", "SCORES_ADVICE", "ApplyResult", "FitResult", "apply_model", "count_frames",
+           "fit_model", "used_syllables"]
+
+#: The bar ``apply_model`` counts the recordings it has labelled on.
+APPLY_BAR = "Labelling recordings"
 
 #: What to do about each kind of file a model step reads, when it is unusable.
 SCORES_ADVICE = ("Compute the PC scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
@@ -183,7 +187,8 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
     The output holds what Analysis reads of a model: ``labels``, ``keys`` (uuids), ``metadata`` (``uuids`` and
     ``groups``), and the model's ``model_parameters``, ``run_parameters``, ``model`` and
     ``whitening_parameters``, with the scores and model files it came from. ``sessions`` and ``groups`` are as
-    ``fit_model``'s.
+    ``fit_model``'s. The recordings are labelled one at a time, counted on the bar ``APPLY_BAR``; a stop the
+    reporter asks for ends it between recordings, and nothing is written.
     """
     with reporting(reporter):
         check_inputs("apply-model", {model_file: MODEL_ADVICE, scores_file: SCORES_ADVICE})
@@ -196,7 +201,12 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
         groups = {uuid: str((groups or {}).get(uuid, DEFAULT_GROUP)) for uuid in data_dict}
         if record is None:
             record = start_record("apply-model", opts, [model_file, scores_file])
-        labels = label_scores(model_data, data_dict, groups)
+        labels = OrderedDict()
+        with progress(APPLY_BAR, len(data_dict), unit="recordings") as bar:
+            for uuid, scores in data_dict.items():
+                checkpoint()
+                labels.update(label_scores(model_data, OrderedDict([(uuid, scores)]), {uuid: groups[uuid]}))
+                bar.advance(1)
         contents = {
             "labels": list(labels.values()),
             "keys": list(labels),

@@ -11,8 +11,11 @@ not settings: they are the steps' arguments.
   level by every class that inherits it.
 - ``ProjectOptions``: the project's own settings, at ``config.yaml``'s top level
   (``SECTION`` ``""``): the camera, which ``animals`` the recordings show (it
-  picks head/tail detection, ``moseq2_extract.project.head_tail_detection``) and
-  which recordings every step after extraction leaves out (``exclude``).
+  picks head/tail detection, ``moseq2_extract.project.head_tail_detection``),
+  which recordings every step after extraction leaves out (``exclude``), and
+  where the syllables come from: the recordings themselves, or a model fitted
+  before (``trained_model``) and its PCA (``trained_pca``), which Train PCA and
+  Fit model then use (``moseq2_common.trained``).
 - ``RoiOptions``: finding the arena and the background (``find-roi``).
 - ``ExtractOptions``: everything ``find-roi`` takes, the frame cleaning
   (``moseq2_common.frames.CleaningOptions``, which flip-classifier training
@@ -96,6 +99,21 @@ class ProjectOptions(CameraOptions):
              "cohort1/mouse_1/depth.avi); give it once per recording. It adds to the recordings already left out.",
         control=Control("checklist", "Included", link="How a MoSeq2 project is organized",
                         help="Untick a recording to leave it out of every step."))
+    trained_model: str | None = option(
+        None, "--trained-model", type=str,
+        help="A model fitted before, the model.p in another project's models folder, to label these recordings "
+             "with instead of fitting one to them, so they get its syllables and can be compared with the "
+             "recordings it was fitted to: Train PCA then uses its PCA and Fit model labels the recordings. A "
+             "relative path is taken from the project folder; none learns the syllables from these recordings.",
+        control=Control("text", "Model", placeholder="path to model.p", show_if=("syllables_from", "trained"),
+                        help="The model.p in the models folder of the project the model was fitted in."))
+    trained_pca: str | None = option(
+        None, "--trained-pca", type=str,
+        help="The PCA the model fitted before was trained with, when it is not _pca/pca.h5 in the model's project "
+             "(the folder above its models folder). A relative path is taken from the project folder.",
+        control=Control("text", "Its PCA", show_if=("syllables_from", "trained"),
+                        help="The pca.h5 the model's PCA was saved as, when it isn't in the _pca folder of the "
+                             "model's project."))
 
 
 @dataclass(frozen=True, kw_only=True)

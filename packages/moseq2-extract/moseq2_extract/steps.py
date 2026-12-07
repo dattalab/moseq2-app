@@ -183,7 +183,8 @@ def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> P
     ``camera_type`` is ``kinect`` (or ``k2``), ``azure``, or ``auto``, which
     takes ``azure`` when every recording in ``output_file``'s folder is an
     ``.mkv`` and ``kinect`` otherwise. The top level holds the camera,
-    ``animals`` at its default and an empty ``exclude``. An existing file is
+    ``animals`` at its default, an empty ``exclude``, and no model fitted
+    before (``trained_model`` and ``trained_pca`` null). An existing file is
     replaced only when ``overwrite`` is True; otherwise it is kept as it is. The
     sections and presets are ``moseq2_extract.setup``'s.
     """
@@ -202,6 +203,8 @@ def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> P
         data[section] = {**defaults(classes), **preset.get(section, {})}
     data["computing"] = computing_blocks()
     data["exclude"] = project["exclude"]
+    data["trained_model"] = project["trained_model"]
+    data["trained_pca"] = project["trained_pca"]
     write_config(data, output_file)
     return Path(output_file)
 

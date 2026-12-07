@@ -50,14 +50,19 @@ def submitted_line(job_id: str, *, follow: bool = True) -> str:
 
 
 def stopped_line(run) -> str:
-    """What ``moseq2 fit-model --stop`` says after stopping the fit ``run`` (W45)."""
+    """What ``moseq2 fit-model --stop`` says after stopping the fit ``run`` (W45); labelling in its words."""
     runner = f"job {run.job_id}" if run.job_id else f"process {run.pid}"
-    return f"Stopped the fit ({runner}) at round {run.done or 0} of {run.total}; the model from before is kept."
+    what = "labelling" if run.labelling else "the fit"
+    return (f"Stopped {what} ({runner}) at {run.words.unit} {run.done or 0} of {run.total}; the model from before "
+            "is kept.")
 
 
 def interrupted_line(run) -> str:
-    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45)."""
-    where = f"round {run.done or 0} of {run.total}" if run is not None else "the round it was at"
+    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45); labelling in its words."""
+    if run is None:
+        where = "the round it was at"
+    else:
+        where = f"{run.words.unit} {run.done or 0} of {run.total}"
     return f"Stopped at {where}; the model from before is kept. Run `moseq2 fit-model` to start again."
 
 
@@ -85,6 +90,9 @@ def fit_model(ctx, wait, stop_fit, quiet, debug, **_):
 
     On a cluster the fit is one job, and the command returns once it is submitted. Run it again to see where the
     fit stands.
+
+    When `moseq2 setup --trained-model` names a model fitted before, it labels every included recording with
+    that model into models/model.p instead of fitting one.
     """
     from moseq2_model import project as model
 

@@ -52,6 +52,9 @@ def train_pca(ctx, quiet, debug, **_):
     Run it in the project folder, after extraction. It reads every included recording's extraction and writes
     the components, with their figures, into the project's _pca folder. Settings typed as options are saved to
     the project first; where it runs is the project's computing settings for train-pca.
+
+    When `moseq2 setup --trained-model` names a model fitted before, it copies that model's PCA into the _pca
+    folder instead, with the settings it was trained with.
     """
     from moseq2_pca import project as pca
 

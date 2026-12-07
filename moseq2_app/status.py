@@ -9,7 +9,8 @@ which no single package can see: Fit model waits while Scores and changepoints
 is not up to date (W43), since a model fitted to scores that are about to
 change describes nothing the later steps can use. While a fit is queued or
 running, Fit model's status says how far it has got instead (W43's running
-line), whatever the steps before it say.
+line; for labelling with a model fitted before, W56's progress), whatever the
+steps before it say.
 
 The steps are named as their commands and ``step_lock`` name them: ``train-pca``,
 ``scores-and-changepoints`` and ``fit-model``.
@@ -33,6 +34,8 @@ WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. 
 WAITING_STALE = "Waiting for Scores and changepoints, which is out of date. Run it first."
 #: W43 while a fit runs; and while its job waits in the cluster's queue (Claude's draft).
 FITTING = "Fitting: round {done} of {total}, started {when}{where}."
+#: W56's progress while the step labels the recordings with a model fitted before, in W43's form.
+LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
 QUEUED = "Waiting in the cluster's queue since {when}."
 
 
@@ -54,7 +57,7 @@ def fit_running_text(run) -> str:
         return QUEUED.format(when=_clock(run.started))
     where = " on the cluster" if run.job_id else ""
     total = run.total if run.total is not None else "?"
-    return FITTING.format(done=run.done or 0, total=total, when=_clock(run.started), where=where)
+    return (LABELLING if getattr(run, "labelling", False) else FITTING).format(done=run.done or 0, total=total, when=_clock(run.started), where=where)
 
 
 def _scores_exist(project: Project) -> bool:

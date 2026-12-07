@@ -41,6 +41,19 @@ syllables, how often each is used), and ends with W33. A fit that stops (Stop,
 Ctrl-C, its parameters going NaN, W39) writes nothing, so the model from before
 is kept.
 
+When Setup names a model fitted before (``moseq2_common.trained``), the step
+labels the included recordings with that model instead of fitting one. It stops
+when the model is missing, is this project's own, or can't label recordings
+(W55), and when the project's PC scores were not computed with that model's PCA
+(Train PCA's copy of it, ``moseq2_pca.project.adopt_pca``). Its first line says
+so (W56), its job file's ``model`` section holds the labelling's settings
+(``ApplyOptions``) and its ``job:`` block the model (``trained_model``), and the
+job runs just as a fit does: ``run_job`` labels the recordings one at a time
+(``moseq2_model.steps.apply_model``, on the bar ``APPLY_BAR``) into
+``MODEL_FILE``, with a record noting the model, makes it current and saves its
+figures. Its messages speak of labelling and recordings where a fit's speak of
+fitting and rounds (``FitRun.labelling``).
+
 ``fit_run`` says where the fit stands, from the submission record, the progress
 file and, for a job, SLURM; ``follow`` reports it until it ends, and ``stop``
 ends it. ``status`` says whether the model is up to date with the project, and
@@ -84,16 +97,17 @@ from moseq2_common.records import read_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
     submit
+from moseq2_common.trained import TrainedModel, missing_model, own_file, project_of, trained
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_model import steps
-from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, FitComputing, FitOptions, check_targets, \
+from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, ApplyOptions, FitComputing, FitOptions, check_targets, \
     wall_time_hours
 from moseq2_model.train.util import FIT_BAR, FitNaNError
 
 __all__ = ["FIGURES", "FIT_CLASSES", "JOB_FILE", "JOB_LOG", "JOB_NAME", "MODEL_FILE", "MODELS_FOLDER",
            "PROGRESS_FILE", "STALLED_AFTER", "SUBMITTED_FILE", "FitRun", "fit_model", "fit_results", "fit_run",
-           "follow", "gpu_devices", "run_job", "start", "status", "stop", "target_duration"]
+           "follow", "gpu_devices", "labelling_line", "run_job", "start", "status", "stop", "target_duration"]
 
 #: The folder in the project holding the model and its figures.
 MODELS_FOLDER = "models"
@@ -117,6 +131,28 @@ STALLED_AFTER = 600
 
 #: The settings ``fit_model`` and ``start`` take, by the class whose section saves them.
 FIT_CLASSES = (FitOptions, FitComputing)
+#: The step of the record of labels written with a model fitted before.
+APPLY_STEP = "apply-model"
+
+
+@dataclass(frozen=True)
+class _Words:
+    """How the step's messages name what it runs: a fit, or labelling with a model fitted before."""
+
+    #: What runs, mid-sentence and as a sentence starts.
+    the: str
+    The: str
+    #: What it is at, and the GUI's button that starts it.
+    unit: str
+    button: str
+
+
+_FITTING = _Words(the="the fit", The="The fit", unit="round", button="Fit the model")
+_LABELLING = _Words(the="labelling", The="Labelling", unit="recording", button="Label recordings")
+
+
+def _words(labelling: bool) -> _Words:
+    return _LABELLING if labelling else _FITTING
 
 
 @dataclass(frozen=True)
@@ -140,6 +176,14 @@ class FitRun:
     problem: ExpectedError | None = None
     #: The fit's output, when it runs apart from what started it.
     log: Path | None = None
+    #: Whether it labels the recordings with a model fitted before rather than fitting one; ``done`` and
+    #: ``total`` then count recordings.
+    labelling: bool = False
+
+    @property
+    def words(self) -> _Words:
+        """How messages name it: the fit and its rounds, or labelling and its recordings."""
+        return _words(self.labelling)
 
     @property
     def live(self) -> bool:
@@ -357,19 +401,23 @@ def _check_not_running(project: Project) -> None:
     if run is None or not run.live:
         return
     where = _STARTED_IN.get(run.where, run.where)
+    what = "Labelling" if run.labelling else "A fit"
     raise StepRunning(
-        f"A fit is already running in this project: it was started at {_clock(run.started)} {where} "
-        f"({run.runner}) and is at round {run.done or 0} of {run.total}.",
+        f"{what} is already running in this project: it was started at {_clock(run.started)} {where} "
+        f"({run.runner}) and is at {run.words.unit} {run.done or 0} of {run.total}.",
         fix="wait for it (`moseq2 fit-model --wait`), or stop it (`moseq2 fit-model --stop`, or Stop in the "
             "notebook's Fit model step).")
 
 
 @dataclass(frozen=True)
 class _Prepared:
-    opts: FitOptions
+    opts: FitOptions | ApplyOptions
     computing: FitComputing
     job_file: Path
     frames: int
+    #: The rounds the fit runs, or the recordings labelling labels.
+    rounds: int
+    labelling: bool = False
 
 
 def _count(scores: Path, uuids: Sequence[str], var_name: str) -> int:
@@ -387,6 +435,9 @@ def _prepare(project: Project, typed: Mapping, where: str) -> _Prepared:
     _check_typed(typed)
     check_not_old(project.folder)
     _check_not_running(project)
+    named = trained(project)
+    if named is not None:
+        return _prepare_labelling(project, named, typed, where)
     _save(project, typed)
     opts = _resolve(project, FitOptions, {})
     computing = _resolve(project, FitComputing, {})
@@ -415,16 +466,123 @@ def _prepare(project: Project, typed: Mapping, where: str) -> _Prepared:
         "cluster_type": computing.cluster_type,
         "cores": computing.cores if computing.cluster_type == "local" else None, "gpus": computing.gpus})
     frames = _count(_scores_file(project), [item["uuid"] for item in recordings], opts.var_name)
-    return _Prepared(opts=opts, computing=computing, job_file=job_file, frames=frames)
+    return _Prepared(opts=opts, computing=computing, job_file=job_file, frames=frames, rounds=opts.num_iter)
 
 
-def _refused(partition: str, answer: str) -> SubmitError:
+def labelling_line(named: TrainedModel) -> str:
+    """W56: what the step says first when Setup names a model fitted before."""
+    return f"Labelling the included recordings with the model from {named.project}, as Setup says."
+
+
+#: The keys a model file holds that labelling reads.
+_MODEL_KEYS = ("model", "model_parameters", "run_parameters")
+#: W55's fix.
+MODEL_FIX = ("set Model in Setup to the `models/model.p` of the project it was fitted in (`moseq2 setup "
+             "--trained-model PATH`), or refit that project with this version.")
+
+
+def _check_model(project: Project, model: Path) -> None:
+    """Stop when ``model``, the model Setup names, is missing, is this project's own, or can't label recordings
+    (W55)."""
+    from moseq2_model.util import load_dict
+
+    if not model.is_file():
+        raise missing_model(model)
+    if model.resolve() == _path(project, MODEL_FILE).resolve():
+        raise own_file(model, "model")
+    try:
+        data = load_dict(str(model))
+    except Exception:  # noqa: BLE001 -- a file that does not load as a model is not one, whatever the reason
+        data = None
+    if not isinstance(data, Mapping):
+        raise ExpectedError(f"{model} isn't a MoSeq2 model.", fix=MODEL_FIX)
+    missing = [key for key in _MODEL_KEYS if data.get(key) is None]
+    if missing:
+        raise ExpectedError(f"{model} isn't a MoSeq2 model: it has no {', '.join(f'`{k}`' for k in missing)}.",
+                            fix=MODEL_FIX)
+    if data.get("whitening_parameters") is None:
+        raise ExpectedError(
+            f"{model} was fitted by an older MoSeq2, which didn't save what labelling new recordings needs (the "
+            "model has no `whitening_parameters`).", fix=MODEL_FIX)
+
+
+def _components_file(project: Project) -> Path:
+    return _recorded(project, "components", "_pca/pca.h5")
+
+
+#: What labelling says when the scores are not from the model's PCA (Claude's draft, for John).
+OTHER_SCORES = ("The PC scores in {scores} weren't computed with the PCA of the model from {project}, so that "
+                "model can't label them.")
+OTHER_SCORES_FIX = ("press Use it in Train PCA, then run Scores and changepoints, before labelling "
+                    "(`moseq2 train-pca`, then `moseq2 scores-and-changepoints`).")
+
+
+def _check_scores_from(project: Project, named: TrainedModel) -> None:
+    """W28 when the project has no PC scores; stop when they were not computed with the project's copy of the
+    PCA Setup names (``moseq2_pca.project.adopt_pca``) as it is now."""
+    scores = _scores_file(project)
+    if not scores.is_file():
+        raise ExpectedError(NO_SCORES.format(has="no PC scores yet"), fix=SCORES_FIX)
+    components = _components_file(project)
+    try:
+        copied = read_record(components)
+        computed = read_record(scores)
+    except Exception:  # noqa: BLE001 -- scores or components a person can't tell the making of are not the model's
+        copied = computed = None
+    source = ((copied or {}).get("notes") or {}).get("source")
+    entry = _input_for(computed, project, components) if computed is not None else None
+    if (source is None or abspath(source) != abspath(named.pca) or entry is None
+            or not unchanged(entry, components)):
+        raise ExpectedError(OTHER_SCORES.format(scores=scores, project=named.project), fix=OTHER_SCORES_FIX)
+
+
+def _prepare_labelling(project: Project, named: TrainedModel, typed: Mapping, where: str) -> _Prepared:
+    """``_prepare`` when Setup names a model fitted before: its checks, the settings saved and the job file that
+    labels the included recordings with that model (module docstring)."""
+    _check_model(project, Path(named.model))
+    _check_scores_from(project, named)
+    _save(project, typed)
+    opts = _resolve(project, ApplyOptions, {})
+    computing = _resolve(project, FitComputing, {})
+    report.current().status(labelling_line(named))
+    recordings = _included(project)
+    fps = _frame_rate(project, recordings)
+    folder = _folder(project)
+    folder.mkdir(parents=True, exist_ok=True)
+    for earlier in (SUBMITTED_FILE, PROGRESS_FILE):
+        _path(project, earlier).unlink(missing_ok=True)
+    left_out = [key for key in read_exclude(project) if key in load(project).sessions]
+    job_file = opts.to_yaml(job_settings_file(folder, "fit"), job={
+        "project": str(Path(project.folder).absolute()), "step": "fit-model", "where": where,
+        "trained_model": str(named.model),
+        "sessions": [item["key"] for item in recordings],
+        "uuids": {item["key"]: item["uuid"] for item in recordings},
+        "groups": {item["key"]: item["group"] for item in recordings},
+        "exclude": left_out, "fps": fps,
+        "cluster_type": computing.cluster_type,
+        "cores": computing.cores if computing.cluster_type == "local" else None, "gpus": computing.gpus})
+    frames = _count(_scores_file(project), [item["uuid"] for item in recordings], opts.var_name)
+    return _Prepared(opts=opts, computing=computing, job_file=job_file, frames=frames, rounds=len(recordings),
+                     labelling=True)
+
+
+def _refused(partition: str, answer: str, words: _Words = _FITTING) -> SubmitError:
     """W16 with Fit model's words: sbatch refused the fit's job."""
     check = (f"check that the partition {partition} exists and that this computer can submit jobs "
              "(`sbatch --version`), then")
-    return SubmitError(f"The cluster refused the fit's job. sbatch said: {answer}", answer=answer,
-                       fix=f"{check} press Fit the model again.",
+    whose = "the labelling's" if words is _LABELLING else "the fit's"
+    return SubmitError(f"The cluster refused {whose} job. sbatch said: {answer}", answer=answer,
+                       fix=f"{check} press {words.button} again.",
                        command_line_fix=f"{check} run `moseq2 fit-model` again.")
+
+
+def _submitted(prepared: _Prepared) -> dict:
+    """What every submission record notes of the run: its job file, how many rounds or recordings, and whether it
+    labels."""
+    noted = {"settings_file": prepared.job_file.name, "rounds": prepared.rounds}
+    if prepared.labelling:
+        noted["labelling"] = True
+    return noted
 
 
 def _submit(project: Project, prepared: _Prepared) -> FitRun:
@@ -432,7 +590,7 @@ def _submit(project: Project, prepared: _Prepared) -> FitRun:
     computing = prepared.computing
     wall_time = computing.wall_time
     if wall_time == "auto":
-        wall_time = f"{wall_time_hours(prepared.frames, prepared.opts.num_iter)}:00:00"
+        wall_time = f"{wall_time_hours(prepared.frames, 1 if prepared.labelling else prepared.rounds)}:00:00"
     command = job_command("run-job", prepared.job_file) + "; "
     log = _path(project, JOB_LOG)
     resources = dict(cpus=FIT_JOB_CPUS, memory=computing.memory, partition=computing.partition,
@@ -440,14 +598,13 @@ def _submit(project: Project, prepared: _Prepared) -> FitRun:
     try:
         job_id = submit(command, name=JOB_NAME, log=log, **resources)
     except SubmitError as error:
-        raise _refused(computing.partition, error.answer) from error
+        raise _refused(computing.partition, error.answer, _words(prepared.labelling)) from error
     sbatch = sbatch_command(command, ncpus=FIT_JOB_CPUS, memory=computing.memory, partition=computing.partition,
                             wall_time=wall_time, prefix=computing.prefix, name=JOB_NAME, log=log, parsable=True,
                             gpus=computing.gpus)
     _write_yaml(_path(project, SUBMITTED_FILE), {
         "where": "cluster", "job_id": job_id, "started": _now(), "sbatch": sbatch, "memory": computing.memory,
-        "wall_time": wall_time, "settings_file": prepared.job_file.name, "log": Path(JOB_LOG).name,
-        "rounds": prepared.opts.num_iter})
+        "wall_time": wall_time, "log": Path(JOB_LOG).name, **_submitted(prepared)})
     return fit_run(project)
 
 
@@ -465,7 +622,7 @@ def fit_model(project: Project, *, settings: Mapping | None = None, reporter: Re
             return _submit(project, prepared)
         _write_yaml(_path(project, SUBMITTED_FILE), {
             "where": started_from(), "pid": os.getpid(), "host": socket.gethostname(), "started": _now(),
-            "settings_file": prepared.job_file.name, "log": None, "rounds": prepared.opts.num_iter})
+            "log": None, **_submitted(prepared)})
         try:
             run_job(prepared.job_file)
         except (KeyboardInterrupt, StepStopped):
@@ -501,8 +658,7 @@ def start(project: Project, *, settings: Mapping | None = None, reporter: Report
                                  cwd=str(project.folder), **own_session)
     _write_yaml(_path(project, SUBMITTED_FILE), {
         "where": started_from(), "pid": child.pid, "host": socket.gethostname(), "started": _now(),
-        "own_session": True, "settings_file": prepared.job_file.name, "log": log.name,
-        "rounds": prepared.opts.num_iter})
+        "own_session": True, "log": log.name, **_submitted(prepared)})
     threading.Thread(target=_wait_for, args=(child, project), name="moseq2-fit-waiter", daemon=True).start()
     return fit_run(project)
 
@@ -566,26 +722,31 @@ def _terminate_as_interrupt():
         signal.signal(signal.SIGTERM, previous)
 
 
-def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) -> steps.FitResult:
+def run_job(job_file: str | os.PathLike, *,
+            reporter: Reporter | None = None) -> steps.FitResult | steps.ApplyResult:
     """Run the fit a job file names (``moseq2 run-job``): the file's ``model`` section is the fit's settings, its
     ``job:`` block the project, the recordings with their uuids and groups, the target and the cores and GPUs.
+    A ``job:`` block naming a ``trained_model`` labels the recordings with it instead (module docstring).
 
     Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and ends
     with W33. What it does goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
-    ``PROGRESS_FILE``, its rounds counted and how it ended said.
+    ``PROGRESS_FILE``, its rounds (or recordings) counted and how it ended said.
     """
     data = read_config(job_file)
     check_top_level(job_file, data)
     job = data.get("job") or {}
     project = Project.at(job["project"])
-    opts = FitOptions.resolve(config=read_settings(job_file, FitOptions, stage_classes=MODEL_STAGE))
+    labelling = bool(job.get("trained_model"))
+    cls = ApplyOptions if labelling else FitOptions
+    opts = cls.resolve(config=read_settings(job_file, cls, stage_classes=MODEL_STAGE))
     with reporting(reporter) as reporter:
-        progress = ProgressFileReporter(_path(project, PROGRESS_FILE), bar=FIT_BAR, also=reporter)
+        progress = ProgressFileReporter(_path(project, PROGRESS_FILE), bar=steps.APPLY_BAR if labelling else FIT_BAR,
+                                        also=reporter)
         with progress, reporting(progress), _terminate_as_interrupt():
             with step_lock(project, "fit-model", where=job.get("where")):
                 _check_gpus(job)
                 with _cores(job.get("cores")):
-                    return _fit(project, opts, job)
+                    return _label(project, opts, job) if labelling else _fit(project, opts, job)
 
 
 def _start_record(project: Project, opts: FitOptions, job: Mapping, scores: Path) -> records.Record:
@@ -625,6 +786,29 @@ def _fit(project: Project, opts: FitOptions, job: Mapping) -> steps.FitResult:
     return result
 
 
+def _label(project: Project, opts: ApplyOptions, job: Mapping) -> steps.ApplyResult:
+    """``run_job``'s work when the job names a model fitted before: label the recordings with it."""
+    keys = list(job["sessions"])
+    uuids = [job["uuids"][key] for key in keys]
+    groups = {job["uuids"][key]: job["groups"][key] for key in keys}
+    scores = _scores_file(project)
+    model = Path(job["trained_model"])
+    record = records.start_record(APPLY_STEP, opts, [*settings_files(project, session_config=False), scores, model],
+                                  project=project)
+    record.note("sessions", keys)
+    record.note("exclude", list(job.get("exclude") or []))
+    record.note("groups", dict(job.get("groups") or {}))
+    record.note("trained_model", str(model))
+    record.note("computing", {"cluster_type": job.get("cluster_type"), "cores": job.get("cores"),
+                              "gpus": job.get("gpus")})
+    output = _path(project, MODEL_FILE)
+    result = steps.apply_model(model, scores, output, opts, sessions=uuids, groups=groups, record=record)
+    _make_current(project, output)
+    _save_figures(project)
+    report.current().status(closing_line(project))
+    return result
+
+
 def _make_current(project: Project, model: Path) -> None:
     stored = relative_path(project, model)
 
@@ -647,10 +831,18 @@ def _duration(seconds: float) -> str:
 
 
 def closing_line(project: Project) -> str:
-    """W33: what a finished fit says last."""
+    """W33: what a finished fit says last; for labels written with a model fitted before, its labelling form
+    (Claude's draft)."""
     model = _path(project, MODEL_FILE)
     results = fit_results(project)
     record = read_record(model)
+    if record.get("step") == APPLY_STEP:
+        source = project_of((record.get("notes") or {}).get("trained_model") or model)
+        n = len((record.get("notes") or {}).get("sessions") or [])
+        return (f"Labelled {n} recording{'' if n == 1 else 's'} with the model from {source} in "
+                f"{_duration(float(record.get('duration_seconds') or 0))}: {results['used']} syllables cover 99% "
+                f"of frames, and syllables last {results['median']:.2f} s at the median. Saved the labels as "
+                f"{model}, with their figures beside them; Assign groups and Analysis use them.")
     aiming = f" (aiming for {results['target']:.2f} s)" if results.get("target") else ""
     return (f"Fitted the model in {_duration(float(record.get('duration_seconds') or 0))}: {results['used']} "
             f"syllables cover 99% of frames, and syllables last {results['median']:.2f} s at the median{aiming}. "
@@ -685,22 +877,23 @@ def _wall_time(value: float) -> str:
 def _job_problem(log: Path | None, record: Mapping, job) -> ExpectedError:
     """Why the fit's job failed, from SLURM's state for it: out of memory (W12), out of time (W13), anything else
     (W14), in Fit model's words."""
+    button = _words(bool(record.get("labelling"))).button
     if job is not None and job.slurm_state == "OUT_OF_MEMORY":
         with contextlib.suppress(ValueError):
             memory = gigabytes(record.get("memory") or "")
             more = memory + 8
             return ExpectedError(f"The job ran out of its {memory:g} GB of memory.",
-                                 fix=f"raise Memory per job to {more:g} GB and press Fit the model again.",
+                                 fix=f"raise Memory per job to {more:g} GB and press {button} again.",
                                  command_line_fix=f"run `moseq2 fit-model --memory {more:g}GB`.")
     if job is not None and job.slurm_state == "TIMEOUT":
         with contextlib.suppress(ValueError, TypeError):
             allowed = hours(record.get("wall_time") or "")
             if allowed:
                 return ExpectedError(f"The job ran out of its {_hours_text(allowed)}.",
-                                     fix=f"raise Time per job to {_hours_text(2 * allowed)} and press Fit the "
-                                         "model again.",
+                                     fix=f"raise Time per job to {_hours_text(2 * allowed)} and press "
+                                         f"{button} again.",
                                      command_line_fix=f"run `moseq2 fit-model --wall-time {_wall_time(2 * allowed)}`.")
-    fix = f"read the job's log, {log}, then press Fit the model again (`moseq2 fit-model` on the command line)."
+    fix = f"read the job's log, {log}, then press {button} again (`moseq2 fit-model` on the command line)."
     if job is not None and job.slurm_state:
         reason = f" ({job.reason})" if job.reason else ""
         return ExpectedError(f"The job stopped with SLURM state {job.slurm_state}{reason}.", fix=fix)
@@ -714,21 +907,24 @@ _KILLED = (-9, 137)
 
 def _died(run: dict, record: Mapping, log: Path | None) -> ExpectedError:
     """W46: why a fit's process ended without finishing."""
-    where = f"{run['done'] or 0} of {run['total']}"
+    words = _words(bool(record.get("labelling")))
+    where = f"{words.unit} {run['done'] or 0} of {run['total']}"
+    verb = "label" if words is _LABELLING else "fit"
     code = record.get("exit_code")
     if code in _KILLED:
         return ExpectedError(
-            f"The fit ended at round {where} without finishing: this computer stopped it, which almost always "
+            f"{words.The} ended at {where} without finishing: this computer stopped it, which almost always "
             "means it ran out of memory.",
-            fix="fit on the cluster (Where it runs), where a job can ask for more memory, or close other notebooks "
-                "and programs and press Fit the model again.",
-            command_line_fix="fit on the cluster (`moseq2 fit-model --cluster-type slurm`), where a job can ask for "
-                             "more memory, or close other programs and run `moseq2 fit-model` again.")
+            fix=f"{verb} on the cluster (Where it runs), where a job can ask for more memory, or close other "
+                f"notebooks and programs and press {words.button} again.",
+            command_line_fix=f"{verb} on the cluster (`moseq2 fit-model --cluster-type slurm`), where a job can ask "
+                             "for more memory, or close other programs and run `moseq2 fit-model` again.")
     log_text = log if log is not None else "the output of the command that ran it"
     ended = f" (exit code {code})" if code is not None else ""
-    return ExpectedError(f"The fit ended at round {where} without finishing{ended}.",
-                         fix=f"read the fit's log, {log_text}, then press Fit the model again.",
-                         command_line_fix=f"read the fit's log, {log_text}, then run `moseq2 fit-model` again.")
+    whose = "the labelling's" if words is _LABELLING else "the fit's"
+    return ExpectedError(f"{words.The} ended at {where} without finishing{ended}.",
+                         fix=f"read {whose} log, {log_text}, then press {words.button} again.",
+                         command_line_fix=f"read {whose} log, {log_text}, then run `moseq2 fit-model` again.")
 
 
 def fit_run(project: Project) -> FitRun | None:
@@ -752,7 +948,8 @@ def fit_run(project: Project) -> FitRun | None:
     total = progress.get("total") if progress is not None and progress.get("total") else record.get("rounds")
     run = dict(where=str(record.get("where") or "script"), started=record.get("started"), job_id=job_id,
                pid=record.get("pid"), host=record.get("host"),
-               done=progress.get("done") if progress is not None else 0, total=total, log=log)
+               done=progress.get("done") if progress is not None else 0, total=total, log=log,
+               labelling=bool(record.get("labelling")))
     finished = progress is not None and progress["state"] == "finished"
     if finished:
         return FitRun(state="done", **{**run, "done": total})
@@ -793,15 +990,17 @@ def fit_run(project: Project) -> FitRun | None:
 
 def state_line(run: FitRun) -> str:
     """What following a fit says when it reaches ``run``'s state (Claude's drafts)."""
+    words = run.words
     if run.state == "queued":
-        return f"The fit is waiting in the queue as job {run.job_id}."
+        return f"{words.The} is waiting in the queue as job {run.job_id}."
     if run.state == "running":
-        return f"Fitting as {run.runner}."
+        return f"{'Labelling' if run.labelling else 'Fitting'} as {run.runner}."
     if run.state == "stopped":
-        return f"The fit was stopped at round {run.done or 0} of {run.total}; the model from before is kept."
+        return (f"{words.The} was stopped at {words.unit} {run.done or 0} of {run.total}; the model from before is "
+                "kept.")
     if run.state == "done":
-        return "The fit finished."
-    return f"The fit failed: {run.problem}"
+        return f"{words.The} finished."
+    return f"{words.The} failed: {run.problem}"
 
 
 def follow(project: Project, *, reporter: Reporter | None = None, every: float = 3.0) -> FitRun | None:
@@ -823,7 +1022,8 @@ def follow(project: Project, *, reporter: Reporter | None = None, every: float =
                     said = line
                 if run.state == "running" and run.total:
                     if bar is None:
-                        bar = reporter.progress(FIT_BAR, run.total, unit="rounds")
+                        bar = reporter.progress(steps.APPLY_BAR if run.labelling else FIT_BAR, run.total,
+                                                unit=f"{run.words.unit}s")
                         bar.__enter__()
                     done = int(run.done or 0)
                     if done > shown:
@@ -856,13 +1056,15 @@ def stop(project: Project) -> FitRun | None:
             cancel([run.job_id])
         except SubmitError as error:
             check = "check that this computer can submit jobs (`sbatch --version`), then"
-            raise SubmitError(f"The fit's job {run.job_id} could not be cancelled: {error.answer}",
+            whose = "The labelling's" if run.labelling else "The fit's"
+            raise SubmitError(f"{whose} job {run.job_id} could not be cancelled: {error.answer}",
                               answer=error.answer, fix=f"{check} press Stop again.",
                               command_line_fix=f"{check} run `moseq2 fit-model --stop` again.") from error
         _mark(project, cancelled=_now())
         return run
     if run.host != socket.gethostname():
-        raise ExpectedError(f"The fit runs as process {run.pid} on {run.host}, and this computer can't stop it.",
+        raise ExpectedError(f"{run.words.The} runs as process {run.pid} on {run.host}, and this computer can't stop "
+                            "it.",
                             fix=f"stop it on {run.host}, where it was started.")
     _mark(project, stopped=_now())
     with contextlib.suppress(ProcessLookupError):
@@ -881,6 +1083,16 @@ NOT_RUN = "Not run yet."
 CURRENT = "Up to date: fitted to all {n} included recordings, {when}."
 SCORES_AGAIN = "Out of date: Scores and changepoints ran again since it was fitted."
 NO_RECORD = "Out of date: nothing records how it was made."
+#: What it says when Setup names a model fitted before, and after it stops naming one (the first two W56, the
+#: rest Claude's drafts, for John).
+CURRENT_LABELLED = "Up to date: all {n} included recordings labelled with the model from {project}, {when}."
+OTHER_MODEL = "Out of date: Setup names a different model."
+MODEL_AGAIN = "Out of date: the model from {project} was fitted again since it labelled these recordings."
+FITTED_HERE = ("Out of date: it was fitted to these recordings, and Setup now says to label them with a model "
+               "fitted before.")
+LABELLED_IN_LEARN = ("Out of date: these recordings were labelled with the model from {project}, and Setup now says "
+                     "to learn syllables from them.")
+SCORES_AGAIN_LABELLED = "Out of date: Scores and changepoints ran again since the recordings were labelled."
 
 
 def _stamp(record: Mapping) -> str:
@@ -911,13 +1123,33 @@ def _plain(value):
     return list(value) if isinstance(value, tuple) else value
 
 
+def _labelled_status(project: Project, named: TrainedModel | None, record: Mapping) -> StepStatus | None:
+    """Why the project's model is out of date for where Setup says its syllables come from: labels from a model
+    fitted before while Setup names none, a fitted model while it names one, labels from another model than the
+    one it names, or from that model before it was fitted again; None when none of these is so."""
+    labelled = record.get("step") == APPLY_STEP
+    source = (record.get("notes") or {}).get("trained_model")
+    if named is None:
+        return StepStatus("stale", LABELLED_IN_LEARN.format(project=project_of(source or ""))) if labelled else None
+    if not labelled:
+        return StepStatus("stale", FITTED_HERE)
+    if not source or abspath(source) != abspath(named.model):
+        return StepStatus("stale", OTHER_MODEL)
+    entry = _input_for(record, project, source)
+    if Path(source).is_file() and (entry is None or not unchanged(entry, source)):
+        return StepStatus("stale", MODEL_AGAIN.format(project=project_of(source)))
+    return None
+
+
 def status(project: Project, *, label: Callable[[str], str] | None = None) -> StepStatus:
     """Whether the project's model is up to date, and why not (W43).
 
     Not run yet without ``MODEL_FILE``. Out of date when the scores it was fitted to are not the project's scores
     now (Scores and changepoints ran again), when a recording it was fitted to was left out or one left out was
-    included again, or when a fit setting in ``config.yaml`` differs from the one it was fitted with. ``label``
-    names each recording in the text (its key when None).
+    included again, or when a fit setting in ``config.yaml`` differs from the one it was fitted with. When Setup
+    names a model fitted before, it is up to date when it holds the included recordings' labels from that model
+    as the model is now, on the project's scores now (W56); labels from a model fitted before are out of date
+    while Setup names none. ``label`` names each recording in the text (its key when None).
     """
     label = label or (lambda key: key)
     model = _path(project, MODEL_FILE)
@@ -929,20 +1161,28 @@ def status(project: Project, *, label: Callable[[str], str] | None = None) -> St
         recorded = list(notes["sessions"])
     except Exception:  # noqa: BLE001 -- a model a person can't tell the making of is out of date
         return StepStatus("stale", NO_RECORD)
+    named = trained(project)
+    mode = _labelled_status(project, named, record)
+    if mode is not None:
+        return mode
+    since = "the recordings were labelled" if named is not None else "it was fitted"
     scores = _scores_file(project)
     entry = _input_for(record, project, scores)
     if entry is None or not scores.is_file() or not unchanged(entry, scores):
-        return StepStatus("stale", SCORES_AGAIN)
+        return StepStatus("stale", SCORES_AGAIN_LABELLED if named is not None else SCORES_AGAIN)
     try:
         keys = [item["key"] for item in _included(project, quiet=True)]
     except BookkeepingError:
         keys = []
     gone = [key for key in recorded if key not in keys]
     if gone:
-        return StepStatus("stale", f"Out of date: {_were(gone, label)} left out after it was fitted.")
+        return StepStatus("stale", f"Out of date: {_were(gone, label)} left out after {since}.")
     back = [key for key in keys if key not in recorded]
     if back:
-        return StepStatus("stale", f"Out of date: {_were(back, label)} included again since it was fitted.")
+        return StepStatus("stale", f"Out of date: {_were(back, label)} included again since {since}.")
+    if named is not None:
+        return StepStatus("current", CURRENT_LABELLED.format(n=len(recorded), project=project_of(notes["trained_model"]),
+                                                             when=_stamp(record)))
     now = _resolve(project, FitOptions, {}).as_dict()
     fitted = record.get("options") or {}
     changed = [name for name, value in now.items() if _plain(value) != _plain(fitted.get(name, value))]
@@ -992,7 +1232,7 @@ def fit_results(project: Project) -> dict:
     held fixed), each syllable's share of the frames, most used first (``usage``, the first 30), and eight seconds
     of the first recording's syllables (``strip``: its ``session``, its ``segments`` as [syllable, frames] and
     the three that fill most of it, ``colored``), at ``fps`` frames a second; empty when there is no model, or
-    none that can be read."""
+    none that can be read. Labels written with a model fitted before aim for nothing (``target`` None)."""
     try:
         return _fit_results(project)
     except (OSError, KeyError, ValueError, TypeError, EOFError, BookkeepingError):
@@ -1015,7 +1255,8 @@ def _fit_results(project: Project) -> dict:
     order = order[counts[order] > 0]
     durations = np.array([n for item in labels for _, n in _runs(item)]) / fps
     hist, _ = np.histogram(durations, bins=DURATION_EDGES)
-    target = run.get("target_frames")
+    applied = model.get("pre_trained_model_path")
+    target = None if applied else run.get("target_frames")
     keys = {session.uuid: key for key, session in load(project).sessions.items() if session.uuid}
     first = labels[0]
     window = int(min(len(first), round(EXAMPLE_SECONDS * fps)))

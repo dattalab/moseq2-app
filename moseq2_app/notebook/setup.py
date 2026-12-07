@@ -11,6 +11,12 @@ the one for the animals chosen, the project's trained classifier in their place,
 or, for implant animals on an Azure camera, that there is no version for that
 camera; the page keeps it up to date as the camera and animals are changed.
 
+"Syllables from" says where the project's syllables come from: "Learn them from
+these recordings", or "A model fitted before", which shows that model's path and
+its PCA's (``trained_model``, ``trained_pca``; ``moseq2_common.trained``). Its
+PCA's box shows, while empty, where the PCA is found beside the model; a saved
+path with no file there is noted under its box.
+
 Save sends the page's settings; those that differ from the saved ones go to
 ``moseq2_extract.project.set_up``, which also writes ``config.yaml`` when the
 folder has none, as ``moseq2 setup`` does. Every GUI open on the project then
@@ -31,12 +37,34 @@ from pathlib import Path
 import traitlets
 
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
+from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, to_gui
+from moseq2_common.trained import TRAINED_MODEL, TRAINED_PCA, normalized, trained
 
 __all__ = ["SetupWidget", "setup"]
 
-#: The settings Setup shows, in order.
-SETTINGS = ("camera_type", "animals", "exclude")
+#: The settings Setup shows, in order; "Syllables from" (``SYLLABLES_FROM``) shows before the last two.
+SETTINGS = ("camera_type", "animals", "exclude", TRAINED_MODEL, TRAINED_PCA)
+#: The paths of a model fitted before, which the page shows only while "Syllables from" names one.
+TRAINED = (TRAINED_MODEL, TRAINED_PCA)
+
+#: "Syllables from": a choice the page shows, saved as whether ``trained_model`` names a model (W52).
+SYLLABLES_FROM = "syllables_from"
+LEARN, FITTED_BEFORE = "learn", "trained"
+SYLLABLES_FIELD = {
+    "key": SYLLABLES_FROM, "type": "choice", "label": "Syllables from",
+    "help": "Where the syllables your recordings are labelled with come from.",
+    "choices": [{"value": LEARN, "label": "Learn them from these recordings"},
+                {"value": FITTED_BEFORE, "label": "A model fitted before"}],
+    "trained_hint": "Your recordings get that model's syllables, so they can be compared with the recordings it was "
+                    "fitted to. Its PCA is found beside the model unless it was moved.",
+}
+#: The note under a path Setup names where there is no file, and under an empty Model (Claude's drafts).
+NO_FILE = "There's no file at {path}."
+NO_MODEL = ("Syllables from says A model fitted before, and Model is empty, so there is no model to label the "
+            "recordings with.")
+NO_MODEL_FIX = ("type the path of the model.p in the models folder of the project the model was fitted in, or set "
+                "Syllables from back to Learn them from these recordings.")
 
 #: What each camera a recording shows is called.
 CAMERA_NAMES = {"kinect": "Kinect v2", "azure": "Azure Kinect or Orbbec Femto", "realsense": "RealSense"}
@@ -114,6 +142,9 @@ class SetupWidget(StepWidget):
         recordings = extraction.recordings_info(self.project)
         keys = [info.key for info in recordings]
         saved = to_gui(opts, SETTINGS)
+        for key in TRAINED:
+            saved[key] = saved[key] or ""
+        saved[SYLLABLES_FROM] = FITTED_BEFORE if saved[TRAINED_MODEL] else LEARN
         self._unlisted = [key for key in saved["exclude"] if key not in keys]
         saved["exclude"] = [key for key in saved["exclude"] if key in keys]
 
@@ -141,7 +172,14 @@ class SetupWidget(StepWidget):
         labels = session_labels(keys)
         fields["exclude"]["items"] = [{"id": info.key, "label": labels[info.key], "meta": _meta(info)}
                                       for info in recordings]
-        self.sections = [{"title": "Project settings", "fields": [fields[name] for name in SETTINGS]}]
+        named = trained(self.project) if exists else None
+        if named is not None:
+            for key, path in ((TRAINED_MODEL, named.model), (TRAINED_PCA, named.pca)):
+                if not Path(path).is_file():
+                    fields[key].update(note=NO_FILE.format(path=path), note_warn=True)
+        order = [fields[name] for name in SETTINGS if name not in TRAINED]
+        self.sections = [{"title": "Project settings",
+                          "fields": [*order, dict(SYLLABLES_FIELD), *[fields[name] for name in TRAINED]]}]
         self.saved = saved
         self.project_exists = exists
 
@@ -149,19 +187,39 @@ class SetupWidget(StepWidget):
     def _on_save(self, content: Mapping) -> None:
         """Save the page's settings that differ from the saved ones (the whole list of recordings left out, when it
         changed), starting the project when the folder has none; then every GUI open on the project reads it
-        again."""
+        again. "Learn them from these recordings" clears the paths of a model fitted before; "A model fitted
+        before" saves the paths that changed (``moseq2_common.trained.normalized``) and stops when Model is
+        empty."""
         from moseq2_app.notebook import _state
         from moseq2_extract import project as extraction
         from moseq2_extract.options import ProjectOptions
 
         draft = dict(content.get("draft") or {})
-        changed = {key: value for key, value in draft.items() if key in SETTINGS and self.saved.get(key) != value}
+        changed = {key: value for key, value in draft.items()
+                   if key in SETTINGS and key not in TRAINED and self.saved.get(key) != value}
         if "exclude" in changed:
             changed["exclude"] = [*changed["exclude"], *self._unlisted]
         self.problem = {}
-        extraction.set_up(self.project.folder, settings=from_gui(ProjectOptions, changed))
+        settings = from_gui(ProjectOptions, changed)
+        settings.update(self._trained_settings(draft))
+        extraction.set_up(self.project.folder, settings=settings)
         self.saved_at = f"at {datetime.now():%H:%M}"
         _state.changed(self.project)
+
+    def _trained_settings(self, draft: Mapping) -> dict:
+        """The ``trained_model`` and ``trained_pca`` to save from the page's draft: both cleared when it says to learn
+        the syllables and a model was named; when it names a model fitted before, the paths that changed, or the
+        model's when "Syllables from" changed to it."""
+        mode = draft.get(SYLLABLES_FROM, self.saved.get(SYLLABLES_FROM, LEARN))
+        if mode != FITTED_BEFORE:
+            return {key: None for key in TRAINED} if self.saved.get(TRAINED_MODEL) else {}
+        model = str(draft.get(TRAINED_MODEL) or "").strip()
+        if not model:
+            raise ExpectedError(NO_MODEL, fix=NO_MODEL_FIX)
+        values = {key: str(draft.get(key) or "").strip() for key in TRAINED if draft.get(key) != self.saved.get(key)}
+        if self.saved.get(SYLLABLES_FROM) != FITTED_BEFORE:
+            values[TRAINED_MODEL] = model
+        return normalized(self.project, values)
 
     def _on_recheck(self, _content: Mapping) -> None:
         self.checks = self._checks()

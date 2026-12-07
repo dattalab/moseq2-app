@@ -5,7 +5,9 @@ Two steps, each run in a project (``moseq2_common.project.Project``) by the
 
 - ``train_pca`` learns the components from the project's extractions and writes
   them to ``_pca/pca.h5``, with its figures (``_pca/pca_components``,
-  ``_pca/pca_scree``);
+  ``_pca/pca_scree``); when Setup names a model fitted before
+  (``moseq2_common.trained``), it copies that model's PCA there instead
+  (``adopt_pca``);
 - ``scores_and_changepoints`` describes every frame by those components
   (``_pca/pca_scores.h5``), then finds the changepoints (``_pca/changepoints.h5``,
   with ``_pca/changepoints_dist`` and ``_pca/changepoints_example``), in one run.
@@ -40,6 +42,14 @@ over an output that already exists and its ``overwrite_pca_*`` setting is off, i
 raises ``moseq2_common.project.OverwriteNeeded`` before saving anything; the
 caller answers by calling again with ``replace_existing``.
 
+``adopt_pca`` copies the PCA of a model fitted before to ``_pca/pca.h5`` with
+its figures, under a record of its own (step ``adopt-pca``) that names the
+source among its inputs and in its notes, and writes the settings it was trained
+with into ``config.yaml``'s ``pca`` section, so Scores and changepoints runs on
+it unchanged. It stops before copying when the source is missing, is this
+project's own PCA, is not a PCA this version can use, or was trained on crops of
+another size than the project's ``crop_size`` (W53).
+
 ``status`` says whether each step's output is up to date with the project, and
 why not; ``train_pca_results`` and ``scores_results`` are what the GUIs draw.
 
@@ -69,14 +79,16 @@ from moseq2_common.options import Options, read_config, read_settings, save_sett
 from moseq2_common.project import Project, StepStatus, check_not_old, settings_files, step_lock
 from moseq2_common.records import Record, read_record, unchanged
 from moseq2_common.report import Reporter, reporting
+from moseq2_common.trained import TrainedModel, missing_pca, own_file, project_of, trained
 from moseq2_pca import steps
 from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read_trained_settings
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing, TrainPCAComputing,
                                 TrainPCAOptions)
 
-__all__ = ["CHANGEPOINTS_EXAMPLE", "PCA_FOLDER", "PROJECT_COMPONENTS_ADVICE", "NoSessionsError", "ScoresResult",
-           "StepStatus", "check_trained_settings", "components_path", "recorded_paths", "scores_and_changepoints",
-           "scores_results", "status", "train_pca", "train_pca_results"]
+__all__ = ["ADOPT_STEP", "CHANGEPOINTS_EXAMPLE", "PCA_FOLDER", "PROJECT_COMPONENTS_ADVICE", "CropSizeError",
+           "NoSessionsError", "NotAPCAError", "ScoresResult", "StepStatus", "adopt_pca", "check_trained_settings",
+           "components_path", "recorded_paths", "scores_and_changepoints", "scores_results", "status", "train_pca",
+           "train_pca_results"]
 
 #: The folder in the project the PCA steps write to, and the files they write there.
 PCA_FOLDER = "_pca"
@@ -293,12 +305,16 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
     project's components (module docstring).
 
     ``settings`` typed for the run are saved first. When ``_pca/pca.h5`` exists and ``overwrite_pca_train`` is
-    off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything is saved).
+    off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything is saved). When Setup
+    names a model fitted before, the step is ``adopt_pca`` on that model's PCA.
     """
     typed = dict(settings or {})
     _check_typed(typed, TRAIN_CLASSES, "Train PCA")
     with reporting(reporter):
         check_not_old(project.folder)
+        named = trained(project)
+        if named is not None:
+            return adopt_pca(project, named, settings=typed, replace_existing=replace_existing)
         opts = _resolve(project, TrainPCAOptions, typed)
         computing = _resolve(project, TrainPCAComputing, typed)
         _check_sessions(project)
@@ -320,6 +336,116 @@ def _train(project, opts, computing, typed, output) -> steps.TrainPCAResult:
                              replace_existing=True)
     _record(project, "components", result.components_file)
     return result
+
+
+#: The step of the record ``adopt_pca`` writes.
+ADOPT_STEP = "adopt-pca"
+
+
+class NotAPCAError(records.StepInputError, ValueError):
+    """The file Setup names as the PCA of a model fitted before is not a PCA this version can use."""
+
+
+class CropSizeError(TrainedSettingsError):
+    """The PCA of a model fitted before was trained on crops of another size than the project's (W53)."""
+
+
+def adopt_pca(project: Project, named: TrainedModel, *, settings: Mapping | None = None,
+              replace_existing: bool | None = None, reporter: Reporter | None = None) -> steps.TrainPCAResult:
+    """Train PCA when Setup names a model fitted before: copy its PCA, ``named.pca``, to ``_pca/pca.h5`` with its
+    figures and record the copy as the project's components (module docstring).
+
+    The checks that stop it run first: the PCA exists (W54), is not this project's own, is a PCA this version
+    can use, and was trained on the project's crop size (W53). ``settings`` typed for the run are then saved, and
+    the settings the PCA was trained with over them. When ``_pca/pca.h5`` exists and ``overwrite_pca_train`` is
+    off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything is saved).
+    """
+    typed = dict(settings or {})
+    _check_typed(typed, TRAIN_CLASSES, "Train PCA")
+    with reporting(reporter):
+        source = Path(named.pca)
+        output = _output(project, COMPONENTS)
+        trained_settings = _check_source(project, source, output)
+        opts = _resolve(project, TrainPCAOptions, typed)
+        if steps.keep_existing(output, opts.overwrite_pca_train, replace_existing, step="train_pca",
+                               option="overwrite_pca_train"):
+            return steps.TrainPCAResult(components_file=None)
+        with step_lock(project, "train-pca"):
+            return _adopt(project, named, source, output, typed, trained_settings)
+
+
+def _check_source(project: Project, source: Path, output: Path) -> dict:
+    """Stop when ``source``, the PCA Setup names, cannot be used in ``project``; the settings it was trained
+    with."""
+    if not source.is_file():
+        raise missing_pca(source)
+    if source.resolve() in (output.resolve(), components_path(project).resolve()):
+        raise own_file(source, "PCA")
+    try:
+        with h5py.File(source, "r") as f:
+            pixels = int(f["components"].shape[1])
+    except (OSError, KeyError, IndexError, TypeError):
+        raise NotAPCAError(
+            f"{source} isn't a PCA: it has no components a MoSeq2 PCA holds.",
+            fix="find `pca.h5` in the `_pca` folder of the project the model was fitted in, and set it as Its PCA "
+                "in Setup (`moseq2 setup --trained-pca PATH`).") from None
+    try:
+        trained_settings = read_trained_settings(str(source))
+    except TrainedSettingsError:
+        raise TrainedSettingsError(
+            f"The PCA at {source} doesn't say which settings it was trained with (filters, height range, "
+            "missing-data PCA), so these recordings can't be scored the way the model's were. It was trained by "
+            "MoSeq2 1.5.0 or earlier.",
+            fix=f"train PCA again in {project_of(source)} and fit its model again with this version, then name "
+                "that model in Setup (`moseq2 setup --trained-model PATH`).") from None
+    crop = (read_config(project.config_file).get("extract") or {}).get("crop_size")
+    if isinstance(crop, (list, tuple)) and len(crop) == 2 and int(crop[0]) * int(crop[1]) != pixels:
+        side = int(round(np.sqrt(pixels)))
+        theirs = f"{side} × {side}" if side * side == pixels else f"{pixels}-pixel"
+        raise CropSizeError(
+            f"The PCA at {source} was trained on {theirs} pixel crops, and this project crops to "
+            f"{int(crop[0])} × {int(crop[1])}.",
+            fix=f"set the crop size to {side} pixels in Extract's More settings (`crop_size` in "
+                f"{project.config_file}) and extract again, so the recordings match the model.")
+    return trained_settings
+
+
+def _adopt(project, named, source, output, typed, trained_settings) -> steps.TrainPCAResult:
+    """``adopt_pca``'s work, once nothing stops it and its lock is held."""
+    import shutil
+
+    _save(project, TRAIN_CLASSES, typed)
+    save_settings(project, TrainPCAOptions, trained_settings)
+    record = records.start_record(ADOPT_STEP, trained_settings,
+                                  [*settings_files(project, session_config=False), str(source)], project=project)
+    record.note("source", str(source))
+    record.note("model", str(named.model))
+    stem = output.with_suffix("")
+    figures = [(figure, suffix) for figure in steps.TRAIN_FIGURES for suffix in (".png", ".pdf")
+               if Path(f"{source.with_suffix('')}{figure}{suffix}").is_file()]
+    record_suffixes = sorted({f"{figure}.yaml" for figure, _ in figures})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with records.atomic_outputs(stem, (".h5", *[f"{f}{s}" for f, s in figures], *record_suffixes)) as temporary:
+        partial = Path(f"{temporary}.h5")
+        shutil.copyfile(source, partial)
+        for figure, suffix in figures:
+            shutil.copyfile(f"{source.with_suffix('')}{figure}{suffix}", f"{temporary}{figure}{suffix}")
+        with h5py.File(partial, "a") as f:
+            arrays = {}
+            f.visititems(lambda name, node: arrays.setdefault(name, node)
+                         if isinstance(node, h5py.Dataset) and not name.startswith("metadata") else None)
+            finished = record.finish({**arrays, "files": [str(output), *[f"{stem}{f}{s}" for f, s in figures]]})
+            records.write_h5_record(f, finished)
+        for suffix in record_suffixes:
+            Path(f"{temporary}{suffix}").write_text(records.record_text(finished))
+    for figure in steps.TRAIN_FIGURES:
+        if not any(name == figure for name, _ in figures):
+            for suffix in (".png", ".pdf", ".yaml"):
+                Path(f"{stem}{figure}{suffix}").unlink(missing_ok=True)
+    _record(project, "components", output)
+    report.current().status(f"Copied the PCA from {project_of(source)} to {output}, and the settings it was "
+                            f"trained with to the pca section of {project.config_file}.")
+    return steps.TrainPCAResult(components_file=output)
 
 
 def scores_and_changepoints(project: Project, *, settings: Mapping | None = None, components_file: str | None = None,
@@ -385,6 +511,15 @@ NO_RECORD = "Out of date: nothing records how {it} made."
 CURRENT_TRAINED = "Up to date: trained on all {n} included recordings, {when}."
 CURRENT_SCORES = "Up to date: computed for all {n} included recordings, {when}."
 TRAINED_AGAIN = "Out of date: Train PCA ran again since they were computed."
+#: Train PCA's status when Setup names a model fitted before, and after it stops naming one (the first two
+#: W56, the rest Claude's drafts, for John).
+CURRENT_ADOPTED = "Up to date: uses the PCA from {project}, copied {when}."
+OTHER_PCA = "Out of date: Setup names a different PCA."
+SOURCE_AGAIN = "Out of date: the PCA from {project} was trained again since it was copied."
+TRAINED_HERE = ("Out of date: it was trained on these recordings, and Setup now says to use the PCA of a model "
+                "fitted before.")
+ADOPTED_IN_LEARN = ("Out of date: it's the PCA from {project}, and Setup now says to learn syllables from these "
+                    "recordings.")
 
 
 def _included(project: Project) -> list[tuple[str, str]]:
@@ -441,24 +576,52 @@ def _sessions_changed(record: Mapping, project: Project, included, since: str, l
     return None
 
 
+def _settings_changed(project: Project, trained_settings: Mapping) -> list[str]:
+    """The ``TRAINED_SETTINGS`` that ``config.yaml`` sets to another value than the components were trained with."""
+    configured = _resolve(project, TrainPCAOptions, {})
+    return [key for key in TRAINED_SETTINGS if not _same(key, trained_settings[key], getattr(configured, key))]
+
+
 def _train_status(project: Project, label) -> StepStatus:
     path = components_path(project)
     if not path.is_file():
         return StepStatus("none", NOT_RUN)
     try:
         record = read_record(path)
-        trained = read_trained_settings(str(path))
+        trained_settings = read_trained_settings(str(path))
     except Exception:  # noqa: BLE001 -- components a person can't tell the making of are out of date
         return StepStatus("stale", NO_RECORD.format(it="it was"))
+    named = trained(project)
+    if named is not None:
+        return _adopted_status(project, named, record, trained_settings)
+    if record.get("step") == ADOPT_STEP:
+        source = (record.get("notes") or {}).get("source") or path
+        return StepStatus("stale", ADOPTED_IN_LEARN.format(project=project_of(source)))
     why = _sessions_changed(record, project, _included(project), "it was trained", label)
     if why is None:
-        configured = _resolve(project, TrainPCAOptions, {})
-        changed = [key for key in TRAINED_SETTINGS if not _same(key, trained[key], getattr(configured, key))]
+        changed = _settings_changed(project, trained_settings)
         if changed:
             why = f"its settings changed since it was trained ({', '.join(changed)})."
     if why is not None:
         return StepStatus("stale", f"Out of date: {why}")
     return StepStatus("current", CURRENT_TRAINED.format(n=len(record["notes"]["sessions"]), when=_when(record)))
+
+
+def _adopted_status(project: Project, named: TrainedModel, record: Mapping, trained_settings: Mapping) -> StepStatus:
+    """Train PCA's status when Setup names a model fitted before: whether the project's components are a copy of
+    its PCA, ``named.pca``, as that PCA is now (by the run that wrote it), with the settings it was trained with."""
+    if record.get("step") != ADOPT_STEP:
+        return StepStatus("stale", TRAINED_HERE)
+    source = (record.get("notes") or {}).get("source")
+    if not source or abspath(source) != abspath(named.pca):
+        return StepStatus("stale", OTHER_PCA)
+    entry = _input_for(record, project, source)
+    if Path(source).is_file() and (entry is None or not unchanged(entry, source)):
+        return StepStatus("stale", SOURCE_AGAIN.format(project=project_of(source)))
+    changed = _settings_changed(project, trained_settings)
+    if changed:
+        return StepStatus("stale", f"Out of date: its settings changed since it was copied ({', '.join(changed)}).")
+    return StepStatus("current", CURRENT_ADOPTED.format(project=project_of(source), when=_when(record)))
 
 
 def _scores_status(project: Project, label) -> StepStatus:
@@ -490,7 +653,9 @@ def status(project: Project, step: str, *, label: Callable[[str], str] | None = 
 
     Train PCA is out of date when the sessions included differ from those its record notes, when an extraction
     is not the one it read (``moseq2_common.records.unchanged``), or when ``config.yaml`` sets one of
-    ``TRAINED_SETTINGS`` to another value. Scores and changepoints waits while Train PCA is not up to date, and is
+    ``TRAINED_SETTINGS`` to another value. When Setup names a model fitted before, it is up to date when the
+    components are a copy of that model's PCA (``adopt_pca``) as the PCA is now, with the settings it was trained
+    with; components copied while Setup names none are out of date. Scores and changepoints waits while Train PCA is not up to date, and is
     out of date when the components it read are not the project's components now, or when its sessions changed as
     Train PCA's can. ``label`` names each session in the text (its key when None).
     """
