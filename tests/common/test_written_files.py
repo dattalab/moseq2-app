@@ -65,10 +65,10 @@ def assert_written_as_a_config(path, tmp_path):
 
 @pytest.mark.parametrize("camera_type", ["k2", "azure"])
 def test_generated_config_is_written_one_setting_per_line(tmp_path, camera_type):
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     config = tmp_path / "config.yaml"
-    generate_config_command(str(config), camera_type=camera_type)
+    generate_config(str(config), camera_type, overwrite=True)
     assert_written_as_a_config(config, tmp_path)
 
 

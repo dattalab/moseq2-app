@@ -49,13 +49,13 @@ def set_pca(project, **settings):
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of two small sessions, trained with ``TRAINED``."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_pca.gui import train_pca_command
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     rng = np.random.default_rng(0)
     for key, folder, uuid, start in SESSIONS:
         path = root / "aggregate_results" / folder

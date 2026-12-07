@@ -8,7 +8,7 @@ when its crop size is not the classifier's, naming both values. A session whose
 cleaning settings equal none of the sets the classifier was trained with gets
 one warning naming the session, each setting that differs, its value in each
 trained set and its value now, and is extracted with the classifier. The
-published classifiers that ``download-flip-file`` fetches carry only their
+published classifiers carry only their
 feature count, which the crop size check reads, and no cleaning settings, so
 their cleaning is not checked.
 
@@ -38,7 +38,7 @@ from moseq2_extract.options import ExtractOptions
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory):
     """A classifier trained on 20 x 20 frames, cleaned with extraction's default settings."""
-    from moseq2_app.steps import train_flip_classifier
+    from moseq2_app.steps import train_flip_classifier_from_files
 
     root = tmp_path_factory.mktemp("flip")
     rng = np.random.default_rng(0)
@@ -51,7 +51,7 @@ def trained(tmp_path_factory):
     index = root / "flip-training-frame-ranges.p"
     with index.open("wb") as f:
         pickle.dump(({"session": str(session)}, {"session": [(False, range(0, 30))]}), f)
-    return str(train_flip_classifier(str(index), str(root / "flip.p")).classifier)
+    return str(train_flip_classifier_from_files(str(index), str(root / "flip.p")).classifier)
 
 
 def settings(**changes):
@@ -70,7 +70,7 @@ def test_a_missing_flip_classifier_is_an_error(tmp_path):
         extract(tmp_path, settings(flip_classifier=str(missing)))
 
     assert str(missing) in str(e.value)
-    assert "download-flip-file" in str(e.value)
+    assert "Setup's Animals setting (`moseq2 setup --animals`)" in str(e.value)
 
 
 def test_a_flip_classifier_that_cannot_be_read_is_an_error(tmp_path):

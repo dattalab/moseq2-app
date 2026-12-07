@@ -31,7 +31,7 @@ from moseq2_common.slurm import job_settings_file
 from moseq2_app.gui.progress import get_session_paths
 from moseq2_app.roi.controller import InteractiveExtractionViewer
 from moseq2_common.yaml import read_yaml, write_config, write_yaml
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 from slurm_fakes import fake_slurm, submitted_lines  # noqa: F401 -- the fixture
 
@@ -90,20 +90,20 @@ def set_config(root, extract=None, computing=None):
 
 
 def project_config(root, camera_type="k2", **extract):
-    """``generate-config``'s ``root/config.yaml``, naming a head/tail classifier so nothing is downloaded."""
-    generate_config_command(str(root / "config.yaml"), camera_type=camera_type)
+    """``generate_config``'s ``root/config.yaml``, naming a head/tail classifier so nothing is downloaded."""
+    generate_config(str(root / "config.yaml"), camera_type, overwrite=True)
     set_config(root, extract={"flip_classifier": str(root / "flip_classifier.npz"), **extract})
     return root / "config.yaml"
 
 
 @pytest.fixture
 def grouped(tmp_path, raw_sessions):
-    """The ``GROUPED`` project, with a config from ``generate-config`` naming the fixture's head/tail
+    """The ``GROUPED`` project, with a config from ``generate_config`` naming the fixture's head/tail
     classifier."""
     root = tmp_path / "project"
     for where, source in GROUPED.items():
         shutil.copytree(Path(raw_sessions) / source, root / where)
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     set_config(root, extract={"flip_classifier": str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")})
     return root
 
@@ -130,7 +130,7 @@ def give_each_session_its_own_noise_tolerance(root):
 
 
 def test_extraction_takes_every_recording_type_by_default(tmp_path, chosen):
-    """With the ``extensions`` ``generate-config`` writes, extraction takes every type
+    """With the ``extensions`` ``generate_config`` writes, extraction takes every type
     ``find_recordings`` knows: ``.dat``, ``.mkv`` (any name), ``.avi`` and ``.tar.gz``."""
     root = tmp_path / "project"
     expected = sorted(str(p) for p in (

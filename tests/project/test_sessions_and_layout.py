@@ -58,12 +58,6 @@ def ok(cli, *args, cwd):
     return result
 
 
-def extract_cli():
-    from moseq2_extract.cli import cli
-
-    return cli
-
-
 def moseq2_cli():
     from moseq2_app.cli import cli
 
@@ -77,7 +71,7 @@ def new_project(root, raw_sessions, recordings=RECORDINGS, *, metadata=True):
     for name in recordings:
         shutil.copytree(raw_sessions / name, root / name,
                         ignore=None if metadata else shutil.ignore_patterns("metadata.json"))
-    ok(extract_cli(), "generate-config", "--output-file", root / "config.yaml", cwd=root)
+    ok(moseq2_cli(), "setup", cwd=root)
     config = read_yaml(str(root / "config.yaml"))
     config["extract"]["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
     write_yaml(config, str(root / "config.yaml"))

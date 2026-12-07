@@ -22,7 +22,7 @@ import pytest
 import moseq2_extract.steps as extract_steps
 from moseq2_app.util import update_config
 from moseq2_common.project import Project
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 from moseq2_common.yaml import read_yaml
 
@@ -69,7 +69,7 @@ def project(tmp_path, raw_sessions):
     root = tmp_path / "project"
     for name in ("saline_example_0", "saline_example_1"):
         shutil.copytree(f"{raw_sessions}/{name}", root / name)
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     return root
 
 
@@ -185,7 +185,7 @@ def _classifier_trained_at(root, config_file):
     import h5py
     import numpy as np
 
-    from moseq2_app.steps import train_flip_classifier
+    from moseq2_app.steps import train_flip_classifier_from_files
 
     root.mkdir()
     rng = np.random.default_rng(0)
@@ -196,8 +196,8 @@ def _classifier_trained_at(root, config_file):
         f["frames"] = frames + rng.integers(0, 5, size=frames.shape, dtype=np.uint8)
     with (root / "flip-training-frame-ranges.p").open("wb") as f:
         pickle.dump(({"session": str(root / "session.h5")}, {"session": [(False, range(0, 30))]}), f)
-    return str(train_flip_classifier(str(root / "flip-training-frame-ranges.p"), str(root / "flip.p"),
-                                     str(config_file)).classifier)
+    return str(train_flip_classifier_from_files(str(root / "flip-training-frame-ranges.p"), str(root / "flip.p"),
+                                                str(config_file)).classifier)
 
 
 def test_the_preview_warns_on_a_filter_the_flip_classifier_was_not_trained_with(project, tmp_path, raw_sessions):

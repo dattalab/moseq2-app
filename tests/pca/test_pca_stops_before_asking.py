@@ -47,11 +47,11 @@ def asked(*prompt):
 @pytest.fixture
 def root(tmp_path):
     """A project folder with its config.yaml and an earlier run's output of every PCA step in ``_pca/``."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     (root / "_pca").mkdir()
     for name in OUTPUTS.values():
         (root / "_pca" / name).write_bytes(EARLIER)

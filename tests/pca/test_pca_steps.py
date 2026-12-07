@@ -132,7 +132,7 @@ def test_the_notebook_functions_call_the_steps(tmp_path, called, options):
 
 
 def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatch, steps, options):
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
     from moseq2_pca.gui import train_pca_command
 
     received = []
@@ -147,7 +147,7 @@ def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatc
     for front_end in ("cli", "notebook"):
         config = tmp_path / front_end / "config.yaml"
         config.parent.mkdir()
-        generate_config_command(str(config), camera_type="k2")
+        generate_config(str(config), "k2", overwrite=True)
         data = read_yaml(str(config))
         data["pca"].update(NOTEBOOK_PCA_SETTINGS)
         write_yaml(data, str(config))
@@ -213,7 +213,7 @@ def test_pca_steps_run_from_a_script_without_a_config_file(tmp_path, extracted, 
 def test_the_dask_cache_defaults_to_the_projects_pca_folder(tmp_path, monkeypatch, steps):
     """Run from another folder on a project's config.yaml, Dask spills into the project's ``_pca/``, decided when
     the step runs; it used to spill into ``_pca/`` in the folder moseq2-pca was imported in."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     from configs import write_bookkeeping, write_session_labels
 
@@ -222,7 +222,7 @@ def test_the_dask_cache_defaults_to_the_projects_pca_folder(tmp_path, monkeypatc
                         lambda input_dir, config_data, *_: received.append(dict(config_data)) or config_data)
     project = tmp_path / "project"
     project.mkdir()
-    generate_config_command(str(project / "config.yaml"), camera_type="k2")
+    generate_config(str(project / "config.yaml"), "k2", overwrite=True)
     write_bookkeeping(project, ["aggregate_results/s0"])
     write_session_labels(project, ["aggregate_results/s0"])
     elsewhere = tmp_path / "elsewhere"

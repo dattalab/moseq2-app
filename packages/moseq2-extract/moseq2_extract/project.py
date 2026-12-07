@@ -49,6 +49,13 @@ Head/tail detection (``head_tail_detection``) is, in order: the classifier
 and camera. ``extract_recording`` extracts one recording in the project, as a
 job does, and ``find_roi`` finds one recording's arena.
 
+``set_up(folder)`` is the Setup step, which ``moseq2 setup`` and the notebook's
+Setup step call: it writes the folder's ``config.yaml`` when there is none,
+making the folder a project, and saves the project's own settings (the camera,
+the animals and the recordings left out). ``recordings_info`` lists every
+recording with its camera and length, and ``head_tail_line`` says which
+head/tail detection extraction will use, as Setup shows them.
+
 ``generate_config`` and ``download_flip_file`` take the project's config file
 rather than a ``Project``, since writing it is what makes a folder a project and
 it may have any name. Both stop on a MoSeq2 1.5.0 project
@@ -66,6 +73,7 @@ import os
 import shlex
 import time
 import urllib.request
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import datetime
@@ -100,14 +108,15 @@ from moseq2_extract.options import (
 from moseq2_extract.recordings import find_recordings, project_keys, session_outputs
 from moseq2_extract.session_config import extract_settings, read_entries, recording_entry, recording_options, \
     save_entry
-from moseq2_extract.setup import project_camera
-from moseq2_extract.util import filter_warnings
+from moseq2_extract.setup import CAMERA_PRESETS, project_camera
+from moseq2_extract.util import camera_for, filter_warnings
 
-__all__ = ["JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE", "STALLED_AFTER", "SUBMITTED_FILE",
-           "TRAINED_FLIP_CLASSIFIER", "ExtractRun", "HeadTail", "HeadTailDownloadError", "PlannedRecording",
-           "RecordingRun", "cluster_runs", "download_flip_file", "ensure_head_tail_detection", "extract",
-           "extract_recording", "find_roi", "follow", "generate_config", "head_tail_detection",
-           "included_recordings", "plan", "run_job", "stop"]
+__all__ = ["AZURE_NOTE", "DOWNLOAD_LINE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE",
+           "SETTING_LINE", "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun",
+           "HeadTail", "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
+           "detection_line", "download_flip_file", "ensure_head_tail_detection", "extract", "extract_recording",
+           "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line", "included_recordings",
+           "plan", "published_classifier", "recording_keys", "recordings_info", "run_job", "set_up", "stop"]
 
 #: The head/tail classifier trained in a project (the flip-classifier notebook), in the project folder.
 TRAINED_FLIP_CLASSIFIER = "flip_classifier_trained.pkl"
@@ -170,6 +179,10 @@ class HeadTailDownloadError(ExpectedError):
     """The published head/tail classifier could not be downloaded."""
 
 
+#: What a step says while it downloads the published head/tail classifier, the first time one is needed.
+DOWNLOAD_LINE = "Getting head/tail detection for {label} (first time only)…"
+
+
 def head_tail_detection(project: Project) -> HeadTail:
     """The head/tail detection ``project``'s extractions use; nothing is downloaded.
 
@@ -188,13 +201,66 @@ def head_tail_detection(project: Project) -> HeadTail:
     trained = Path(project.folder) / TRAINED_FLIP_CLASSIFIER
     if trained.is_file():
         return HeadTail("trained", trained, "your trained classifier")
-    settings = ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions, stage_classes=())
-                                      if Path(project.config_file).is_file() else {})
+    camera, animals = _camera_and_animals(project)
+    url = steps.FLIP_CLASSIFIERS[published_classifier(camera, animals)]
+    return HeadTail("published", Path(project.folder) / basename(url), _DETECTS[animals], url)
+
+
+def published_classifier(camera: str, animals: str) -> str:
+    """The published head/tail classifier for ``camera`` (``kinect`` or ``azure``; ``k2`` and ``realsense`` count
+    as ``kinect``) and ``animals``: its name in ``moseq2_extract.steps.FLIP_CLASSIFIERS``."""
+    return _PUBLISHED[({"k2": "kinect", "realsense": "kinect"}.get(camera, camera), animals)]
+
+
+def _project_settings(project: Project) -> ProjectOptions:
+    """The project's own settings (``config.yaml``'s top level); their defaults without a ``config.yaml``."""
+    return ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions, stage_classes=())
+                                  if Path(project.config_file).is_file() else {})
+
+
+def _camera_and_animals(project: Project) -> tuple[str, str]:
+    """The camera head/tail detection is picked for (``kinect`` or ``azure``: ``camera_type``, or the camera the
+    recordings show when that is ``auto``) and the project's ``animals``."""
+    settings = _project_settings(project)
     camera = {"k2": "kinect", "realsense": "kinect"}.get(settings.camera_type, settings.camera_type)
     if camera == "auto":
         camera = project_camera(project.folder)
-    url = steps.FLIP_CLASSIFIERS[_PUBLISHED[(camera, settings.animals)]]
-    return HeadTail("published", Path(project.folder) / basename(url), _DETECTS[settings.animals], url)
+    return camera, settings.animals
+
+
+#: The animals with implants, which have no head/tail detection of their own for an Azure camera.
+IMPLANTS = ("fiber", "inscopix")
+
+#: Head/tail detection's line when the project's trained classifier is used in place of the Animals choice (W19).
+TRAINED_LINE = "Head/tail detection: your trained classifier, used in place of the Animals choice."
+
+#: Head/tail detection's line when ``extract.flip_classifier`` names the classifier.
+SETTING_LINE = ("Head/tail detection: the classifier the extraction settings name, used in place of the Animals "
+                "choice.")
+
+#: What Setup says of implant animals on an Azure camera, for which no classifier of their own is published.
+AZURE_NOTE = ("There's no version of this for Azure Kinect or Orbbec Femto cameras yet, so MoSeq2 would use the "
+              "one for adult C57 mice.")
+
+
+def detection_line(animals: str) -> str:
+    """Head/tail detection's line for the published classifier of ``animals``."""
+    return f"Head/tail detection: {_DETECTS[animals]}."
+
+
+def head_tail_line(project: Project) -> str:
+    """What Setup says about ``project``'s head/tail detection: the trained classifier or the setting used in place
+    of the Animals choice; for implant animals on an Azure camera, that there is no version for that camera
+    (``AZURE_NOTE``); else the animals the published classifier detects."""
+    detection = head_tail_detection(project)
+    if detection.source == "trained":
+        return TRAINED_LINE
+    if detection.source == "setting":
+        return SETTING_LINE
+    camera, animals = _camera_and_animals(project)
+    if camera == "azure" and animals in IMPLANTS:
+        return AZURE_NOTE
+    return detection_line(animals)
 
 
 def ensure_head_tail_detection(project: Project, *, reporter: Reporter | None = None) -> HeadTail:
@@ -204,7 +270,7 @@ def ensure_head_tail_detection(project: Project, *, reporter: Reporter | None = 
         detection = head_tail_detection(project)
         if detection.source != "published" or detection.path.is_file():
             return detection
-        reporter.status(f"Getting head/tail detection for {detection.label} (first time only)…")
+        reporter.status(DOWNLOAD_LINE.format(label=detection.label))
         partial = detection.path.with_name(f".{detection.path.name}.partial")
         try:
             urllib.request.urlretrieve(detection.url, partial)
@@ -268,8 +334,11 @@ def _recordings(project: Project, search=None) -> list[tuple[str, Path]]:
 
 
 def _search(project: Project):
-    opts = RecordingsOptions.resolve(read_settings(project.config_file, RecordingsOptions,
-                                                   stage_classes=EXTRACT_STAGE))
+    """The recordings in the project folder, found as ``RecordingsOptions`` says (its defaults before the project
+    has a ``config.yaml``)."""
+    config = read_settings(project.config_file, RecordingsOptions, stage_classes=EXTRACT_STAGE) \
+        if Path(project.config_file).is_file() else {}
+    opts = RecordingsOptions.resolve(config)
     return find_recordings(str(project.folder), extensions=opts.extensions, max_depth=opts.max_depth)
 
 
@@ -1029,14 +1098,28 @@ def _run_job(job_file):
 # ------------------------------------------------------------------------------- one recording
 
 
+def _full_path(project: Project, name: str | os.PathLike) -> str:
+    """The full path of a recording named by its path from the working folder or by its path in the project (its
+    session key), as ``extract`` reads the recordings named to it: a relative ``name`` that is no file from the
+    working folder but is one in the project folder is the project's."""
+    path = Path(name)
+    if not path.is_absolute() and not path.exists() and (Path(project.folder) / path).exists():
+        return abspath(Path(project.folder) / path)
+    return abspath(path)
+
+
 def find_roi(project: Project, input_file: str, opts: RoiOptions, *,
              output_dir: str | None = None, reporter: Reporter | None = None) -> steps.FindRoiResult:
     """Find the arena and background of ``input_file`` in ``project``; write the background and arena images.
 
-    They go into ``output_dir`` when given, else into the recording's session folder in the project's
-    ``aggregate_results/``, where ``extract`` writes its outputs. The record lists the recording, then the
-    project's ``config.yaml`` and ``session_config.yaml``.
+    ``input_file`` is the recording's path from the working folder, or its path in the project (its session
+    key); the file layer is given its full path. The images go into ``output_dir`` when given, else into the
+    recording's session folder in the project's ``aggregate_results/``, where ``extract`` writes its outputs.
+    The record lists the recording, then the project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2
+    1.5.0 project stops with ``OldProjectError`` before anything is written.
     """
+    check_not_old(project.folder)
+    input_file = _full_path(project, input_file)
     record = start_record("find-roi", opts, [input_file, *settings_files(project)], project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)
@@ -1063,6 +1146,97 @@ def extract_recording(project: Project, input_file: str, opts: ExtractOptions, *
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)
     return steps.extract(input_file, output_dir, opts, uuid=_session_uuid(project, input_file), record=record,
                          reporter=reporter)
+
+
+# ------------------------------------------------------------------------------- Setup
+
+
+@dataclass(frozen=True)
+class RecordingInfo:
+    """One recording of a project, as Setup lists it."""
+
+    #: The session key: the recording's path in the project.
+    key: str
+    #: The camera the recording shows (``kinect``, ``azure`` or ``realsense``); None when it cannot be told.
+    camera: str | None
+    #: About how long the recording is, in minutes; None when it cannot be measured.
+    minutes: float | None
+
+
+def recordings_info(project: Project) -> list[RecordingInfo]:
+    """Every recording of ``project``, included or left out, by key, with its camera and length.
+
+    The recordings are those extraction covers (``included_recordings``) and those ``exclude`` leaves out; a
+    recording whose extraction is kept after the recording was deleted has neither camera nor length. Nothing is
+    written, and ``config.yaml`` is not needed.
+    """
+    out = []
+    for key, recording in _recordings(project):
+        if not recording.exists():
+            out.append(RecordingInfo(key, None, None))
+            continue
+        try:
+            minutes = recording_seconds(recording) / 60
+        except Exception:  # noqa: BLE001 -- a recording that cannot be measured shows no length
+            minutes = None
+        out.append(RecordingInfo(key, _recording_camera(recording), minutes))
+    return out
+
+
+def _recording_camera(recording: Path) -> str | None:
+    """The camera ``recording`` shows, as extraction tells it with ``camera_type: auto``."""
+    if str(recording).endswith((".tar.gz", ".tgz")):
+        return "kinect"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return camera_for({"camera_type": "auto"}, str(recording))
+    except Exception:  # noqa: BLE001 -- a recording that cannot be read shows no camera
+        return None
+
+
+def recording_keys(project: Project, names: Sequence[str]) -> list[str]:
+    """The session keys of the recordings ``names`` (each a key, or a recording's path from the working folder).
+
+    A name that is no recording of ``project`` raises ``ExpectedError`` saying which recordings the project has
+    (W26).
+    """
+    known = [key for key, _ in _recordings(project)]
+    keys = []
+    for name in names:
+        key = str(name) if str(name) in known else _key(project, name)
+        if key not in known:
+            raise ExpectedError(f"{name} is not a recording in this project. Its recordings are: "
+                                f"{', '.join(known) or 'none'}.")
+        keys.append(key)
+    return keys
+
+
+def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Project:
+    """Start or update the project in ``folder`` (the Setup step): write its ``config.yaml`` when it has none,
+    then save ``settings``, ``ProjectOptions`` settings, at its top level.
+
+    A new ``config.yaml`` is written by ``generate_config`` for the camera ``settings`` names (``auto`` when it
+    names none, or one with no preset), so it holds that camera's preset settings. ``settings["exclude"]`` is the
+    whole list of recordings left out, by session key; one that is no recording of the project, unless it was
+    left out already, stops the step before anything is written (``recording_keys``). A folder holding a 1.5.0
+    project stops with ``OldProjectError``. Nothing else is written, and nothing is downloaded.
+    """
+    project = Project.at(Path(folder))
+    check_not_old(project.folder)
+    settings = dict(settings or {})
+    ProjectOptions.resolve(explicit=settings)
+    if "exclude" in settings:
+        before = set(read_exclude(project))
+        named = [str(name) for name in settings["exclude"]]
+        new = [name for name in named if name not in before]
+        keys = dict(zip(new, recording_keys(project, new)))
+        settings["exclude"] = list(dict.fromkeys(keys.get(name, name) for name in named))
+    if not Path(project.config_file).is_file():
+        camera = settings.get("camera_type", "auto")
+        generate_config(str(project.config_file), camera if camera in CAMERA_PRESETS else "auto", overwrite=False)
+    save_settings(project, ProjectOptions, settings)
+    return project
 
 
 # ------------------------------------------------------------------------------- the config file

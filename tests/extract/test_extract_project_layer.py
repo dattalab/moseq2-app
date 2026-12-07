@@ -153,22 +153,19 @@ def test_find_roi_in_a_project_writes_into_the_session_folder_and_records_the_pr
     assert project.bookkeeping_file.read_bytes() == bookkeeping_bytes
 
 
-def test_find_roi_with_a_relative_config_file_writes_where_it_did(project, monkeypatch):
-    """``find-roi session/depth.avi --config-file config.yaml`` from the project folder makes the project folder
-    ``.``, so the session folder is the relative ``aggregate_results/<session>``, which ``get_roi_wrapper`` joins
-    under the recording's folder. That is dattalab/moseq2-app#518; this pins where the images go until it is
-    fixed."""
-    import moseq2_extract.cli as extract_cli
+def test_find_roi_resolves_the_recording_against_the_project_folder(project, tmp_path, monkeypatch):
+    """With the working folder elsewhere, a recording named by its path in the project (its session key)
+    reaches the file layer as its full path in the project, and the images go into its session folder."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
 
-    monkeypatch.chdir(project.folder)
-    result = CliRunner().invoke(extract_cli.cli, ["find-roi", KEY, "--config-file", "config.yaml"],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    result = call(project, KEY, resolved(project, project.folder / KEY))
 
-    written = project.folder / SESSION / "aggregate_results" / SESSION
-    assert (written / "roi_00.tiff").is_file()
-    assert (written / "bground.tiff").is_file()
-    assert not (project.folder / "aggregate_results").exists()
+    folder = session_outputs(project, KEY).folder
+    assert result.roi_files == [folder / "roi_00.tiff"]
+    assert read_record(folder / "roi_00.tiff")["inputs"][0]["path"] == str(project.folder / KEY)
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_extract_in_a_project_keeps_the_listed_uuid_and_records_the_project(project, monkeypatch):
@@ -342,25 +339,3 @@ def test_download_flip_file_names_the_classifier_in_config_yaml(project, downloa
     config = read_yaml(str(project.config_file))
     assert config["extract"]["flip_classifier"] == str(expected)
     assert "flip_classifier" not in config
-
-
-def test_download_flip_file_on_the_command_line_asks_as_before(project, monkeypatch, downloads):
-    """``download-flip-file`` lists the classifiers, asks until it gets a listed number, downloads that one
-    into the working folder and names it in ``config.yaml``."""
-    import moseq2_extract.cli as extract_cli
-
-    monkeypatch.chdir(project.folder)
-    here = os.getcwd()
-    expected = os.path.join(here, FLIP_LIST[1][1])
-
-    result = CliRunner().invoke(extract_cli.cli, ["download-flip-file"], input="x\n7\n1\n", catch_exceptions=False)
-
-    assert result.exit_code == 0, result.output
-    assert result.output == (
-        "".join(f"[{index}] {label} ---> {FLIP_BASE + name}\n" for index, (label, name) in enumerate(FLIP_LIST))
-        + "Enter a selection Please enter a valid number listed above\n"
-        + "Enter a selection Please enter a valid number listed above\n"
-        + f"Enter a selection Successfully downloaded flip file to {expected}\n"
-    )
-    assert downloads == [(FLIP_BASE + FLIP_LIST[1][1], expected)]
-    assert read_yaml(str(project.config_file))["extract"]["flip_classifier"] == expected
