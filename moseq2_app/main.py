@@ -137,14 +137,19 @@ def view_extraction(extractions, default=0):
     return extractions
 
 @filter_warnings
-def preview_extractions(input_dir, flipped=False):
+def preview_extractions(input_dir=None, flipped=False):
     """
     launch a dynamic video loader that displays extraction session mp4s.
 
     Args:
-    input_dir (str): Path to parent directory containing extracted sessions folders
+    input_dir (str): the project folder, or a folder holding extracted sessions' folders; None for the project
+        the notebook works in, its working folder (``moseq2_app.flip.train.notebook_project``).
     flipped (bool): indicates whether to show corrected flip videos
     """
+    if input_dir is None:
+        from moseq2_app.flip.train import notebook_project
+
+        input_dir = str(notebook_project().folder)
     output_notebook()
     viewer = InteractiveExtractionViewer(data_path=input_dir, flipped=flipped)
 

@@ -9,14 +9,16 @@ from tqdm import tqdm
 import numpy as np
 from datetime import datetime
 from pathlib import Path
+from moseq2_common.bookkeeping import load, session_h5
 from moseq2_common.records import RECORD_ATTRIBUTE, fingerprint, record_text
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.yaml import read_yaml
 from collections import defaultdict
 from moseq2_extract.extract.proc import get_flips
+from moseq2_extract.helpers.wrappers import FlipClassifierMissingError
 from moseq2_extract.util import gen_batch_sequence
 from moseq2_common.video import write_frames_preview
-from moseq2_app.flip.train import SAVE_AND_RETRAIN
+from moseq2_app.flip.train import SAVE_AND_RETRAIN, default_classifier_path, notebook_project
 from moseq2_app.labels import (FLIP_LABELS_STEP, STOP, WIPE, labelled_in, remove_labels, save_record, stale,
                                stale_labels_message, stopped_message)
 
@@ -74,8 +76,9 @@ def _note_flip_correction(f, clf_path, settings):
     f.attrs[RECORD_ATTRIBUTE] = record_text(record)
 
 
-def _find_extractions(data_path: str):
-    files = Path(data_path).glob('**/*.h5')
+def _named(files):
+    """The finished extractions among ``files``, by the name the widget lists each under: its file name, or its
+    folder's name and file name when two share a file name."""
     files = sorted(f for f in files if _extraction_complete(f))
     if len(set([f.name for f in files])) < len(files):
         files = {f.parent.name + '/' + f.name: f for f in files}
@@ -84,10 +87,34 @@ def _find_extractions(data_path: str):
     return files
 
 
+def _find_extractions(data_path: str):
+    return _named(Path(data_path).glob('**/*.h5'))
+
+
+def _project_extractions(project):
+    """The finished extractions of the sessions ``project``'s moseq2-project.yaml lists."""
+    return _named(session_h5(project, session) for session in load(project).sessions.values() if session.folder)
+
+
 class FlipClassifierWidget:
-    def __init__(self, data_path: str):
-        self.data_path = Path(data_path)
-        self.sessions = _find_extractions(data_path)
+    def __init__(self, data_path: str | None = None):
+        """The labeling widget, on a folder's finished extractions or the project's.
+
+        Args:
+        data_path (str): a folder holding finished extractions (``.h5``, in it or below it); None for the
+            extractions of the sessions the project's moseq2-project.yaml lists, the project being the working
+            folder (``moseq2_app.flip.train.notebook_project``). The labels are saved in the project folder, or
+            beside the folder given (``training_data_path``).
+        """
+        self.project = notebook_project() if data_path is None else None
+        self.data_path = None if data_path is None else Path(data_path)
+        self.sessions = _project_extractions(self.project) if data_path is None else _find_extractions(data_path)
+        if len(self.sessions) == 0 and data_path is None:
+            raise ValueError(
+                f"There are no finished extractions to label in the project in {self.project.folder}. Extract "
+                "its recordings first, with the MoSeq2 pipeline notebook's Extract step (or `moseq2 extract` in "
+                "the project folder), then run this cell again."
+            )
         if len(self.sessions) == 0:
             raise ValueError(
                 f"No completed extractions found in '{data_path}'. "
@@ -209,12 +236,17 @@ class FlipClassifierWidget:
                 f'saved from {saved_paths.get(session, "an unrecorded path")}'
                 for session, ranges in missing.items()
             )
+            if self.data_path is None:
+                where = "among this project's finished extractions"
+                keep = 'open this notebook from the project folder that holds those extractions'
+            else:
+                where = f'in {self.data_path}'
+                keep = 'set input_dir to the folder that holds those extractions'
             print(
-                f'{path} holds labeled frame ranges for extractions that are not in {self.data_path}:\n'
+                f'{path} holds labeled frame ranges for extractions that are not {where}:\n'
                 f'{listed}\n'
                 'They are not shown, and saving the labels removes them from the file. To keep them, '
-                'do not save; set input_dir to the folder that holds those extractions and run the '
-                'cells again.'
+                f'do not save; {keep} and run the cells again.'
             )
             self.mark_unsaved()
 
@@ -382,19 +414,29 @@ class FlipClassifierWidget:
         save_record(self.training_data_path, FLIP_LABELS_STEP, labelled)
         self.mark_saved()
             
-    def apply_flip_classifier(self, clf_path, chunk_size=4000, chunk_overlap=0,
+    def apply_flip_classifier(self, clf_path=None, chunk_size=4000, chunk_overlap=0,
                               smoothing=51, frame_path='frames', fps=None,
                               write_movie=False, verbose=True):
         """
         Apply a trained flip classifier on previously extracted data to flip the mice to the correct orientation.
     
         Args:
+        clf_path (str): the classifier to apply; None for the project's trained classifier
+            (``moseq2_app.flip.train.default_classifier_path``), which stops before any frame changes when the
+            project has none. The project is the one the widget shows, or the working folder's.
         chunk_size (int): size of frame chunks to process in batches.
         chunk_overlap (int): number of frames to overlap between chunks to improve classification precision between chunks.
         smoothing (int): kernel size of the applied median filter on the flip classifier results
         fps (float): the flipped preview movie's frame rate; None for each session's own (``/metadata/fps``).
         verbose (bool): displays the tqdm progress bars for each session.
         """
+        if clf_path is None:
+            clf_path = str(default_classifier_path(self.project if self.project is not None else notebook_project()))
+            if not Path(clf_path).is_file():
+                raise FlipClassifierMissingError(
+                    f"There's no trained classifier in this project yet: {clf_path} does not exist. Train one with "
+                    "the training cell above first, or pass the classifier to apply as clf_path."
+                )
         video_pipe = None
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', UserWarning)
@@ -474,4 +516,6 @@ class FlipClassifierWidget:
 
     @property
     def training_data_path(self):
-        return str(self.data_path.parent / 'flip-training-frame-ranges.p')
+        """Where the labels are saved: in the project folder, or beside the folder the widget was given."""
+        folder = Path(self.project.folder) if self.data_path is None else self.data_path.parent
+        return str(folder / 'flip-training-frame-ranges.p')
