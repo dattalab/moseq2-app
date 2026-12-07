@@ -394,6 +394,21 @@ def compared_settings(opts: CrowdMovieOptions) -> dict:
     return {name: value for name, value in _as_recorded(opts.as_dict()).items() if name not in NOT_COMPARED}
 
 
+def _recorded(entries: Sequence[Mapping], path: str | os.PathLike) -> Mapping | None:
+    """The entry of a record's inputs for the file at ``path``: the one recorded at that path, else the one whose
+    path in its project (``relative_path``) ``path`` ends with, as in a project copied or moved since."""
+    absolute = os.path.abspath(path)
+    for entry in entries:
+        if entry.get("path") == absolute:
+            return entry
+    posix = Path(absolute).as_posix()
+    for entry in entries:
+        relative = entry.get("relative_path")
+        if relative and posix.endswith(f"/{relative}"):
+            return entry
+    return None
+
+
 def crowd_movies_out_of_date(output_dir: str | os.PathLike, model_file: str | os.PathLike,
                              extractions: Sequence[str | os.PathLike], scores_file: str | os.PathLike,
                              opts: CrowdMovieOptions, *, groups: Mapping[str, str] | None = None) -> list[str]:
@@ -401,29 +416,32 @@ def crowd_movies_out_of_date(output_dir: str | os.PathLike, model_file: str | os
     and ``opts``; an empty list when they can.
 
     The folder's record (``crowd_movies.yaml`` beside it) names what the movies were rendered from: the model with
-    the run that fit it, the scores, the extractions and the settings. A file is matched by its path, and by the
-    run that wrote it or its content (``unchanged``), never by file time. The groups count only when the movies
-    are rendered per group (``separate_by: groups``), against the record's ``movie_groups``.
+    the run that fit it, the scores, the extractions and the settings. A file is matched by its path, or by its
+    path in the project for a project copied or moved since, and then by the run that wrote it or its content
+    (``unchanged``), never by file time. The groups count only when the movies are rendered per group
+    (``separate_by: groups``), against the record's ``movie_groups``.
     """
     try:
         record = read_record(output_dir)
     except FileNotFoundError:
         return ["there is no record of what they were rendered from"]
-    inputs = {entry.get("path"): entry for entry in record.get("inputs") or [] if isinstance(entry, Mapping)}
-    model, scores = os.path.abspath(model_file), os.path.abspath(scores_file)
+    entries = [entry for entry in record.get("inputs") or [] if isinstance(entry, Mapping)]
     reasons = []
-    if model not in inputs or not unchanged(inputs[model], model_file):
+    model, scores = _recorded(entries, model_file), _recorded(entries, scores_file)
+    if model is None or not unchanged(model, model_file):
         reasons.append("the model changed since they were made")
-    if scores not in inputs or not unchanged(inputs[scores], scores_file):
+    if scores is None or not unchanged(scores, scores_file):
         reasons.append("the PC scores changed since they were made")
     recorded, current = record.get("options") or {}, compared_settings(opts)
     changed = sorted(name for name in set(recorded) | set(current)
                      if name not in NOT_COMPARED and recorded.get(name) != current.get(name))
     if changed:
         reasons.append(f"the crowd_movies settings changed: {', '.join(changed)}")
-    expected = {os.path.abspath(h5) for h5 in extractions}
-    if set(inputs) - {model, scores} != expected or not all(unchanged(inputs[h5], h5) for h5 in expected):
-        reasons.append("the recordings changed")
+    sessions = [(_recorded(entries, h5), h5) for h5 in extractions]
+    others = [entry for entry in entries if entry is not model and entry is not scores]
+    if any(entry is None or not unchanged(entry, h5) for entry, h5 in sessions) \
+            or sorted(map(id, others)) != sorted(id(entry) for entry, _ in sessions):
+        reasons.append("the sessions changed")
     elif opts.separate_by == "groups":
         now = {entry["uuid"]: entry["group"] for entry in recordings(extractions, None, groups)["files"]}
         if (record.get("notes") or {}).get("movie_groups") != now:

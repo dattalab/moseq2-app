@@ -22,6 +22,7 @@ from moseq2_app.flip.train import (create_training_dataset, default_classifier_p
                                    session_cleaning, train_classifier, training_settings)
 from moseq2_common.records import check_inputs, start_record, write_record
 from moseq2_viz import steps as viz_steps
+from moseq2_viz.labels import index_project
 from moseq2_viz.options import CrowdMovieOptions
 
 
@@ -61,10 +62,16 @@ def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, o
 
     Returns:
     (dict): the movies written, ``{"all": [...]}`` or one list per group or session.
+
+    The folder's record names the project ``index`` was read from, so each input carries its path in the project
+    and the movies are reused in a copy of it (``crowd_movies_out_of_date``).
     """
     extractions, scores, groups = index_inputs(index)
-    return viz_steps.make_crowd_movies(model_path, extractions, scores, crowd_movie_dir,
-                                       syllable_movie_options(opts, syllables), groups=groups).movies
+    movie_opts = syllable_movie_options(opts, syllables)
+    inputs = [path for path in (model_path, scores, *extractions) if path]
+    record = start_record("make-crowd-movies", movie_opts, inputs, project=index_project(index))
+    return viz_steps.make_crowd_movies(model_path, extractions, scores, crowd_movie_dir, movie_opts, groups=groups,
+                                       record=record).movies
 
 
 @dataclass(frozen=True)
