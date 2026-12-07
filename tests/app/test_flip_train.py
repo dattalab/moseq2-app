@@ -1,9 +1,9 @@
 """Building the flip classifier's training set.
 
 The Flip-Classifier-Training notebook hands the frame ranges a user labeled
-to ``moseq2_app.steps.train_flip_classifier``, whose ``create_training_dataset``
-assembles them into one array, reports its shape and size, and saves it for
-training. The suite walks neither that
+to ``moseq2_app.steps.train_flip_classifier``, run in the project folder, whose
+``create_training_dataset`` assembles them into one array, reports its shape and
+size, and saves it for training. The suite walks neither that
 notebook nor this module, so the function is tested here directly.
 """
 
@@ -188,7 +188,8 @@ def test_training_cleans_each_session_with_its_own_settings(flip_project, monkey
     monkeypatch.setattr(train, "train_classifier", lambda *a, **kw: None)
     monkeypatch.setattr(train, "save_classifier", lambda *a, **kw: None)
 
-    train_flip_classifier(str(index), str(tmp_path / "flip.p"), str(root / "config.yaml"))
+    monkeypatch.chdir(root)
+    train_flip_classifier(str(index), out_path=str(tmp_path / "flip.p"))
 
     assert sorted(calls) == [((3,), 10), ((5,), 10)]
 
@@ -205,7 +206,8 @@ def test_training_warns_when_a_session_was_extracted_with_other_cleaning_setting
     monkeypatch.setattr(train, "train_classifier", lambda *a, **kw: None)
     monkeypatch.setattr(train, "save_classifier", lambda *a, **kw: None)
 
-    train_flip_classifier(str(index), str(tmp_path / "flip.p"), str(root / "config.yaml"))
+    monkeypatch.chdir(root)
+    train_flip_classifier(str(index), out_path=str(tmp_path / "flip.p"))
 
     out = capsys.readouterr().out
     assert "session_b" in out
@@ -247,7 +249,8 @@ def test_a_sessions_recording_is_found_through_the_bookkeeping_file(tmp_path, mo
     monkeypatch.setattr(train, "train_classifier", lambda *a, **kw: None)
     monkeypatch.setattr(train, "save_classifier", lambda *a, **kw: None)
 
-    train_flip_classifier(str(index), str(tmp_path / "flip.p"), str(root / "config.yaml"))
+    monkeypatch.chdir(root)
+    train_flip_classifier(str(index), out_path=str(tmp_path / "flip.p"))
 
     assert sorted(calls) == [((3,), 10), ((5,), 10)]
 
@@ -263,7 +266,8 @@ def test_a_labeled_session_the_project_does_not_list_is_named(flip_project, monk
     monkeypatch.setattr(train, "train_classifier", lambda *a, **kw: None)
     monkeypatch.setattr(train, "save_classifier", lambda *a, **kw: None)
 
-    train_flip_classifier(str(index), str(tmp_path / "flip.p"), str(root / "config.yaml"))
+    monkeypatch.chdir(root)
+    train_flip_classifier(str(index), out_path=str(tmp_path / "flip.p"))
 
     out = capsys.readouterr().out
     assert str(root / "aggregate_results" / "session_b" / "results.h5") in out

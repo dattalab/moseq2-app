@@ -1,13 +1,6 @@
 moseq2\_extract package
 =======================================
 
-CLI Module
-------------------------------------------
-
-.. click:: moseq2_extract.cli:cli
-    :prog: moseq2-extract
-    :show-nested:
-
 General Utilities Module
 -------------------------------------------
 

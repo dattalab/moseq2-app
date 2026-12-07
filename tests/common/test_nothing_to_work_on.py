@@ -57,15 +57,18 @@ def check(empty, program, args, expected):
     assert written(empty) == []
 
 
-# ---------------------------------------------------------------- moseq2 (extraction and the video utilities)
+# ---------------------------------------------------------------- moseq2
 
 MOSEQ2 = [
     (["extract"], ["`moseq2 extract` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
     (["standalone", "extract"], ["Name at least one recording", "--files-from"]),
+    (["find-roi"], ["RECORDING", "depth recording", "session_1/depth.avi"]),
+    (["standalone", "find-roi"], ["Name at least one recording", "--files-from"]),
     (["standalone", "convert-raw-to-avi"], ["INPUT_FILE", "depth.dat"]),
     (["standalone", "copy-slice"], ["INPUT_FILE", "depth recording"]),
     (["standalone", "generate-config"], ["OUTPUT", "settings file", "config.yaml's shape"]),
     (["standalone", "download-flip-classifier"], ["OUTPUT_DIR", "head/tail classifier"]),
+    (["print-record"], ["OUTPUT", "aggregate_results", "session key"]),
     (["train-pca"], ["`moseq2 train-pca` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
     (["scores-and-changepoints"], ["`moseq2 scores-and-changepoints` runs in a project folder",
                                    "{folder} has no config.yaml", "moseq2 setup"]),
@@ -78,19 +81,6 @@ MOSEQ2 = [
 @pytest.mark.parametrize("args, expected", MOSEQ2, ids=[" ".join(a) for a, _ in MOSEQ2])
 def test_moseq2_commands_with_nothing_to_work_on_say_where_they_looked(empty, args, expected):
     check(empty, "app", args, expected)
-
-
-# ---------------------------------------------------------------- moseq2-extract (and print-record)
-
-EXTRACT = [
-    ("find-roi", [], ["INPUT_FILE", "depth recording", "session_1/depth.avi"]),
-    ("print-record", [], ["OUTPUT", "aggregate_results", "session key"]),
-]
-
-
-@pytest.mark.parametrize("command, args, expected", EXTRACT, ids=[" ".join([c, *a]) for c, a, _ in EXTRACT])
-def test_extract_commands_with_nothing_to_work_on_say_where_they_looked(empty, command, args, expected):
-    check(empty, "extract", [command, *args], expected)
 
 
 def test_standalone_scores_without_components_say_which_option_takes_them(empty):

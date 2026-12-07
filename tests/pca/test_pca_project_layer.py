@@ -42,7 +42,7 @@ ZEBRA, YAK, XERUS = (key for key, *_ in SESSIONS)
 READ = [XERUS, ZEBRA]
 READ_FOLDERS = ["c_recorded_first", "a_recorded_last"]
 
-EXCLUDE_LINE = f"Leaving out the 1 sessions under exclude in config.yaml: {YAK}."
+EXCLUDE_LINE = f"Leaving out the 1 sessions unticked in Setup's recording list: {YAK}."
 
 
 def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:

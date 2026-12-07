@@ -65,9 +65,6 @@ docs = [
     "sphinx-rtd-theme",
 ]
 
-[project.scripts]
-moseq2-extract = "moseq2_extract.cli:cli"
-
 [build-system]
 requires = ["pdm-backend"]
 build-backend = "pdm.backend"

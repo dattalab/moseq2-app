@@ -23,6 +23,7 @@ from moseq2_extract.helpers.wrappers import (
     floor_depth_and_background,
     validate_flip_classifier,
 )
+from moseq2_extract.project import head_tail_detection
 from moseq2_common.project import Project, session_key
 from moseq2_extract.session_config import (
     arena_settings,
@@ -47,7 +48,7 @@ _hover_dict = {
 
 class ArenaMaskWidget:
 
-    def __init__(self, project_folder, skip_extracted=True, max_depth=DEFAULT_MAX_DEPTH) -> None:
+    def __init__(self, project_folder, skip_extracted=True, max_depth=DEFAULT_MAX_DEPTH, head_tail=None) -> None:
         """initialize arena mask widget
 
         Opening the tool writes nothing. A recording with an entry in the project's
@@ -55,16 +56,23 @@ class ArenaMaskWidget:
         ``extract`` section; a recording without one shows config.yaml's, with the
         camera's formats detected from the file (``detect_and_set_camera_parameters``).
         Saving a recording writes its entry, and only its entry (``save_session_parameters``).
+        The extraction preview orients the mouse with the project's head/tail detection,
+        as extraction does (``compute_extraction``).
 
         Args:
             project_folder (str): the project folder, holding config.yaml.
             skip_extracted (bool, optional): leave out recordings already extracted. Defaults to True.
             max_depth (int, optional): how many folders below project_folder to search for
                 recordings. Defaults to 5.
+            head_tail (callable, optional): returns the project's head/tail detection
+                (``moseq2_extract.project.HeadTail``) when a preview needs it. Defaults to
+                ``moseq2_extract.project.head_tail_detection`` on the project, which downloads
+                nothing; the notebook's Arena tool passes one that waits for its download.
         """
         self.backgrounds = {}
         self.extracts = {}
         self.project = Project.at(project_folder)
+        self.head_tail = head_tail if head_tail is not None else (lambda: head_tail_detection(self.project))
         self.data_dir = project_folder
         self.config_file = str(self.project.config_file)
         self.session_config_path = str(self.project.session_config_file)
@@ -215,6 +223,8 @@ class ArenaMaskWidget:
 
         The flip-classifier check, the floor-depth measurement, the background and
         ``extract_chunk`` are extraction's own, so the preview shows what extraction writes.
+        Without a ``flip_classifier`` setting, the classifier is the project's head/tail
+        detection (``head_tail``), as extraction's is.
 
         Returns:
             (numpy.ndarray): extracted frames
@@ -224,6 +234,8 @@ class ArenaMaskWidget:
 
         folder = self.session_data.path
         settings = self.recording_config(folder)
+        if not settings.get("flip_classifier"):
+            settings["flip_classifier"] = str(self.head_tail().path)
         validate_flip_classifier(settings, self.sessions[folder])
         settings = check_filter_sizes(settings)
 

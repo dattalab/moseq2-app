@@ -137,7 +137,7 @@ def test_an_excluded_session_is_left_out_of_pca(project, run):
     assert keys_in(project / "_pca" / "pca_scores.h5", "scores") == kept
     assert keys_in(project / "_pca" / "changepoints.h5", "cps") == kept
     # named once by each of the two steps
-    assert output.count("Leaving out the 1 sessions under exclude in config.yaml: cohort/yak/depth.avi.") == 2
+    assert output.count("Leaving out the 1 sessions unticked in Setup's recording list: cohort/yak/depth.avi.") == 2
 
 
 @pytest.mark.parametrize("run", [run_notebook, run_command_line], ids=["notebook", "cli"])

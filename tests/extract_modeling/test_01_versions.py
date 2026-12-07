@@ -1,6 +1,5 @@
 """Cell 1: what is installed.
 
-    !moseq2-extract --version
     !moseq2 --version
     !moseq2-model --version
     !moseq2-viz --version
@@ -11,7 +10,7 @@
     print('MoSeq2 app version:', moseq2_app.__version__)
     print('Python path:', sys.executable)
 
-The four shell lines are the notebook's first contact with the installed
+The three shell lines are the notebook's first contact with the installed
 stack and the only place it depends on console scripts being on ``PATH``.
 pip writes those scripts into the environment's ``bin/`` and never touches
 ``PATH``; activating the environment puts that ``bin/`` first and writes
@@ -19,9 +18,7 @@ nothing. Both halves are needed, and a cell that reports ``command not
 found`` here is almost always a launch that skipped the second one.
 
 The commands are invoked by bare name, not by resolved path, so the test
-resolves them the same way the notebook's shell does. ``moseq2`` is moseq2-app's
-command; moseq2-pca has no command of its own, and its installed version is
-read from its metadata.
+resolves them the same way the notebook's shell does.
 """
 
 from __future__ import annotations
@@ -37,10 +34,12 @@ from packaging.version import InvalidVersion, Version
 
 import moseq2_app
 
-#: The four commands the notebook asks to identify themselves, and the distribution each belongs to.
-SCRIPTS = {"moseq2-extract": "moseq2-extract", "moseq2": "moseq2-app", "moseq2-model": "moseq2-model",
-           "moseq2-viz": "moseq2-viz"}
-#: The four sibling packages moseq2-app requires.
+#: The console scripts the notebook asks to identify themselves, each with the
+#: distribution it belongs to: ``moseq2`` is moseq2-app's, the others share their
+#: distribution's name.
+SCRIPTS = {"moseq2": "moseq2-app", "moseq2-model": "moseq2-model", "moseq2-viz": "moseq2-viz"}
+
+#: The four sibling packages moseq2-app drives, each pinned in its metadata.
 SIBLINGS = ("moseq2-extract", "moseq2-pca", "moseq2-model", "moseq2-viz")
 
 
@@ -61,7 +60,7 @@ def parse_version(text):
 
 @pytest.fixture(scope="module")
 def cli_version_output():
-    """Run ``<cli> --version`` once per command the cell runs, by bare name through PATH.
+    """Run ``<cli> --version`` once per console script, by bare name through PATH.
 
     Returns a name -> CompletedProcess mapping, with None where the console
     script is not on PATH at all, so that case fails as a test rather than
@@ -119,19 +118,13 @@ def test_console_script_reports_a_version(cli, cli_version_output):
 
 
 @pytest.mark.parametrize("sibling", SIBLINGS)
-def test_installed_sibling_satisfies_the_app_requirement(sibling, cli_version_output, declared_specifiers):
-    """3. The installed sibling is one moseq2-app declares it works with: the version its command reports, or,
-    for moseq2-pca, which has no command, its installed version."""
-    if sibling in SCRIPTS:
-        proc = cli_version_output[sibling]
-        assert proc is not None and proc.returncode == 0, f"`{sibling} --version` did not run"
-        reported = parse_version(proc.stdout)
-        assert reported is not None, f"no version in `{sibling} --version` output: {proc.stdout!r}"
-    else:
-        reported = Version(version(sibling))
+def test_installed_sibling_satisfies_the_app_requirement(sibling, declared_specifiers):
+    """3. The installed sibling is one moseq2-app declares it works with. A sibling with a console script
+    reports the installed distribution's version (4)."""
+    installed = Version(version(sibling))
     specifier = declared_specifiers[sibling]
-    assert specifier.contains(reported), (
-        f"{sibling} {reported} does not satisfy moseq2-app's requirement "
+    assert specifier.contains(installed), (
+        f"{sibling} {installed} does not satisfy moseq2-app's requirement "
         f"{sibling}{specifier}"
     )
 

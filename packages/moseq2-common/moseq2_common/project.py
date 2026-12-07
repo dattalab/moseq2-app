@@ -283,9 +283,10 @@ def read_exclude(project: Project) -> list[str]:
 
 
 def exclude_note(keys: Iterable[str]) -> str:
-    """The line a step prints when it leaves out the sessions ``keys``, which ``exclude`` lists."""
+    """The line a step prints when it leaves out the sessions ``keys``, which ``exclude`` lists (Setup's recording
+    list)."""
     keys = list(keys)
-    return f"Leaving out the {len(keys)} sessions under exclude in config.yaml: {', '.join(keys)}."
+    return f"Leaving out the {len(keys)} sessions unticked in Setup's recording list: {', '.join(keys)}."
 
 
 def check_session_names(project: Project, sessions: Iterable[str] | None = None) -> list[str]:

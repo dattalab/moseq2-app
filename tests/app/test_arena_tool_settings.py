@@ -185,7 +185,7 @@ def _classifier_trained_at(root, config_file):
     import h5py
     import numpy as np
 
-    from moseq2_app.steps import train_flip_classifier
+    from moseq2_app.steps import train_flip_classifier_from_files
 
     root.mkdir()
     rng = np.random.default_rng(0)
@@ -196,8 +196,8 @@ def _classifier_trained_at(root, config_file):
         f["frames"] = frames + rng.integers(0, 5, size=frames.shape, dtype=np.uint8)
     with (root / "flip-training-frame-ranges.p").open("wb") as f:
         pickle.dump(({"session": str(root / "session.h5")}, {"session": [(False, range(0, 30))]}), f)
-    return str(train_flip_classifier(str(root / "flip-training-frame-ranges.p"), str(root / "flip.p"),
-                                     str(config_file)).classifier)
+    return str(train_flip_classifier_from_files(str(root / "flip-training-frame-ranges.p"), str(root / "flip.p"),
+                                                str(config_file)).classifier)
 
 
 def test_the_preview_warns_on_a_filter_the_flip_classifier_was_not_trained_with(project, tmp_path, raw_sessions):

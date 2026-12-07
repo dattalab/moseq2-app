@@ -2,13 +2,15 @@
 
 Every step cell of ``MoSeq2-Pipeline.ipynb`` is two lines, the step's import from
 ``moseq2_app.notebook`` and its call. The notebooks carry one version. No cell of
-the cut 1.x notebooks calls a notebook function stage 2 removed.
+the cut 1.x notebooks calls a notebook function stage 2 removed, or runs a
+command that is not installed.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from importlib.metadata import entry_points
 
 import pytest
 
@@ -48,3 +50,13 @@ def test_the_cut_notebook_calls_no_removed_function(name):
 
     for function in REMOVED:
         assert not re.search(rf"\b{function}\b", code), function
+
+
+@pytest.mark.parametrize("name", ["MoSeq2-Extract-Modeling-Notebook.ipynb",
+                                  "[OPTIONAL]MoSeq2-Apply-Pre-Trained-Model-Notebook.ipynb"])
+def test_the_cut_notebook_runs_only_installed_commands(name):
+    installed = {script.name for script in entry_points(group="console_scripts")}
+    commands = [line.strip()[1:].split()[0] for cell in _code(name) for line in cell.splitlines()
+                if line.strip().startswith("!moseq2")]
+
+    assert [command for command in commands if command not in installed] == []

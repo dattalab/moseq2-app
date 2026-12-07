@@ -84,7 +84,7 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
 
 
 @pytest.mark.parametrize("first", ["moseq2_app.commands.setup", "moseq2_app.commands.extract",
-                                   "moseq2_app.commands.pca"])
+                                   "moseq2_app.commands.arena", "moseq2_app.commands.pca"])
 def test_every_step_is_a_command_whichever_module_is_imported_first(first):
     """A step's module imported before ``moseq2_app.cli`` (as a script, or a check that a module exists, may do)
     still has its commands in ``moseq2``."""
@@ -92,6 +92,7 @@ def test_every_step_is_a_command_whichever_module_is_imported_first(first):
               "from click.testing import CliRunner\n"
               "from moseq2_app.cli import cli\n"
               "for args in (['setup', '--help'], ['extract', '--help'], ['standalone', 'generate-config', '--help'],\n"
+              "             ['find-roi', '--help'], ['standalone', 'find-roi', '--help'],\n"
               "             ['train-pca', '--help'], ['standalone', 'train-pca', '--help']):\n"
               "    result = CliRunner().invoke(cli, args)\n"
               "    print(' '.join(args), result.exit_code)\n")
@@ -100,6 +101,7 @@ def test_every_step_is_a_command_whichever_module_is_imported_first(first):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["setup --help 0", "extract --help 0", "standalone generate-config --help 0",
+                                          "find-roi --help 0", "standalone find-roi --help 0",
                                           "train-pca --help 0", "standalone train-pca --help 0"]
 
 
