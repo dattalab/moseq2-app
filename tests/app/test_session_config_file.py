@@ -5,8 +5,8 @@ project folder, found without a pointer in ``config.yaml``. An entry is keyed by
 its session, the recording's path relative to the project folder
 (``saline_example_0/depth.avi``), so a project copied or moved elsewhere keeps
 its entries. An entry holds only the settings the arena tool saved for that
-recording; the tool writes it when Save is pressed for that recording, and
-opening the tool writes nothing.
+recording whose value differs from config.yaml's; the tool writes it when Save
+is pressed for that recording, and opening the tool writes nothing.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def test_the_command_line_finds_the_entry_too(project, received):
 
 def test_a_moved_project_keeps_its_arena_settings(project, tmp_path, received):
     """Copied elsewhere and the original deleted, the project resolves the same options."""
-    write_yaml({"saline_example_0/depth.avi": {"max_height": 100, "crop_size": [90, 90]}},
+    write_yaml({"saline_example_0/depth.avi": {"max_height": 100, "noise_tolerance": 40}},
                str(project / "session_config.yaml"))
     extract_one(project)
     before = received.pop(recording(project))
@@ -119,7 +119,7 @@ def test_a_moved_project_keeps_its_arena_settings(project, tmp_path, received):
     after = received[recording(moved)]
     assert after == before
     assert after["max_height"] == 100
-    assert tuple(after["crop_size"]) == (90, 90)
+    assert after["noise_tolerance"] == 40
 
 
 def test_an_entry_setting_the_arena_tool_does_not_set_is_ignored_and_named(project, received, capsys):
@@ -163,13 +163,13 @@ def test_saving_one_recording_writes_only_its_entry(project):
     config_before = (project / "config.yaml").read_bytes()
     widget = open_arena_tool(project)
     buttons = buttons_of(widget.view)
-    widget.session_data.crop_size = 100
+    widget.session_data.mouse_height = (10, 100)
     click(buttons["Save session parameters"])
     first = (project / "session_config.yaml").read_text()
     saved = read_yaml(str(project / "session_config.yaml"))
     assert list(saved) == ["saline_example_0/depth.avi"]
     assert set(saved["saline_example_0/depth.avi"]) <= set(ARENA_TOOL_SETTINGS)
-    assert saved["saline_example_0/depth.avi"]["crop_size"] == [100, 100]
+    assert saved["saline_example_0/depth.avi"]["max_height"] == 100
 
     widget.session_data.path = "saline_example_1/depth.avi"
     widget.session_data.noise_tolerance = 40
@@ -185,10 +185,10 @@ def test_saving_one_recording_writes_only_its_entry(project):
 
 def test_reopening_the_arena_tool_shows_the_saved_values(project):
     widget = open_arena_tool(project)
-    widget.session_data.crop_size = 100
+    widget.session_data.mouse_height = (10, 100)
     click(buttons_of(widget.view)["Save session parameters"])
 
     reopened = open_arena_tool(project)
 
     assert reopened.session_data.path == "saline_example_0/depth.avi"
-    assert reopened.session_data.crop_size == 100
+    assert reopened.session_data.mouse_height == (10, 100)

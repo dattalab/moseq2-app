@@ -17,9 +17,6 @@ cable_filter_size:
 - 5
 chunk_overlap: 0
 compress: false
-crop_size:
-- 80
-- 80
 dilate_iterations: 1
 flip_classifier_smoothing: 51
 frame_dtype: uint8

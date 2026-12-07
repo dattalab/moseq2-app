@@ -2,10 +2,11 @@
 
 The arena tool saves each recording's entry in the project's
 ``session_config.yaml``, keyed by session (the recording's path relative to the
-project), holding only the settings the tool sets (``ARENA_TOOL_SETTINGS``).
+project), holding only settings the tool sets (``ARENA_TOOL_SETTINGS``).
 Extraction takes those from the entry and every other setting from
 ``config.yaml``, so a ``frame_trim``, ``num_frames`` or flip classifier set in
-``config.yaml`` after the tool ran reaches every recording (moseq2-extract#158).
+``config.yaml`` after the tool ran reaches every recording (moseq2-extract#158),
+and so does the crop size, which is the same for every recording.
 Options typed on ``moseq2 extract``'s command line are saved first, an arena
 setting typed with recordings named to their entries, so they win over both.
 ``compress_threads`` is a one-run switch: neither file sets it, and a local run
@@ -60,9 +61,9 @@ def run(*args, cwd):
 @pytest.fixture
 def project(tmp_path):
     """Two recordings, a config from ``generate_config`` and a
-    ``session_config.yaml`` as the arena tool writes it: per recording the tool's
-    settings, with detected camera settings and a tuned crop size and depth
-    range. ``config.yaml`` is then edited the way the reporter of
+    ``session_config.yaml`` holding, per recording, every setting the arena tool
+    sets, as an older build wrote it: detected camera settings and a tuned tallest
+    mouse and depth range. ``config.yaml`` is then edited the way the reporter of
     moseq2-extract#158 and the notebook's flip-classifier cells edit it."""
     root = tmp_path / "project"
     for name in SESSIONS:
@@ -79,7 +80,7 @@ def project(tmp_path):
     for name in SESSIONS:
         entry = detect_and_set_camera_parameters({**deepcopy(extract), "camera_type": data["camera_type"]},
                                                  str(root / name / "depth.dat"))
-        entry["crop_size"] = [100, 100]
+        entry["max_height"] = 100
         entry["bg_roi_depth_range"] = [600, 700]
         entry["manual_set_depth_range"] = True
         entries[f"{name}/depth.dat"] = {k: v for k, v in entry.items() if k in ARENA_TOOL_SETTINGS}
@@ -149,10 +150,12 @@ def recording(root, name):
 
 
 def assert_config_yaml_settings_with_tuned_arena(config, root):
-    """Settings outside the arena tool's come from config.yaml; the tool's from the entry."""
+    """Settings outside the arena tool's come from config.yaml, the crop size among them; the tool's from the
+    entry."""
     assert tuple(config["frame_trim"]) == (100, 0)
     assert config["flip_classifier"] == str(root / "flip_classifier.npz")
-    assert tuple(config["crop_size"]) == (100, 100)
+    assert tuple(config["crop_size"]) == (80, 80)
+    assert config["max_height"] == 100
     assert tuple(config["bg_roi_depth_range"]) == (600, 700)
     assert config["manual_set_depth_range"] is True
     # detected for the recording by the arena tool, kept from the entry
@@ -164,7 +167,7 @@ def assert_config_yaml_settings_with_tuned_arena(config, root):
 
 def test_extract_command_takes_settings_set_in_config_yaml_after_the_tool(project, local):
     """R3/R5: a flip classifier and a frame_trim set in config.yaml after the
-    arena tool saved the entry reach the extraction; the crop size and depth
+    arena tool saved the entry reach the extraction; the tallest mouse and depth
     range tuned in the tool still win over config.yaml's."""
     root, _, _ = project
 
@@ -219,7 +222,8 @@ def test_slurm_batch_extract_writes_config_yaml_settings_into_each_job(project, 
     for name in SESSIONS:
         assert tuple(written[name]["frame_trim"]) == (100, 0)
         assert written[name]["num_frames"] == 50
-        assert tuple(written[name]["crop_size"]) == (100, 100)
+        assert tuple(written[name]["crop_size"]) == (80, 80)
+        assert written[name]["max_height"] == 100
         call = calls[recording(root, name)]
         assert call["num_frames"] == 50
         assert_config_yaml_settings_with_tuned_arena(call["config"], root)
@@ -286,7 +290,7 @@ def test_typed_options_win_over_both(project, local, slurm, cluster):
     """#421: an option typed on ``moseq2 extract``'s command line wins over config.yaml
     and the entry: it is saved first, an arena setting typed with the recordings named to their entries."""
     root, _, _ = project
-    typed = ("--frame-trim", "7", "7", "--crop-size", "90", "90", "--num-frames", "20",
+    typed = ("--frame-trim", "7", "7", "--max-height", "90", "--num-frames", "20",
              *(f"{name}/depth.dat" for name in SESSIONS))
     args = ("extract", "--extensions", ".dat")
 
@@ -299,6 +303,6 @@ def test_typed_options_win_over_both(project, local, slurm, cluster):
     for name in SESSIONS:
         call = calls[recording(root, name)]
         assert tuple(call["config"]["frame_trim"]) == (7, 7)
-        assert tuple(call["config"]["crop_size"]) == (90, 90)
+        assert call["config"]["max_height"] == 90
         assert call["num_frames"] == 20
         assert call["config"]["flip_classifier"] == str(root / "flip_classifier.npz")

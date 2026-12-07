@@ -14,12 +14,16 @@ two compute the same thing.
 1. saves the settings it was given (``settings=``) where they belong: the
    ``extract`` section of ``config.yaml``, the ``computing.extract`` block, and,
    for an arena setting given with recordings named, those recordings' entries
-   in ``session_config.yaml``;
+   in ``session_config.yaml``. A setting saved to ``config.yaml`` reaches every
+   recording whose entry holds no value of its own for it;
 2. makes sure the project's head/tail detection is at hand
    (``ensure_head_tail_detection``), downloading the published classifier into
    the project folder the first time it is needed;
 3. decides what the run will do (``plan``): every included recording is new,
-   up to date, or to be redone and why;
+   up to date, or to be redone and why. A recording whose entry holds a crop
+   size other than ``config.yaml``'s is warned about (``crop_size_warning``):
+   the crop size is the same for every recording, so it is extracted at the
+   project's;
 4. lists every planned recording as a session in ``moseq2-project.yaml``
    before any extraction starts, so no separate step lists them afterwards;
 5. extracts what the plan says on this computer, one recording at a time with
@@ -106,17 +110,18 @@ from moseq2_extract.options import (
     RoiOptions,
 )
 from moseq2_extract.recordings import find_recordings, project_keys, session_outputs
-from moseq2_extract.session_config import extract_settings, read_entries, recording_entry, recording_options, \
-    save_entry
+from moseq2_extract.session_config import PROJECT_WIDE, extract_settings, own_values, read_entries, \
+    recording_entry, recording_options, save_entry
 from moseq2_extract.setup import CAMERA_PRESETS, project_camera
 from moseq2_extract.util import camera_for, filter_warnings
 
 __all__ = ["AZURE_NOTE", "DOWNLOAD_LINE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE",
            "SETTING_LINE", "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun",
            "HeadTail", "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
-           "detection_line", "download_flip_file", "ensure_head_tail_detection", "extract", "extract_recording",
-           "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line", "included_recordings",
-           "plan", "published_classifier", "recording_keys", "recordings_info", "run_job", "set_up", "stop"]
+           "crop_size_warning", "detection_line", "download_flip_file", "ensure_head_tail_detection", "extract",
+           "extract_recording", "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line",
+           "included_recordings", "plan", "published_classifier", "recording_keys", "recordings_info", "run_job",
+           "set_up", "stop"]
 
 #: The head/tail classifier trained in a project (the flip-classifier notebook), in the project folder.
 TRAINED_FLIP_CLASSIFIER = "flip_classifier_trained.pkl"
@@ -521,7 +526,8 @@ def save_extract_settings(project: Project, settings: Mapping, recordings: Seque
 
     Extraction's settings go to ``config.yaml``'s ``extract`` section (``camera_type`` to its top level), its
     computing settings to ``computing.extract``. With ``recordings`` named, an arena setting goes instead to
-    each named recording's entry in ``session_config.yaml``, kept with the entry's other settings. A typed
+    each named recording's entry in ``session_config.yaml``, kept with the entry's other settings, and left out
+    of the entry when it equals ``config.yaml``'s (``save_entry``), so the recording follows the project. A typed
     ``bg_roi_depth_range`` is saved with ``manual_set_depth_range`` on, unless that is typed too, so the range
     is used as given. One-run switches are not saved. A setting no extraction class declares raises
     ``TypeError``.
@@ -648,6 +654,8 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
                 else:
                     reporter.status(line)
             planned = plan(project, recordings=recordings)
+            for line in _project_wide_warnings(project, planned):
+                reporter.warning(line)
             named = {_key(project, name) for name in recordings} if recordings is not None else None
             targets = [p for p in planned if p.plan != "in progress"
                        and (p.key in named if named is not None else p.plan in ("new", "redo"))]
@@ -666,6 +674,27 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
             if computing.cluster_type == "slurm":
                 return _submit(project, targets, detection, computing, uuids, up_to_date, reporter)
             return _extract_here(project, targets, detection, computing, up_to_date, reporter)
+
+
+def _by(size) -> str:
+    return " × ".join(str(n) for n in size) if isinstance(size, (list, tuple)) else str(size)
+
+
+def crop_size_warning(project: Project, key: str, held, crop_size) -> str:
+    """What Extract says about recording ``key``, whose entry in ``session_config.yaml`` holds the crop size
+    ``held`` while ``config.yaml``'s, which it is extracted at, is ``crop_size``."""
+    return (f"{key}'s entry in {project.session_config_file} holds a crop size of {_by(held)}, but the crop size is "
+            f"the same for every recording, so it is extracted at the project's {_by(crop_size)}. To fix it, save its "
+            "arena again in the Arena tool, or delete crop_size from that entry.")
+
+
+def _project_wide_warnings(project: Project, planned: Sequence[PlannedRecording]) -> list[str]:
+    """``crop_size_warning`` for each planned recording whose entry holds a crop size other than
+    ``config.yaml``'s."""
+    crop_size = recording_options(extract_settings(project.config_file), None).crop_size
+    held = own_values(read_entries(project), [p.key for p in planned], PROJECT_WIDE).get("crop_size", {})
+    return [crop_size_warning(project, key, value, crop_size) for key, value in held.items()
+            if not _same(_plain(value), _plain(crop_size))]
 
 
 def _extract_here(project, targets, detection, computing, up_to_date, reporter) -> ExtractRun:

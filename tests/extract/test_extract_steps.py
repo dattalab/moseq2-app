@@ -256,12 +256,14 @@ def test_a_typed_depth_range_is_used_as_given(project, called):
 def test_recording_settings_is_the_dict_extraction_hands_its_wrapper(steps):
     """One function gives the arena tool what extraction is handed: the options resolved from
     config.yaml's settings and the entry's arena settings, tuples as the options hold them.
-    ``compress_threads`` is a one-run switch that neither sets."""
+    ``compress_threads`` is a one-run switch that neither sets, and the crop size is the same
+    for every recording, so an entry's is not taken."""
     from moseq2_extract.options import ExtractOptions
     from moseq2_extract.session_config import recording_options, recording_settings
 
     config_data = {"bg_roi_depth_range": [600, 700], "noise_tolerance": 20, "compress_threads": 30, "extra": 1}
-    entry = {"noise_tolerance": 15, "compress_threads": 25, "only_in_entry": 2, "crop_size": [70, 70]}
+    entry = {"noise_tolerance": 15, "compress_threads": 25, "only_in_entry": 2, "tail_filter_size": [7, 7],
+             "crop_size": [70, 70]}
 
     settings = recording_settings(config_data, entry)
 
@@ -269,5 +271,6 @@ def test_recording_settings_is_the_dict_extraction_hands_its_wrapper(steps):
     assert (settings["noise_tolerance"], settings["compress_threads"]) == (15, ExtractOptions().compress_threads)
     assert "only_in_entry" not in settings and "extra" not in settings
     assert settings["bg_roi_depth_range"] == (600, 700)
-    assert settings["crop_size"] == (70, 70)
+    assert settings["tail_filter_size"] == (7, 7)
+    assert settings["crop_size"] == (80, 80)
     assert settings["max_height"] == 120

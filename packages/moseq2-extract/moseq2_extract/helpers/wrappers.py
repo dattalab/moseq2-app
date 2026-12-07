@@ -334,8 +334,9 @@ def validate_flip_classifier(config_data, recording=None):
         if trained_crop != crop_size:
             raise FlipClassifierError(
                 f"The flip classifier {flip_classifier} was trained on frames cropped to {trained_crop}, but "
-                f"crop_size is {crop_size}. Set crop_size to {trained_crop} in config.yaml (in the arena tool, its "
-                f"crop size box), or train the classifier again on extractions made with crop_size {crop_size}."
+                f"crop_size is {crop_size}. Set crop_size to {trained_crop} in config.yaml (Extract's Crop around "
+                f"the mouse in the notebook, or `moseq2 extract --crop-size`), or train the classifier again on "
+                f"extractions made with crop_size {crop_size}."
             )
     elif n_features is not None and crop_size[0] * crop_size[1] != n_features:
         actual_features = crop_size[0] * crop_size[1]
@@ -353,7 +354,8 @@ def validate_flip_classifier(config_data, recording=None):
             f"  If you generated your config with one camera type but downloaded\n"
             f"  the flip classifier for a different camera, they won't be compatible.\n\n"
             f"  To fix this, either:\n"
-            f"  1. Change crop_size in your config.yaml (in the arena tool, its crop size box)\n"
+            f"  1. Change crop_size in your config.yaml (Extract's Crop around the mouse in the\n"
+            f"     notebook, or `moseq2 extract --crop-size`)\n"
             f"     to ({expected_crop}, {expected_crop}) to match your current flip classifier.\n"
             f"  2. Use the flip classifier for your camera: set the camera in Setup\n"
             f"     (`moseq2 setup --camera-type`, or the notebook's Setup step) and set\n"
