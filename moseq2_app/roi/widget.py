@@ -56,8 +56,8 @@ class ArenaMaskWidget:
         ``extract`` section; a recording without one shows config.yaml's, with the
         camera's formats detected from the file (``detect_and_set_camera_parameters``).
         Saving a recording writes its entry, and only its entry (``save_session_parameters``).
-        The extraction preview turns the mouse head first with the project's head/tail
-        detection, as extraction does (``compute_extraction``).
+        The extraction preview orients the mouse with the project's head/tail detection,
+        as extraction does (``compute_extraction``).
 
         Args:
             project_folder (str): the project folder, holding config.yaml.
