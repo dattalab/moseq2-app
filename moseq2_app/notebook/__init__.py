@@ -2,13 +2,16 @@
 
 Each function opens its step's GUI on the project in the kernel's working folder,
 where the notebook sits: ``setup``, ``arena_tool``, ``extract``, ``diagnostics``,
-``train_pca`` and ``scores_and_changepoints``. Running a cell only opens the GUI;
-its buttons do the work, in the background, through the step's project layer
-(``moseq2_<package>.project``), the same functions ``moseq2 <step>`` calls.
+``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``assign_groups`` and
+``analysis``. Running a cell only opens the GUI; its buttons do the work through
+the step's project layer (``moseq2_<package>.project``, or ``moseq2_app.groups``
+for Assign groups), the same functions ``moseq2 <step>`` calls, a long step's in
+the background.
 
 Each step lives in a module of its own here (``_STEPS``), imported when its
-function is first asked for. ``_widget`` holds what every step's GUI shares,
-``_state`` the GUIs open on each project, and ``static/`` their scripts and styles.
+function is first asked for, so importing this package imports no step.
+``_widget`` holds what every step's GUI shares, ``_state`` the GUIs open on each
+project, and ``static/`` their scripts and styles.
 """
 
 from __future__ import annotations
@@ -23,6 +26,9 @@ _STEPS = {
     "diagnostics": "diagnostics",
     "train_pca": "pca",
     "scores_and_changepoints": "scores",
+    "fit_model": "fit",
+    "assign_groups": "groups",
+    "analysis": "analysis",
 }
 
 __all__ = list(_STEPS)
