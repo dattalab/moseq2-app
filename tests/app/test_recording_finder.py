@@ -22,7 +22,7 @@ from click.testing import CliRunner
 from moseq2_app.gui.progress import get_session_paths, get_sessions
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_config
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 
 #: Every extension each caller is asked for here, so that the callers differ
 #: only in how they search.
@@ -51,11 +51,11 @@ def session(root, *parts, recording="depth.dat", metadata=True, extra=()):
 
 
 def project_config(root, **extract):
-    """``root/config.yaml`` as ``generate-config`` writes it, with ``extract`` set in its extract section
+    """``root/config.yaml`` as ``generate_config`` writes it, with ``extract`` set in its extract section
     and a head/tail classifier named, so nothing is downloaded."""
     config = Path(root) / "config.yaml"
     if not config.exists():
-        generate_config_command(str(config), camera_type="k2")
+        generate_config(str(config), "k2", overwrite=True)
     data = read_yaml(str(config))
     data["extract"].update({"flip_classifier": str(Path(root) / "flip_classifier.npz"), **extract})
     write_config(data, str(config))

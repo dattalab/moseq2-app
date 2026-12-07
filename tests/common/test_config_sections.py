@@ -18,7 +18,7 @@ the top level outside the sections are ignored the same way, each with a message
 saying where the line belongs. A ``config.yaml`` without sections was written by
 1.5.0 or earlier and stops with the message that says how to finish that project.
 
-``generate-config`` writes the sections and, for an Azure Kinect or Orbbec Femto
+``generate_config`` writes the sections and, for an Azure Kinect or Orbbec Femto
 project (``--camera-type azure``, or every recording an ``.mkv``), that camera's
 preset values in them. A job settings file a kappa scan writes names the project
 it belongs to, so a fit run from it finds the project and not the ``models/``
@@ -213,16 +213,18 @@ def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
         assert named in result.output, (named, result.output)
 
 
-def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca_steps):
-    """generate-config in a folder of .mkv recordings writes the Azure preset, which train-pca reads."""
-    from moseq2_extract.cli import cli as extract_cli
+def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca_steps, monkeypatch):
+    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which train-pca reads."""
+    from moseq2_app.cli import cli as moseq2
 
     for name in ("session_0", "session_1"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "depth.mkv").write_bytes(b"")
     config = tmp_path / "config.yaml"
 
-    generated = CliRunner().invoke(extract_cli, ["generate-config", "-o", str(config)])
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        generated = CliRunner().invoke(moseq2, ["setup"])
     assert generated.exit_code == 0, generated.output
     result = run_pca("train-pca", tmp_path)
 
@@ -246,12 +248,11 @@ def _same(cli_opts, notebook_opts):
 
 @pytest.fixture
 def project(tmp_path):
-    """A project folder with a generated config.yaml, and a moseq2-project.yaml naming a session, scores and
+    """A project folder with the config.yaml Setup writes, and a moseq2-project.yaml naming a session, scores and
     changepoints, as the notebook functions read them."""
-    from moseq2_extract.cli import cli as extract_cli
+    from moseq2_extract.project import set_up
 
-    result = CliRunner().invoke(extract_cli, ["generate-config", "-o", str(tmp_path / "config.yaml")])
-    assert result.exit_code == 0, result.output
+    set_up(tmp_path)
     (tmp_path / "aggregate_results").mkdir()
     (tmp_path / "_pca").mkdir()
     (tmp_path / "models").mkdir()
@@ -271,7 +272,7 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     import moseq2_viz.steps as viz_steps
     from moseq2_app.cli import cli as moseq2_cli
     from moseq2_app.notebook import extract as extract_gui
-    from moseq2_extract.cli import cli as extract_cli
+    from moseq2_extract.project import generate_config
     from moseq2_model.cli import cli as model_cli
     from moseq2_app.notebook import scores_and_changepoints, train_pca
     from moseq2_model.gui import learn_model_command
@@ -283,7 +284,7 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     # PCA, in a project of its own: each GUI's button, sending the settings it shows, then its `moseq2` command
     pca_project = project / "pca_project"
     pca_project.mkdir()
-    CliRunner().invoke(extract_cli, ["generate-config", "-o", str(pca_project / "config.yaml")])
+    generate_config(str(pca_project / "config.yaml"), overwrite=True)
     listing_a_session(pca_project)
     monkeypatch.chdir(pca_project)
     for step, command in ((train_pca, "train-pca"), (scores_and_changepoints, "scores-and-changepoints")):

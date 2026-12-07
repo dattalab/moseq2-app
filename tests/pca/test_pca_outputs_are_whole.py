@@ -22,7 +22,7 @@ SESSIONS = (("cohort/xerus/depth.avi", "cohort_xerus", "uuid-x"), ("cohort/yak/d
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    from moseq2_extract.steps import generate_config
+    from moseq2_extract.project import generate_config
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"

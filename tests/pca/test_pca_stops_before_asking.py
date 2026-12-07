@@ -46,7 +46,7 @@ def asked(*prompt):
 @pytest.fixture
 def root(tmp_path):
     """A project folder with its config.yaml and an earlier run's output of every PCA step in ``_pca/``."""
-    from moseq2_extract.steps import generate_config
+    from moseq2_extract.project import generate_config
 
     root = tmp_path / "project"
     root.mkdir()

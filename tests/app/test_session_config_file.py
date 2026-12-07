@@ -20,7 +20,7 @@ import moseq2_extract.steps as extract_steps
 from moseq2_app.util import update_config
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 
 from widgets import buttons_of, click
@@ -30,12 +30,12 @@ SESSIONS = ("saline_example_0", "saline_example_1")
 
 @pytest.fixture
 def project(tmp_path, raw_sessions):
-    """Two recordings and a ``config.yaml`` from ``generate-config``, naming the fixture's head/tail
+    """Two recordings and a ``config.yaml`` from ``generate_config``, naming the fixture's head/tail
     classifier so extraction downloads nothing."""
     root = tmp_path / "project"
     for name in SESSIONS:
         shutil.copytree(f"{raw_sessions}/{name}", root / name)
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     with update_config(str(root / "config.yaml"), section="extract") as config:
         config["flip_classifier"] = f"{raw_sessions}/flip_classifier_k2_c57_10to13weeks.npz"
     return root

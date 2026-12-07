@@ -52,7 +52,7 @@ def set_pca(project, **settings):
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of two small sessions, trained with ``TRAINED``."""
-    from moseq2_extract.steps import generate_config
+    from moseq2_extract.project import generate_config
     from moseq2_pca.project import train_pca
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))

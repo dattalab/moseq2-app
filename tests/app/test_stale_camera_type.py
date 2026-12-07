@@ -12,7 +12,7 @@ names the Kinect v2 (``k2``, ``kinect``) or ``auto``:
 - the arena tool and extraction give an ``.mkv`` recording the Azure settings,
   with a line when the config said the Kinect;
 - PCA trains with the filters config.yaml's ``pca`` section holds, which
-  ``generate-config`` writes for the camera; nothing infers them at run time.
+  ``generate_config`` writes for the camera; nothing infers them at run time.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import moseq2_extract.helpers.wrappers as extract_wrappers
 import moseq2_app.util as app_util
 from moseq2_app.cli import cli
 from moseq2_app.util import update_config
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 
 from cells import NOTEBOOKS
 from fixtures import fetch_azure_mkv, fetch_raw_sessions
@@ -63,7 +63,7 @@ def project_as_145_left_it(root, camera_type, recording="azure-mkv"):
             shutil.copy(source / name, session / name)
         recording = session / "depth.avi"
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="azure" if recording.suffix == ".mkv" else "k2")
+    generate_config(str(config), "azure" if recording.suffix == ".mkv" else "k2", overwrite=True)
     with update_config(str(config)) as c:
         c["camera_type"] = camera_type
     return recording
@@ -205,7 +205,7 @@ def run_pca_training(monkeypatch):
 
 @pytest.mark.parametrize("camera_type", ["k2", "auto"])
 def test_pca_trains_with_the_filters_config_yaml_holds(tmp_path, capsys, run_pca_training, camera_type):
-    """generate-config wrote the Azure filters into the pca section; training neither sets nor replaces them."""
+    """generate_config wrote the Azure filters into the pca section; training neither sets nor replaces them."""
     project_as_145_left_it(tmp_path, camera_type)
     capsys.readouterr()
 
@@ -218,7 +218,7 @@ def test_pca_trains_with_the_filters_config_yaml_holds(tmp_path, capsys, run_pca
 
 
 def test_the_notebook_no_longer_infers_the_camera_for_pca():
-    """The camera's filters are config.yaml's, written by generate-config: nothing decides them at run time.
+    """The camera's filters are config.yaml's, written by generate_config: nothing decides them at run time.
 
     ``camera_for_pca`` is left only as the name a 1.5 notebook imports, which stops it, and no notebook
     cell uses it.

@@ -42,7 +42,7 @@ NOTHING = "Extracted 0 of 0 recordings."
 
 @pytest.fixture
 def project(tmp_path, raw_sessions, monkeypatch):
-    """A project holding one recording of each type and the config.yaml generate-config writes, with the
+    """A project holding one recording of each type and the config.yaml generate_config writes, with the
     fixture's head/tail classifier."""
     project = small_project(tmp_path / "project", raw_sessions, (), num_frames=None)
     root = Path(project.folder)

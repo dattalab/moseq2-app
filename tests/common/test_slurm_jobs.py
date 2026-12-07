@@ -30,7 +30,6 @@ import h5py
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 import moseq2_extract.steps as extract_steps
 from moseq2_app.cli import cli as moseq2_cli
 from moseq2_common import slurm
@@ -80,7 +79,7 @@ def project(tmp_path):
         (session / "metadata.json").write_text("{}")
     (folder / "flip.npz").write_bytes(b"\0")  # a placeholder head/tail classifier, so nothing is downloaded
     config = folder / "config.yaml"
-    _run(extract_cli.cli, "generate-config", "-o", config)
+    _run(moseq2_cli, "setup", cwd=folder)
     data = read_yaml(str(config))
     data["extract"].update(crop_size=[90, 90], flip_classifier=str(folder / "flip.npz"))
     # a time per job given, since `auto` reads each placeholder recording's length

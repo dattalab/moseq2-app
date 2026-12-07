@@ -59,7 +59,7 @@ def write_session(path, uuid, key, start, *, frames=200, timestamps=None, seed=0
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     """A project of two extracted sessions, listed in its moseq2-project.yaml."""
-    from moseq2_extract.steps import generate_config
+    from moseq2_extract.project import generate_config
 
     monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
@@ -262,8 +262,8 @@ def test_progress_names_a_session_extraction_that_no_longer_exists(project):
     shown = progress(Project.at(project))
     for stored, step in (("_pca/pca_scores.h5", "scores-and-changepoints"), ("models/model.p", "learn-model")):
         assert (f"{stored} was computed from the extraction of {key} (aggregate_results/{folder}/results.h5), "
-                "which no longer exists; extract that session again, or list its recording under exclude in "
-                f"config.yaml, then run {step} again.") in shown, shown
+                "which no longer exists; extract that session again, or leave it out in Setup's recording list (or "
+                f"`moseq2 setup --exclude`), then run {step} again.") in shown, shown
     assert shown.count("no longer exists") == 2, shown
 
 
@@ -306,18 +306,17 @@ def test_a_frame_count_that_disagrees_with_the_timestamps_stops_before_work(proj
 
 
 def moseq2_extract_in(root, raw_sessions):
-    """``moseq2 extract`` run from the project ``root`` after ``generate-config``, its config naming the
+    """``moseq2 extract`` run from the project ``root`` after ``moseq2 setup``, its config naming the
     fixture's head/tail classifier so nothing is downloaded."""
     from moseq2_app.cli import cli as moseq2
-    from moseq2_extract.cli import cli
 
-    CliRunner().invoke(cli, ["generate-config", "--output-file", str(root / "config.yaml")])
-    config = read_yaml(str(root / "config.yaml"))
-    config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
-    write_yaml(config, str(root / "config.yaml"))
     before = os.getcwd()
     os.chdir(root)
     try:
+        CliRunner().invoke(moseq2, ["setup"])
+        config = read_yaml(str(root / "config.yaml"))
+        config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
+        write_yaml(config, str(root / "config.yaml"))
         return CliRunner().invoke(moseq2, ["extract"])
     finally:
         os.chdir(before)
@@ -371,8 +370,8 @@ def test_an_empty_session_extraction_stops_pca_before_work(project, monkeypatch)
         project_steps.train_pca(Project.at(project))
     assert str(error.value) == (
         f"train-pca needs {h5}, which is empty. Extract that session again (`moseq2 extract`, or the "
-        "notebook's Extract step), then run this step again; or, to leave the session out, list its "
-        "recording under exclude in config.yaml (the group widget's exclude column)."
+        "notebook's Extract step), then run this step again; or, to leave the session out, untick its recording in "
+        "Setup's recording list (or `moseq2 setup --exclude`)."
     )
 
 

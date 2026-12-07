@@ -2,17 +2,19 @@
 
 ``moseq2_extract.steps.generate_config`` writes a config file from these, and
 ``moseq2_extract.project.generate_config`` writes a project's after checking it
-is no MoSeq2 1.5.0 project; ``generate-config`` on the command line and the
-Extract notebook's ``generate_config_command`` call the project layer.
+is no MoSeq2 1.5.0 project; Setup (``moseq2 setup``, the notebook's Setup step,
+``moseq2_extract.project.set_up``) and ``moseq2 standalone generate-config``
+call them.
 
-``config.yaml`` holds ``camera_type`` at its top level and one section per
-stage (``extract``, ``pca``, ``model``, ``crowd_movies``), each holding every
-setting of its stage's steps at its default (``_stages``, ``_defaults``), with
-the camera's preset values (``CAMERA_PRESETS``) in place of the defaults they
-replace; then ``computing``, with a block for each installed step that does long
-work, saying where it runs (``_computing``); and an empty ``exclude`` list,
-where the sessions every step after extraction leaves out are named. ``project_camera`` tells the camera from the
-recordings in a folder.
+``config.yaml`` holds ``camera_type`` and ``animals`` at its top level and one
+section per stage (``extract``, ``pca``, ``model``, ``crowd_movies``), each
+holding every setting of its stage's steps at its default (``stages``,
+``defaults``), with the camera's preset values (``CAMERA_PRESETS``) in place of
+the defaults they replace; then ``computing``, with a block for each installed
+step that does long work, saying where it runs (``computing_blocks``); and an
+empty ``exclude`` list, where the sessions every step after extraction leaves
+out are named. ``project_camera`` tells the camera from the recordings in a
+folder.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ CAMERA_PRESETS: dict[str, dict[str, dict]] = {
 
 #: The ``camera_type`` config.yaml records for each preset: extraction's own detection
 #: (``auto``) suits every Kinect v2 recording, and ``azure`` sets the Azure formats.
-_CAMERA_TYPE = {"azure": "azure", "kinect": "auto"}
+CAMERA_TYPE = {"azure": "azure", "kinect": "auto"}
 
 #: Settings left out of a generated file: ``dask_cache_path``'s default is the folder
 #: each PCA step writes to, decided when the step runs.
@@ -59,7 +61,7 @@ _STAGES = {
 }
 
 
-def _stages():
+def stages():
     """Each section's classes; ``()`` for a section whose package is not installed.
 
     moseq2-extract installs without moseq2-pca, moseq2-model and moseq2-viz; a
@@ -77,7 +79,7 @@ def _stages():
     return stages
 
 
-def _computing() -> dict:
+def computing_blocks() -> dict:
     """Each installed step's ``computing`` block at its defaults, keyed by the step's command.
 
     The steps are the ``COMPUTING`` classes of each section's options module, in section order.
@@ -91,11 +93,11 @@ def _computing() -> dict:
                 raise
             continue
         for cls in classes:
-            blocks[cls.STEP] = _defaults((cls,))
+            blocks[cls.STEP] = defaults((cls,))
     return blocks
 
 
-def _defaults(classes) -> dict:
+def defaults(classes) -> dict:
     """Every setting of ``classes`` at its declared default, in declaration order."""
     values = {}
     for cls in classes:

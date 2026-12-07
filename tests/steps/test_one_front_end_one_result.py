@@ -62,7 +62,7 @@ def cli(program, *args, cwd):
 @pytest.fixture(scope="module")
 def projects(tmp_path_factory, raw_sessions):
     """Two copies of one project: two recordings and a config.yaml set for a small, quick run."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     base = tmp_path_factory.mktemp("one_front_end")
     roots = {}
@@ -71,7 +71,7 @@ def projects(tmp_path_factory, raw_sessions):
         root.mkdir()
         for name in RECORDINGS:
             shutil.copytree(Path(raw_sessions) / name, root / name)
-        generate_config_command(str(root / "config.yaml"), camera_type="k2")
+        generate_config(str(root / "config.yaml"), "k2", overwrite=True)
         config = read_yaml(str(root / "config.yaml"))
         config["extract"]["num_frames"] = 120
         # the fixture's head/tail classifier, so nothing is downloaded

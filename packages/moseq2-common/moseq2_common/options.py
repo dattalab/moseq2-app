@@ -149,7 +149,7 @@ def option(default, *flags: str, help: str, type=None, multiple: bool = False,
     ``type`` is passed to click unchanged (a Python type, a ``click.ParamType``
     or a tuple of types). ``arena`` marks a setting the arena tool detects for
     each recording. ``setting=False`` marks a one-run switch, which ``resolve``
-    never takes from ``config.yaml`` or a session entry and ``generate-config``
+    never takes from ``config.yaml`` or a session entry and ``generate_config``
     never writes. ``help`` is the setting's one plain-language description, shown
     by the command line's help, the GUI and the settings docs; ``control`` is how
     a step's GUI shows it (``Control``), None for a setting no GUI shows.
@@ -258,7 +258,7 @@ def read_config(path: str | os.PathLike) -> dict:
     """
     advice = (
         "Check that the path is the project's config.yaml, or write a new one with "
-        f"`moseq2-extract generate-config --output-file {path}`."
+        f"`moseq2 standalone generate-config {path}`."
     )
     try:
         data = read_yaml(path)
@@ -273,7 +273,7 @@ def read_config(path: str | os.PathLike) -> dict:
         raise ConfigFileError(
             f"The config file {path} is not valid YAML:\n{error}\n"
             "Correct the line named above, or replace the file with one written by "
-            f"`moseq2-extract generate-config --output-file {path}`."
+            f"`moseq2 standalone generate-config {path}`."
         ) from None
     if data is None:
         raise ConfigFileError(f"The config file {path} is empty. {advice}")
@@ -305,7 +305,7 @@ def check_top_level(config_file, data: Mapping) -> None:
             raise ConfigFileError(
                 f"{config_file}'s `{name}` section holds {holds}, not settings written as "
                 f"`name: value` lines indented below `{name}:`. Correct the section, or replace the "
-                f"file with one written by `moseq2-extract generate-config --output-file {config_file}`."
+                f"file with one written by `moseq2 standalone generate-config {config_file}`."
             )
 
 

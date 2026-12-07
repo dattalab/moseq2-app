@@ -22,7 +22,7 @@ import pytest
 import moseq2_extract.steps as extract_steps
 from moseq2_app.util import update_config
 from moseq2_common.project import Project
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 from moseq2_common.yaml import read_yaml
 
@@ -69,7 +69,7 @@ def project(tmp_path, raw_sessions):
     root = tmp_path / "project"
     for name in ("saline_example_0", "saline_example_1"):
         shutil.copytree(f"{raw_sessions}/{name}", root / name)
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     return root
 
 

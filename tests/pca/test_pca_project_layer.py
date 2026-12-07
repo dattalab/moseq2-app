@@ -55,7 +55,7 @@ def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:
 def root(tmp_path, monkeypatch):
     """A project of the three sessions, listed in folder-name order, with ``YAK`` under exclude in config.yaml;
     both PCA steps run on this computer with one dask worker."""
-    from moseq2_extract.steps import generate_config
+    from moseq2_extract.project import generate_config
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"

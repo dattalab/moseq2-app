@@ -122,10 +122,6 @@ def test_outside_a_project_a_step_says_how_to_start_one(tmp_path):
 #: The packages whose messages are read: the six, at their source in this checkout.
 SOURCES = [PACKAGES / "moseq2_app", *(PACKAGES / "packages").glob("moseq2-*/moseq2_*")]
 
-#: Step commands later pull requests of this stage add, which a message may already name (R1): Setup's,
-#: named by the approved message for a folder holding no project (W7).
-PLANNED = {"moseq2 setup"}
-
 #: Words after a package's name in prose ("moseq2-extract writes milliseconds"), not commands.
 PROSE = {"writes", "reads", "command", "commands", "packages"}
 
@@ -161,7 +157,7 @@ def _installed():
 
 
 def test_every_command_a_message_names_exists():
-    installed = _installed() | PLANNED
+    installed = _installed()
     missing = []
     for source in SOURCES:
         for path in sorted(source.rglob("*.py")):

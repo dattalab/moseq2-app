@@ -105,8 +105,8 @@ def stale_outputs(project: Project) -> list[str]:
             if not path.is_file():
                 if str(path) in sessions:
                     lines.append(f"{stored} was computed from the extraction of {sessions[str(path)]} ({name}), "
-                                 "which no longer exists; extract that session again, or list its recording "
-                                 f"under exclude in config.yaml, then run {step} again.")
+                                 "which no longer exists; extract that session again, or leave it out in Setup's "
+                                 f"recording list (or `moseq2 setup --exclude`), then run {step} again.")
                 else:
                     lines.append(f"{stored} was computed from {name}, which no longer exists; run {step} again.")
                 continue
@@ -120,7 +120,7 @@ def stale_outputs(project: Project) -> list[str]:
             else:
                 lines.append(f"{stored} was computed before {name} was written again{when}; run {step} again "
                              "to use it.")
-        lines += [f"{stored} was computed with {sessions[h5]}, which exclude in config.yaml now leaves out; run "
+        lines += [f"{stored} was computed with {sessions[h5]}, which Setup's recording list now leaves out; run "
                   f"{step} again to leave it out." for h5 in sorted(read) if sessions.get(h5) in excluded]
         if all_sessions and read & set(sessions):
             lines += [f"{stored} was computed before {sessions[h5]} was added to the project; run {step} again "

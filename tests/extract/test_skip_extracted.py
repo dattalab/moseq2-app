@@ -26,7 +26,7 @@ import pytest
 from moseq2_common.yaml import read_yaml
 
 from moseq2_extract import project as extraction
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.helpers.wrappers import NoFlipClassifierWarning, extract_wrapper
 
 from extract_projects import CLASSIFIER, recorded_extraction, small_project
@@ -99,7 +99,7 @@ def test_a_rerun_extracts_nothing_and_warns_about_no_flip_classifier(extracted_p
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    generate_config_command(str(tmp_path / "config.yaml"), camera_type="k2")
+    generate_config(str(tmp_path / "config.yaml"), "k2", overwrite=True)
     data = read_yaml(str(tmp_path / "config.yaml"))
     # extraction's settings, as extract_wrapper takes them
     return {**data["extract"], "camera_type": data["camera_type"]}

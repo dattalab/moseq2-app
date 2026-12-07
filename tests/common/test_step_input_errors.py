@@ -28,12 +28,12 @@ from moseq2_common.yaml import write_yaml
 
 def empty_project(root):
     """A project whose bookkeeping file lists no sessions yet."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     if (root / "config.yaml").exists():
         return root
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     write_yaml({"sessions": {}}, str(root / "moseq2-project.yaml"))
     return root
 
