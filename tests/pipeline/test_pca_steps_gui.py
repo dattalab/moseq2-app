@@ -96,6 +96,19 @@ def test_both_panels_say_closing_the_notebook_stops_it(tmp_path, in_folder):
         assert [field["key"] for field in where["fields"]][:2] == ["cluster_type", "cores"]
 
 
+def test_each_cluster_job_may_run_six_hours_by_default(tmp_path, in_folder):
+    """Setup's computing blocks give both steps 1.5.0's command-line time per cluster job, which each GUI shows
+    under "Where it runs"."""
+    from moseq2_common.yaml import read_yaml
+
+    project = pca_project(tmp_path / "project")
+
+    computing = read_yaml(str(Path(project.folder) / "config.yaml"))["computing"]
+    assert computing["train-pca"]["wall_time"] == computing["scores-and-changepoints"]["wall_time"] == "6:00:00"
+    for step in ("train_pca", "scores_and_changepoints"):
+        assert _open(project, in_folder, step).saved["wall_time"] == 6
+
+
 def test_train_pca_is_out_of_date_once_a_recording_is_left_out(tmp_path, in_folder):
     project = pca_project(tmp_path / "project")
     in_folder(project.folder)

@@ -80,7 +80,7 @@ def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls):
     assert {key: dask_calls[0][key] for key in ("cluster_type", "queue", "nworkers", "cores", "memory",
                                                 "wall_time")} == {
         "cluster_type": "slurm", "queue": "debug-x", "nworkers": 8, "cores": 1, "memory": "40GB",
-        "wall_time": "01:00:00"}
+        "wall_time": "06:00:00"}
 
     set_computing(project, "train-pca", cluster_type="local")
     assert _run(["train-pca"], project.folder).exit_code == 0
@@ -99,16 +99,16 @@ def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls):
 def test_each_computing_block_reaches_dask_as_before():
     from moseq2_pca.options import ScoresComputing, TrainPCAComputing, dask_settings
 
-    # 1.5.0's notebook cell with its SLURM lines uncommented: nworkers 8, queue short, memory 40GB, cores 1,
-    # wall_time 01:00:00
+    # 1.5.0's notebook cell with its SLURM lines uncommented (nworkers 8, queue short, memory 40GB, cores 1), with
+    # 1.5.0's command-line wall_time, 06:00:00
     assert dask_settings(TrainPCAComputing(cluster_type="slurm")) == {
         "cluster_type": "slurm", "queue": "short", "nworkers": 8, "cores": 1, "memory": "40GB",
-        "wall_time": "01:00:00"}
+        "wall_time": "06:00:00"}
     assert dask_settings(ScoresComputing(cluster_type="slurm", partition="long", nworkers=3, memory="8GB",
                                          wall_time="2:30:00")) == {
         "cluster_type": "slurm", "queue": "long", "nworkers": 3, "cores": 1, "memory": "8GB",
         "wall_time": "02:30:00"}
-    assert dask_settings(ScoresComputing(cluster_type="slurm", wall_time="auto"))["wall_time"] == "01:00:00"
+    assert dask_settings(ScoresComputing(cluster_type="slurm", wall_time="auto"))["wall_time"] == "06:00:00"
     # a local dask cluster: one worker per core, one thread each
     assert dask_settings(TrainPCAComputing(cores=3)) == {"cluster_type": "local", "nworkers": 3, "cores": 1,
                                                           "processes": 1}

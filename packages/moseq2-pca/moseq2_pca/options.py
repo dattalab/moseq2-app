@@ -184,11 +184,11 @@ class ClipScoresOptions(Options):
 
 _WORKERS_HELP = "How many cluster jobs the work is split across."
 _PCA_WALL_TIME_HELP = ("How long each cluster job may run before the cluster stops it, as hours:minutes:seconds "
-                       "(such as 1:00:00).")
+                       "(such as 6:00:00).")
 
 
 def _pca_wall_time():
-    return option("1:00:00", "--wall-time", type=str, help=_PCA_WALL_TIME_HELP,
+    return option("6:00:00", "--wall-time", type=str, help=_PCA_WALL_TIME_HELP,
                   control=Control("number", "Time per job", minimum=1, maximum=72, unit="hours", shown_as="hours",
                                   help="How long each job may run before the cluster stops it.",
                                   show_if=("cluster_type", "slurm")))

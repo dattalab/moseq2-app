@@ -15,7 +15,7 @@ computing:
     nworkers: 8
     partition: short
     prefix: ''
-    wall_time: '1:00:00'
+    wall_time: '6:00:00'
   train-pca:
     cluster_type: local
     cores: null
@@ -23,7 +23,7 @@ computing:
     nworkers: 8
     partition: short
     prefix: ''
-    wall_time: '1:00:00'
+    wall_time: '6:00:00'
 crowd_movies:
   cmap: jet
   count: usage
