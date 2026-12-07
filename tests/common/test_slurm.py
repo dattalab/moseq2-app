@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 import moseq2_model.cli as model_cli
 from moseq2_common.slurm import SlurmOptions, sbatch_command
 from moseq2_common.yaml import read_yaml, write_yaml
@@ -52,7 +51,7 @@ def test_kappa_scan_jobs_request_15gb_and_6_hours_by_default(tmp_path, monkeypat
     In 1.5.0 the notebook's kappa-scan jobs took ``memory`` and ``wall_time``
     from PCA's settings in the flat config.yaml (15GB, 06:00:00). The model
     section declares those as its own defaults, on the command line, in the
-    notebook and in the config.yaml ``generate-config`` writes.
+    notebook and in the config.yaml ``moseq2 setup`` writes.
     """
     from moseq2_extract.options import ExtractComputing
     from moseq2_model.options import KappaScanOptions
@@ -71,8 +70,10 @@ def test_kappa_scan_jobs_request_15gb_and_6_hours_by_default(tmp_path, monkeypat
     assert result.exit_code == 0, result.output
     assert (seen["opts"].memory, seen["opts"].wall_time) == ("15GB", "06:00:00")
 
+    from moseq2_app.cli import cli
+
     config = tmp_path / "config.yaml"
-    result = CliRunner().invoke(extract_cli.cli, ["generate-config", "-o", str(config)], catch_exceptions=False)
+    result = CliRunner().invoke(cli, ["setup"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     written = read_yaml(str(config))
     assert (written["model"]["memory"], written["model"]["wall_time"]) == ("15GB", "06:00:00")
@@ -114,14 +115,14 @@ def test_moseq2_extract_always_says_each_job_it_submits(tmp_path, monkeypatch, f
     (tmp_path / "session_1" / "depth.avi").write_bytes(b"\0")  # a placeholder: nothing is extracted on a cluster
     (tmp_path / "flip.npz").write_bytes(b"\0")  # a placeholder head/tail classifier, so nothing is downloaded
     config = tmp_path / "config.yaml"
-    result = CliRunner().invoke(extract_cli.cli, ["generate-config", "-o", str(config)], catch_exceptions=False)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ["setup"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     data = read_yaml(str(config))
     data["extract"]["flip_classifier"] = str(tmp_path / "flip.npz")
     # a time per job given, since `auto` reads the placeholder recording's length
     data["computing"]["extract"].update(cluster_type="slurm", wall_time="3:00:00")
     write_yaml(data, str(config))
-    monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(cli, ["extract"], catch_exceptions=False)
 

@@ -67,12 +67,6 @@ def ok(cli, *args, cwd):
     return result
 
 
-def extract_cli():
-    from moseq2_extract.cli import cli
-
-    return cli
-
-
 def moseq2_cli():
     from moseq2_app.cli import cli
 
@@ -118,7 +112,7 @@ def cli_project(tmp_path_factory, raw_sessions):
     for name in RECORDINGS:
         shutil.copytree(raw_sessions / name, root / name)
     config = root / "config.yaml"
-    ok(extract_cli(), "generate-config", "--output-file", config, cwd=root)
+    ok(moseq2_cli(), "setup", cwd=root)
     # the fixture's head/tail classifier, so nothing is downloaded
     data = read_yaml(str(config))
     data["extract"]["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")

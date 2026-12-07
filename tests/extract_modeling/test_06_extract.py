@@ -117,7 +117,7 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
 
     The step finds recordings with ``find_recordings``, which decides from
     filenames alone and never opens anything. The config is the one
-    ``generate-config`` writes, naming a head/tail classifier so nothing is
+    ``generate_config`` writes, naming a head/tail classifier so nothing is
     downloaded; the stand-in extraction never reads it.
     """
     from moseq2_extract.project import generate_config

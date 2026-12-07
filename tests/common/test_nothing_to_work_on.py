@@ -57,7 +57,7 @@ def check(empty, program, args, expected):
     assert written(empty) == []
 
 
-# ---------------------------------------------------------------- moseq2 (extraction and the video utilities)
+# ---------------------------------------------------------------- moseq2
 
 MOSEQ2 = [
     (["extract"], ["`moseq2 extract` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
@@ -66,25 +66,15 @@ MOSEQ2 = [
     (["standalone", "find-roi"], ["Name at least one recording", "--files-from"]),
     (["standalone", "convert-raw-to-avi"], ["INPUT_FILE", "depth.dat"]),
     (["standalone", "copy-slice"], ["INPUT_FILE", "depth recording"]),
+    (["standalone", "generate-config"], ["OUTPUT", "settings file", "config.yaml's shape"]),
+    (["standalone", "download-flip-classifier"], ["OUTPUT_DIR", "head/tail classifier"]),
+    (["print-record"], ["OUTPUT", "aggregate_results", "session key"]),
 ]
 
 
 @pytest.mark.parametrize("args, expected", MOSEQ2, ids=[" ".join(a) for a, _ in MOSEQ2])
 def test_moseq2_commands_with_nothing_to_work_on_say_where_they_looked(empty, args, expected):
     check(empty, "app", args, expected)
-
-
-# ---------------------------------------------------------------- moseq2-extract (and print-record)
-
-EXTRACT = [
-    ("download-flip-file", [], ["{folder}", "project folder", "config.yaml", "generate-config"]),
-    ("print-record", [], ["OUTPUT", "aggregate_results", "session key"]),
-]
-
-
-@pytest.mark.parametrize("command, args, expected", EXTRACT, ids=[" ".join([c, *a]) for c, a, _ in EXTRACT])
-def test_extract_commands_with_nothing_to_work_on_say_where_they_looked(empty, command, args, expected):
-    check(empty, "extract", [command, *args], expected)
 
 
 # ---------------------------------------------------------------- moseq2-pca
@@ -189,9 +179,9 @@ def test_get_best_model_with_no_models_says_where_it_looked(empty):
 @pytest.fixture
 def new_project(empty):
     """A project with its config.yaml and nothing else, as the working folder."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
-    generate_config_command(str(empty / "config.yaml"), camera_type="k2")
+    generate_config(str(empty / "config.yaml"), "k2", overwrite=True)
     return empty
 
 

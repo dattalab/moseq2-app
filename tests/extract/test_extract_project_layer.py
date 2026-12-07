@@ -324,25 +324,3 @@ def test_download_flip_file_names_the_classifier_in_config_yaml(project, downloa
     config = read_yaml(str(project.config_file))
     assert config["extract"]["flip_classifier"] == str(expected)
     assert "flip_classifier" not in config
-
-
-def test_download_flip_file_on_the_command_line_asks_as_before(project, monkeypatch, downloads):
-    """``download-flip-file`` lists the classifiers, asks until it gets a listed number, downloads that one
-    into the working folder and names it in ``config.yaml``."""
-    import moseq2_extract.cli as extract_cli
-
-    monkeypatch.chdir(project.folder)
-    here = os.getcwd()
-    expected = os.path.join(here, FLIP_LIST[1][1])
-
-    result = CliRunner().invoke(extract_cli.cli, ["download-flip-file"], input="x\n7\n1\n", catch_exceptions=False)
-
-    assert result.exit_code == 0, result.output
-    assert result.output == (
-        "".join(f"[{index}] {label} ---> {FLIP_BASE + name}\n" for index, (label, name) in enumerate(FLIP_LIST))
-        + "Enter a selection Please enter a valid number listed above\n"
-        + "Enter a selection Please enter a valid number listed above\n"
-        + f"Enter a selection Successfully downloaded flip file to {expected}\n"
-    )
-    assert downloads == [(FLIP_BASE + FLIP_LIST[1][1], expected)]
-    assert read_yaml(str(project.config_file))["extract"]["flip_classifier"] == expected

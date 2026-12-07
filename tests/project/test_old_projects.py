@@ -3,11 +3,13 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the four command-line programs, ``moseq2
-find-roi``, the setup commands (``generate-config``, ``download-flip-file`` and
-the notebook functions behind them) and the notebooks' project cell (``moseq2_app.project.start``) stop on one
-before doing anything, naming the file that showed it and the two ways forward,
-and leave every file in it as it was.
+beside it. Every command of the three command-line programs (``moseq2-pca``,
+``-model`` and ``-viz``), ``moseq2 print-record`` and ``moseq2 find-roi``,
+Setup (``moseq2 setup`` and ``moseq2_extract.project.set_up``, which the
+notebook's Setup step calls), the project layer's config and flip-classifier
+writers and the notebooks' project cell (``moseq2_app.project.start``) stop on
+one before doing anything, naming the file that showed it and the two ways
+forward, and leave every file in it as it was.
 
 A 1.5 notebook run against 1.6.0 stops at its first project cell: each name a
 1.5.0 notebook imports that 1.6.0 removed stops the import with
@@ -103,16 +105,22 @@ def working_in(folder):
 
 
 def _groups():
-    from moseq2_extract.cli import cli as extract
+    from moseq2_app.cli import cli as moseq2
     from moseq2_model.cli import cli as model
     from moseq2_pca.cli import cli as pca
     from moseq2_viz.cli import cli as viz
 
-    return {"moseq2-extract": extract, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+    return {"moseq2": moseq2, "moseq2-pca": pca, "moseq2-model": model, "moseq2-viz": viz}
+
+
+#: The ``moseq2`` commands run here: ``print-record``, which every program has. Its steps are checked on their
+#: own (``moseq2 setup``, ``moseq2 find-roi``), and ``moseq2 standalone`` reads no project.
+MOSEQ2_COMMANDS = ("print-record",)
 
 
 def _commands():
-    return [(program, name) for program, group in _groups().items() for name in sorted(group.commands)]
+    return [(program, name) for program, group in _groups().items() for name in sorted(group.commands)
+            if program != "moseq2" or name in MOSEQ2_COMMANDS]
 
 
 def _value(param: click.Parameter) -> list[str]:
@@ -212,22 +220,20 @@ def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
 def test_help_still_answers_in_a_1_5_project(tmp_path):
     """--help and --version read nothing from the project, so they answer in one."""
     from moseq2_app.cli import cli as moseq2
-    from moseq2_extract.cli import cli
 
     folder = old_project(tmp_path / "project", "flat config")
     with working_in(folder):
         assert CliRunner().invoke(moseq2, ["extract", "--help"]).exit_code == 0
         assert CliRunner().invoke(moseq2, ["--version"]).exit_code == 0
         assert CliRunner().invoke(moseq2, ["find-roi", "--help"]).exit_code == 0
-        assert CliRunner().invoke(cli, ["--version"]).exit_code == 0
 
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))
 def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
-    """generate-config and download-flip-file, and the notebook functions behind them, stop and write nothing."""
+    """Setup, and the project layer's config and flip-classifier writers, stop and write nothing."""
+    from moseq2_app.cli import cli as moseq2
     from moseq2_common.project import OldProjectError
     from moseq2_extract import project as project_steps
-    from moseq2_extract.gui import download_flip_command, generate_config_command
 
     folder = old_project(tmp_path / "project", kind)
     before = snapshot(folder)
@@ -236,13 +242,17 @@ def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
 
     file, reason = OLD_KINDS[kind]
     for call in (lambda: project_steps.generate_config(config, "auto", overwrite=True),
-                 lambda: generate_config_command(config, camera_type="auto"),
-                 lambda: project_steps.download_flip_file(config, str(folder), 0),
-                 lambda: download_flip_command(str(folder), config, 0)):
+                 lambda: project_steps.set_up(folder),
+                 lambda: project_steps.set_up(folder, settings={"animals": "fiber"}),
+                 lambda: project_steps.download_flip_file(config, str(folder), 0)):
         with pytest.raises(OldProjectError) as error:
             call()
         assert INSTALL_1_5 in str(error.value) and f"{file} shows that" in str(error.value)
         assert reason in str(error.value)
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, ["setup", "--animals", "fiber"])
+    assert result.exit_code == 1
+    assert INSTALL_1_5 in result.stderr and f"{file} shows that" in result.stderr and reason in result.stderr
     assert snapshot(folder) == before
 
 

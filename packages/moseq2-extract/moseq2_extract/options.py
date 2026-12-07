@@ -52,6 +52,9 @@ from moseq2_extract.recordings import DEFAULT_MAX_DEPTH, RECORDING_EXTENSIONS
 ANIMALS = (("c57", "Adult C57 mice"), ("fiber", "Large mice with fiber implants"),
            ("inscopix", "Mice with Inscopix cables"), ("other", "Other"))
 
+#: The cameras Setup offers, and what each is called.
+CAMERAS = (("auto", "Detect automatically"), ("kinect", "Kinect v2"), ("azure", "Azure Kinect or Orbbec Femto"))
+
 
 @dataclass(frozen=True, kw_only=True)
 class CameraOptions(Options):
@@ -66,6 +69,8 @@ class CameraOptions(Options):
              "Kinect or Orbbec Femto, .avi by its frame size). It sets how the depth frames are read wherever "
              "those settings are still at the Kinect v2 values; a value you changed is kept. An .mkv recording "
              "is read as an Azure one under kinect too.",
+        control=Control("choice", "Camera", choices=CAMERAS, link="Supported cameras and recording formats",
+                        help="The depth camera your recordings were made with."),
     )
 
 
@@ -81,13 +86,15 @@ class ProjectOptions(CameraOptions):
              "tail: c57 (adult C57 mice), fiber (large mice with fiber implants), inscopix (mice with Inscopix "
              "cables) or other (detected as adult C57 mice). A head/tail classifier you trained, kept in the "
              "project folder, is used in its place.",
-        control=Control("choice", "Animals", choices=ANIMALS,
+        control=Control("choice", "Animals", choices=ANIMALS, link="Why do you need to know what my animals are?",
                         help="The animals in your recordings, which decides how the mouse's head is told from its "
                              "tail."))
     exclude: tuple = option(
         (), "--exclude", type=str, multiple=True,
-        help="Recordings to leave out of every step after extraction, each by its path in the project folder "
-             "(such as cohort1/mouse_1/depth.avi).")
+        help="A recording to leave out of every step after extraction, by its path in the project folder (such as "
+             "cohort1/mouse_1/depth.avi); give it once per recording. It adds to the recordings already left out.",
+        control=Control("checklist", "Included", link="How a MoSeq2 project is organized",
+                        help="Untick a recording to leave it out of every step."))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -314,5 +321,5 @@ class CopySliceOptions(ConvertOptions):
 #: The classes of the extraction steps, whose fields config.yaml's ``extract`` section may set.
 EXTRACT_STAGE = (RoiOptions, ExtractOptions, RecordingsOptions, DiagnosticsOptions, CleaningOptions)
 
-#: The computing blocks of the extraction steps, which ``generate-config`` writes under ``computing``.
+#: The computing blocks of the extraction steps, which ``moseq2_extract.steps.generate_config`` writes under ``computing``.
 COMPUTING = (ExtractComputing,)

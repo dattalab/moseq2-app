@@ -15,7 +15,7 @@ flag there; it keeps ``-t`` on ``moseq2 standalone convert-raw-to-avi`` and
 
 ``-c`` is the short flag of ``--crop-size`` on both extraction commands.
 ``moseq2 extract``'s ``--cores``, the cores a local run uses, has no short flag.
-No moseq2-extract command, and no ``moseq2`` command that reads a recording,
+No ``moseq2`` command that reads a recording, and not ``moseq2 print-record``,
 defines a flag twice.
 """
 
@@ -28,7 +28,6 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 from moseq2_app.cli import cli
 
 from fixtures import fetch_azure_mkv
@@ -132,8 +131,8 @@ def test_extract_help_does_not_warn_about_a_duplicate_flag(words):
 
 @pytest.mark.parametrize(
     "group, words",
-    [(extract_cli.cli, name) for name in sorted(extract_cli.cli.commands)] + [(cli, words) for words in MOSEQ2_COMMANDS],
-    ids=[f"moseq2-extract {name}" for name in sorted(extract_cli.cli.commands)] + [f"moseq2 {w}" for w in MOSEQ2_COMMANDS],
+    [(cli, words) for words in [*MOSEQ2_COMMANDS, "print-record"]],
+    ids=[f"moseq2 {w}" for w in [*MOSEQ2_COMMANDS, "print-record"]],
 )
 def test_no_command_warns_about_a_duplicate_flag(group, words):
     assert duplicate_flag_warnings(group, words) == []

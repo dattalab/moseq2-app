@@ -2,11 +2,12 @@
 
 ``moseq2 standalone find-roi`` and ``moseq2 standalone extract`` resolve their
 settings into one options object (``moseq2_extract.options``) and hand it to
-the file layer, ``moseq2_extract.steps``; ``generate-config`` and
-``download-flip-file``, on the command line and as the notebook's functions,
-call ``moseq2_extract.project``. ``moseq2 extract`` and the notebook's Extract
-step both run ``moseq2_extract.project.extract`` in the project, handing it the
-settings typed (or changed on the page) for it to save. A ``--config-file``
+the file layer, ``moseq2_extract.steps``, as ``moseq2 standalone
+generate-config`` and ``download-flip-classifier`` do. ``moseq2 setup`` and the
+notebook's Setup step both run ``moseq2_extract.project.set_up`` in the project,
+and ``moseq2 extract`` and the notebook's Extract step both run
+``moseq2_extract.project.extract``, each handing it the settings typed (or
+changed on the page) for it to save. A ``--config-file``
 that does not exist stops the command, naming the file, and ``moseq2 extract``
 in a folder with no ``config.yaml`` stops, naming the folder.
 
@@ -25,7 +26,6 @@ import os
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.cli as extract_cli
 from moseq2_app.cli import cli
 from moseq2_common.yaml import write_yaml
 
@@ -53,9 +53,9 @@ def options():
 
 @pytest.fixture
 def called(monkeypatch, steps, project_steps):
-    """Each step replaced by a recorder of its options (or its arguments, for the project's extraction and the
-    setup steps)."""
-    calls = {name: [] for name in ("find_roi", "extract", "project_extract", "generate_config",
+    """Each step replaced by a recorder of its options (or its arguments, for the project's extraction and Setup,
+    and the file layer's config and classifier writers)."""
+    calls = {name: [] for name in ("find_roi", "extract", "project_extract", "set_up", "generate_config",
                                    "download_flip_file")}
 
     def find_roi(input_file, output_dir, opts, **kwargs):
@@ -71,18 +71,22 @@ def called(monkeypatch, steps, project_steps):
                                          "settings": settings})
         return project_steps.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
 
+    def set_up(folder, *, settings=None):
+        calls["set_up"].append({"folder": os.path.realpath(folder), "settings": settings})
+        return project_steps.Project.at(folder)
+
     def generate_config(output_file, camera_type, *, overwrite):
         calls["generate_config"].append((output_file, camera_type))
         return output_file
 
-    def download_flip_file(config_file, output_dir, selection):
+    def download_flip_file(output_dir, selection=None):
         calls["download_flip_file"].append(selection)
         return None
 
-    for name, function in (("find_roi", find_roi), ("extract", extract)):
-        monkeypatch.setattr(steps, name, function)
-    for name, function in (("extract", project_extract), ("generate_config", generate_config),
+    for name, function in (("find_roi", find_roi), ("extract", extract), ("generate_config", generate_config),
                            ("download_flip_file", download_flip_file)):
+        monkeypatch.setattr(steps, name, function)
+    for name, function in (("extract", project_extract), ("set_up", set_up)):
         monkeypatch.setattr(project_steps, name, function)
     return calls
 
@@ -110,8 +114,8 @@ def working_in(folder):
         os.chdir(before)
 
 
-def invoke(*args, group=extract_cli.cli):
-    """``ARGS`` on ``group``'s command line: ``moseq2-extract`` unless ``group`` is another."""
+def invoke(*args, group=cli):
+    """``ARGS`` on ``group``'s command line: ``moseq2`` unless ``group`` is another."""
     result = CliRunner().invoke(group, [str(a) for a in args], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     return result
@@ -124,8 +128,9 @@ def test_every_extract_command_calls_its_step(project, called, options):
     invoke("standalone", "extract", recording, "--config-file", config, group=cli)
     with working_in(root):
         invoke("extract", group=cli)
-    invoke("generate-config", "-o", root / "new_config.yaml")
-    invoke("download-flip-file", config, "--output-dir", root)
+        invoke("setup", "--animals", "fiber", group=cli)
+    invoke("standalone", "generate-config", root / "new_config.yaml", group=cli)
+    invoke("standalone", "download-flip-classifier", root, "--animals", "fiber", group=cli)
 
     expected = {"find_roi": options.RoiOptions, "extract": options.ExtractOptions}
     for name, cls in expected.items():
@@ -134,13 +139,13 @@ def test_every_extract_command_calls_its_step(project, called, options):
     assert called["find_roi"][0].noise_tolerance == 20
     assert called["extract"][0].noise_tolerance == 20
     assert called["project_extract"] == [{"folder": os.path.realpath(root), "recordings": None, "settings": {}}]
+    assert called["set_up"] == [{"folder": os.path.realpath(root), "settings": {"animals": "fiber"}}]
     assert called["generate_config"] == [(str(root / "new_config.yaml"), "auto")]
-    assert called["download_flip_file"] == [None]
+    assert called["download_flip_file"] == [0], "the first published classifier: large mice with fibers (K2)"
 
 
 def test_the_notebook_functions_call_the_steps(project, called, options):
-    from moseq2_app.notebook import extract
-    from moseq2_extract.gui import download_flip_command, generate_config_command
+    from moseq2_app.notebook import extract, setup
 
     root, recording, config = project
 
@@ -148,13 +153,13 @@ def test_the_notebook_functions_call_the_steps(project, called, options):
         widget = extract()
         widget.start()
         run = widget.wait()
-    generate_config_command(str(root / "new_config.yaml"), camera_type="azure")
-    download_flip_command(str(root), str(config), selection=1)
+        settings = setup()
+        settings._handle_custom_msg({"action": "save", "draft": {**settings.saved, "animals": "fiber"}}, [])
 
     assert run["state"] == "finished", widget.problem
+    assert settings.problem == {}
     assert called["project_extract"] == [{"folder": os.path.realpath(root), "recordings": None, "settings": {}}]
-    assert called["generate_config"] == [(str(root / "new_config.yaml"), "azure")]
-    assert called["download_flip_file"] == [1]
+    assert called["set_up"] == [{"folder": os.path.realpath(root), "settings": {"animals": "fiber"}}]
 
 
 @pytest.mark.parametrize("command", ["standalone-extract", "standalone-find-roi", "extract"])

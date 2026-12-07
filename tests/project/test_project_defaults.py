@@ -397,17 +397,6 @@ def test_clip_scores_outside_a_project_with_only_the_count_names_the_scores(else
 # ------------------------------------------------------------------ smaller fixes
 
 
-def test_download_flip_file_output_dir_is_the_folder_it_runs_in(project, monkeypatch):
-    import moseq2_extract.cli as cli
-
-    received = {}
-    monkeypatch.setattr(cli.project_steps, "download_flip_file",
-                        lambda config_file, output_dir, selection: received.setdefault("output_dir", output_dir))
-    run(cli.cli, "download-flip-file", cwd=project)
-
-    assert Path(received["output_dir"]).resolve() == project.resolve()
-
-
 def test_plot_scalar_summary_help_names_the_file_it_writes():
     from moseq2_viz.cli import cli
 

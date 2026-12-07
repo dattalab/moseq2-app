@@ -1,33 +1,40 @@
 """Generating the configuration every later step reads.
 
-    generate_config_command(str(project.config_file), camera_type='auto')
+Setup writes a project's ``config.yaml`` with ``moseq2_extract.project.generate_config``:
 
-``generate_config_command`` does not write a template. It writes every
-setting each stage's options classes declare, at its declared default, into
-that stage's section (``extract``, ``pca``, ``model``, ``crowd_movies``), with
-``camera_type`` at the top, so the contents of a user's config are a function
-of those declarations.
+    generate_config(str(project.config_file), camera_type, overwrite=False)
+
+It does not write a template. It writes every setting each stage's options
+classes declare, at its declared default, into that stage's section
+(``extract``, ``pca``, ``model``, ``crowd_movies``), with ``camera_type`` and
+``animals`` at the top, so the contents of a user's config are a function of
+those declarations.
 
 The full-config baseline below is therefore the alarm for that whole class of
 problem. A change to any default turns it red on purpose.
 
-Generating the config is the one place the camera is chosen. ``'azure'``
-(an Azure Kinect or an Orbbec Femto) writes ``camera_type: azure`` and that
-camera's depth range, filters and crop in ``extract`` and its PCA filters in
-``pca``, the same as ``moseq2-extract generate-config --camera-type azure``;
-``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, so extraction tells the
-camera from the file, and ``'auto'`` takes ``'azure'`` when every recording is
-an ``.mkv``. Later steps read the key, and no notebook cell sets it.
+Generating the config is the one place the camera's preset is chosen.
+``'azure'`` (an Azure Kinect or an Orbbec Femto) writes ``camera_type: azure``
+and that camera's depth range, filters and crop in ``extract`` and its PCA
+filters in ``pca``, the same as ``moseq2 setup --camera-type azure`` in a new
+folder; ``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, so extraction
+tells the camera from the file, and ``'auto'`` takes ``'azure'`` when every
+recording is an ``.mkv``. Later steps read the key, and no notebook cell sets
+it. Setup never replaces an existing ``config.yaml``: it saves its own settings
+into it. ``moseq2 standalone generate-config`` writes a fresh file wherever it
+is told.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 
 import pytest
+from click.testing import CliRunner
 
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config, set_up
 from moseq2_common.yaml import read_yaml
 
 from cells import NOTEBOOKS
@@ -57,7 +64,7 @@ def plain(value):
 
 
 def generate(path, camera_type="auto"):
-    generate_config_command(str(path), camera_type=camera_type)
+    generate_config(str(path), camera_type, overwrite=False)
     return plain(read_yaml(str(path)))
 
 
@@ -143,37 +150,36 @@ def test_config_lands_where_the_notebook_puts_it(project, started, configured):
     assert started.config_file == configured
 
 
-def test_regenerating_over_an_existing_config_asks_first(tmp_path, monkeypatch):
-    """5a. Declining the prompt keeps the file exactly as it was."""
+def test_setup_keeps_an_existing_config_as_it_is(tmp_path):
+    """5a. Setup over an existing config.yaml writes nothing but the settings it is given."""
     path = tmp_path / "config.yaml"
-    generate_config_command(str(path), camera_type="k2")
-    path.write_text("edited_by_hand: true\n")
-
-    monkeypatch.setattr("builtins.input", lambda *_: "n")
-    message = generate_config_command(str(path), camera_type="k2")
-
-    assert message == "Configuration file has been retained"
-    assert path.read_text() == "edited_by_hand: true\n"
-
-
-def test_accepting_the_prompt_regenerates(tmp_path, monkeypatch):
-    """5b. Accepting it replaces the file with fresh defaults."""
-    path = tmp_path / "config.yaml"
-    generate_config_command(str(path), camera_type="k2")
+    generate(path, camera_type="k2")
     path.write_text("extract:\n  edited_by_hand: true\n")
 
-    monkeypatch.setattr("builtins.input", lambda *_: "y")
-    message = generate_config_command(str(path), camera_type="k2")
+    set_up(tmp_path)
+    assert path.read_text() == "extract:\n  edited_by_hand: true\n"
 
-    assert message == "Configuration file has been successfully generated."
+    set_up(tmp_path, settings={"animals": "fiber"})
+    assert plain(read_yaml(str(path))) == {"extract": {"edited_by_hand": True}, "animals": "fiber"}
+
+
+def test_standalone_generate_config_replaces_the_file(tmp_path):
+    """5b. ``moseq2 standalone generate-config`` replaces the file it names with fresh defaults."""
+    from moseq2_app.cli import cli
+
+    path = tmp_path / "config.yaml"
+    generate(path, camera_type="k2")
+    path.write_text("extract:\n  edited_by_hand: true\n")
+
+    before = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        result = CliRunner().invoke(cli, ["standalone", "generate-config", "config.yaml", "--camera-type", "k2"])
+    finally:
+        os.chdir(before)
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == "Wrote config.yaml.\n"
     rewritten = plain(read_yaml(str(path)))
     assert "edited_by_hand" not in rewritten["extract"]
     assert rewritten["extract"]["bg_roi_depth_range"] == [650, 750]
-
-
-def test_first_generation_reports_success(tmp_path):
-    """The message the cell prints when there was nothing to overwrite."""
-    path = tmp_path / "config.yaml"
-    assert generate_config_command(str(path), camera_type="k2") == (
-        "Configuration file has been successfully generated."
-    )

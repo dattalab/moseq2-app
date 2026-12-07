@@ -1,6 +1,6 @@
 """Cell 1: what is installed.
 
-    !moseq2-extract --version
+    !moseq2 --version
     !moseq2-pca --version
     !moseq2-model --version
     !moseq2-viz --version
@@ -35,8 +35,13 @@ from packaging.version import InvalidVersion, Version
 
 import moseq2_app
 
-#: The four sibling packages the notebook asks to identify themselves. The
-#: console script and the distribution share a name in every case.
+#: The console scripts the notebook asks to identify themselves, each with the
+#: distribution it belongs to: ``moseq2`` is moseq2-app's, the others share their
+#: distribution's name.
+SCRIPTS = {"moseq2": "moseq2-app", "moseq2-pca": "moseq2-pca", "moseq2-model": "moseq2-model",
+           "moseq2-viz": "moseq2-viz"}
+
+#: The four sibling packages moseq2-app drives, each pinned in its metadata.
 SIBLINGS = ("moseq2-extract", "moseq2-pca", "moseq2-model", "moseq2-viz")
 
 
@@ -57,14 +62,14 @@ def parse_version(text):
 
 @pytest.fixture(scope="module")
 def cli_version_output():
-    """Run ``<cli> --version`` once per sibling, by bare name through PATH.
+    """Run ``<cli> --version`` once per console script, by bare name through PATH.
 
     Returns a name -> CompletedProcess mapping, with None where the console
     script is not on PATH at all, so that case fails as a test rather than
     as an error raised out of this fixture.
     """
     results = {}
-    for name in SIBLINGS:
+    for name in SCRIPTS:
         if shutil.which(name) is None:
             results[name] = None
             continue
@@ -91,7 +96,7 @@ def declared_specifiers():
     return found
 
 
-@pytest.mark.parametrize("cli", SIBLINGS)
+@pytest.mark.parametrize("cli", SCRIPTS)
 def test_console_script_is_on_path_and_answers(cli, cli_version_output):
     """1. The command the notebook shells out to exists and exits cleanly."""
     proc = cli_version_output[cli]
@@ -105,7 +110,7 @@ def test_console_script_is_on_path_and_answers(cli, cli_version_output):
     )
 
 
-@pytest.mark.parametrize("cli", SIBLINGS)
+@pytest.mark.parametrize("cli", SCRIPTS)
 def test_console_script_reports_a_version(cli, cli_version_output):
     """2. What it printed is a version, not just any output."""
     proc = cli_version_output[cli]
@@ -114,21 +119,19 @@ def test_console_script_reports_a_version(cli, cli_version_output):
     assert reported is not None, f"no version in `{cli} --version` output: {proc.stdout!r}"
 
 
-@pytest.mark.parametrize("cli", SIBLINGS)
-def test_installed_sibling_satisfies_the_app_requirement(cli, cli_version_output, declared_specifiers):
-    """3. The installed sibling is one moseq2-app declares it works with."""
-    proc = cli_version_output[cli]
-    assert proc is not None and proc.returncode == 0, f"`{cli} --version` did not run"
-    reported = parse_version(proc.stdout)
-    assert reported is not None, f"no version in `{cli} --version` output: {proc.stdout!r}"
-    specifier = declared_specifiers[cli]
-    assert specifier.contains(reported), (
-        f"{cli} {reported} does not satisfy moseq2-app's requirement "
-        f"{cli}{specifier}"
+@pytest.mark.parametrize("sibling", SIBLINGS)
+def test_installed_sibling_satisfies_the_app_requirement(sibling, declared_specifiers):
+    """3. The installed sibling is one moseq2-app declares it works with. A sibling with a console script
+    reports the installed distribution's version (4)."""
+    installed = Version(version(sibling))
+    specifier = declared_specifiers[sibling]
+    assert specifier.contains(installed), (
+        f"{sibling} {installed} does not satisfy moseq2-app's requirement "
+        f"{sibling}{specifier}"
     )
 
 
-@pytest.mark.parametrize("cli", SIBLINGS)
+@pytest.mark.parametrize("cli", SCRIPTS)
 def test_console_script_agrees_with_installed_distribution(cli, cli_version_output):
     """4. The script on PATH belongs to the distribution that is installed.
 
@@ -138,9 +141,9 @@ def test_console_script_agrees_with_installed_distribution(cli, cli_version_outp
     proc = cli_version_output[cli]
     assert proc is not None and proc.returncode == 0, f"`{cli} --version` did not run"
     reported = parse_version(proc.stdout)
-    installed = Version(version(cli))
+    installed = Version(version(SCRIPTS[cli]))
     assert reported == installed, (
-        f"`{cli}` on PATH reports {reported} but the installed {cli} "
+        f"`{cli}` on PATH reports {reported} but the installed {SCRIPTS[cli]} "
         f"distribution is {installed}; the script resolves to a different install "
         f"({shutil.which(cli)})"
     )
