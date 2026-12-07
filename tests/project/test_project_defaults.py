@@ -159,26 +159,15 @@ def test_standalone_clip_scores_clips_the_file_named(project, typed, monkeypatch
 
 
 def test_a_project_with_no_scores_yet_says_how_to_make_them(project, model):
-    cli, _ = model
-    write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
-                                       "uuid": "u1"}},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
-               str(project / BOOKKEEPING))
+    """No scores where the project keeps them: W28, before any work."""
+    cli, calls = model
+    (project / SCORES).unlink()
 
     message = stops(invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project))
 
     assert "Fit model needs the PC scores and changepoints, and this project has no PC scores yet." in message
     assert "run `moseq2 scores-and-changepoints`" in message
-
-
-def test_scores_recorded_but_gone_say_how_to_make_them(project, model):
-    cli, _ = model
-    (project / SCORES).unlink()
-
-    message = stops(invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project))
-
-    assert "this project has no PC scores yet" in message
-    assert "run `moseq2 scores-and-changepoints`" in message
+    assert calls == {}
 
 
 # ------------------------------------------------------------------ the current model

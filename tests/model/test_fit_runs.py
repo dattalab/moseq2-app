@@ -107,10 +107,12 @@ def test_start_runs_the_fit_in_a_child_that_outlives_its_caller(project, started
     assert model.fit_run(project).state == "running"
 
 
-def test_a_started_fit_is_found_again(project, started):
+def test_a_started_fit_is_found_again(project, started, monkeypatch):
     from moseq2_common.errors import StepRunning
     from moseq2_model import project as model
 
+    # started from a script, whatever IPython shell an earlier test in this process left behind
+    monkeypatch.setattr(model, "started_from", lambda: "script")
     run = model.start(project, settings=LONG)
     started.append(run)
     found = model.fit_run(project)

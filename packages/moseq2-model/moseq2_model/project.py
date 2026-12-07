@@ -258,8 +258,8 @@ def _included(project: Project, *, quiet: bool = False) -> list[dict]:
     if not files:
         raise BookkeepingError(
             f"Every recording in {project.bookkeeping_file} is listed under exclude in {project.config_file}, so "
-            "there is nothing to fit.",
-            )
+            "there is nothing to fit. Include at least one recording again in Setup's recording list (or with "
+            "`moseq2 setup --include`).")
     return [{"key": f["key"], "uuid": f["uuid"], "group": f["group"], "h5": f["path"][0]} for f in files]
 
 

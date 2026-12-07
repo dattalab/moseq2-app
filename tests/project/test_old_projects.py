@@ -201,7 +201,7 @@ def test_fit_model_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
     before = snapshot(folder)
 
     with working_in(folder):
-        result = CliRunner().invoke(moseq2, ["fit-model", "--num-iter", "5"])
+        result = CliRunner().invoke(moseq2, ["fit-model", "--num-iter", "10"])
 
     file, reason = OLD_KINDS[kind]
     assert result.exit_code == 1, result.output

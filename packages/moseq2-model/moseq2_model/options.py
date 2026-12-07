@@ -23,8 +23,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-import click
-
 from moseq2_common.computing import ComputingOptions
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import Control, Options, option
@@ -150,7 +148,7 @@ class FitComputing(ComputingOptions):
     STEP = "fit-model"
 
     gpus: int = option(
-        0, "--gpus", type=click.IntRange(min=0),
+        0, "--gpus", type=int,
         help="How many GPUs the fit asks for; 0 fits on CPUs. On a cluster, the job asks for them "
              "(--gres=gpu:N); the fit stops when it finds none.",
         control=Control("number", "GPUs", minimum=0, maximum=8,

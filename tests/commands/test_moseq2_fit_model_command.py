@@ -77,11 +77,11 @@ def test_typed_settings_are_saved(project, monkeypatch):
     ran = []
     monkeypatch.setattr(model, "run_job", lambda job_file, **kwargs: ran.append(job_file))
 
-    result = _run(["fit-model", "--target-duration", "0.5", "--num-iter", "7", "--cores", "1"], project.folder)
+    result = _run(["fit-model", "--target-duration", "0.5", "--num-iter", "70", "--cores", "1"], project.folder)
 
     assert result.exit_code == 0, result.output
     config = read_yaml(str(project.config_file))
-    assert (config["model"]["target_duration"], config["model"]["num_iter"]) == (0.5, 7)
+    assert (config["model"]["target_duration"], config["model"]["num_iter"]) == (0.5, 70)
     assert config["computing"]["fit-model"]["cores"] == 1
     job = read_yaml(str(ran[0]))
     assert (job["model"]["target_duration"], job["job"]["target_frames"], job["job"]["cores"]) == (0.5, 15, 1)
@@ -116,7 +116,7 @@ def test_standalone_fit_model_needs_a_target(tmp_path):
     scores = write_scores(tmp_path / "pca_scores.h5", UUIDS)
     changepoints = write_changepoints(tmp_path / "changepoints.h5", UUIDS)
 
-    result = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "3", "--max-states", "10"],
+    result = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "10", "--max-states", "10"],
                   tmp_path)
 
     assert result.exit_code == 1
@@ -128,7 +128,7 @@ def test_standalone_fit_model_needs_a_target(tmp_path):
     ]
     assert not (tmp_path / "model.p").exists()
 
-    result = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "3", "--max-states", "10",
+    result = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "10", "--max-states", "10",
                    "--changepoints", changepoints], tmp_path)
 
     assert result.exit_code == 0, result.output
@@ -142,7 +142,7 @@ def test_standalone_apply_model_and_count_frames(tmp_path):
     from moseq2_model.util import load_dict
 
     scores = write_scores(tmp_path / "pca_scores.h5", UUIDS)
-    fitted = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "3", "--max-states", "10",
+    fitted = _run(["standalone", "fit-model", scores, "-o", "model.p", "--num-iter", "10", "--max-states", "10",
                    "--kappa", "100"], tmp_path)
     applied = _run(["standalone", "apply-model", "model.p", scores, "-o", "labels.p"], tmp_path)
     counted = _run(["standalone", "count-frames", scores], tmp_path)

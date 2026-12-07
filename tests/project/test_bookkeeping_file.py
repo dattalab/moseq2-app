@@ -109,7 +109,7 @@ def cli_project(tmp_path_factory, raw_sessions):
     pca_dir = root / "_pca"
     for command in ("train-pca", "scores-and-changepoints"):
         ok(moseq2_cli(), command, "--cores", 1, cwd=root)
-    ok(moseq2_cli(), "fit-model", "--num-iter", "5", cwd=root)
+    ok(moseq2_cli(), "fit-model", "--num-iter", "10", cwd=root)
     assert (pca_dir / "pca_scores.h5").is_file() and (root / "models" / "model.p").is_file()
     return root
 

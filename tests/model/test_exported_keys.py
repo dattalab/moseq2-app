@@ -35,7 +35,7 @@ def fitted(tmp_path_factory):
             f[f"scores_idx/{key}"] = np.arange(n, dtype="float32")
     result = CliRunner().invoke(cli, [
         "standalone", "fit-model", str(folder / "pca_scores.h5"), "-o", str(folder / "model.p"),
-        "--hold-out", "--hold-out-seed", "0", "-n", "1", "--save-model", "False", "--target-duration", "0.3",
+        "--hold-out", "--hold-out-seed", "0", "-n", "10", "--save-model", "False", "--target-duration", "0.3",
         "--max-states", "10",
     ], prog_name="moseq2")
     assert result.exit_code == 0, result.output
