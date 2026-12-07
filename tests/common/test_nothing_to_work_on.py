@@ -62,6 +62,8 @@ def check(empty, program, args, expected):
 MOSEQ2 = [
     (["extract"], ["`moseq2 extract` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
     (["standalone", "extract"], ["Name at least one recording", "--files-from"]),
+    (["find-roi"], ["RECORDING", "depth recording", "session_1/depth.avi"]),
+    (["standalone", "find-roi"], ["Name at least one recording", "--files-from"]),
     (["standalone", "convert-raw-to-avi"], ["INPUT_FILE", "depth.dat"]),
     (["standalone", "copy-slice"], ["INPUT_FILE", "depth recording"]),
 ]
@@ -75,7 +77,6 @@ def test_moseq2_commands_with_nothing_to_work_on_say_where_they_looked(empty, ar
 # ---------------------------------------------------------------- moseq2-extract (and print-record)
 
 EXTRACT = [
-    ("find-roi", [], ["INPUT_FILE", "depth recording", "session_1/depth.avi"]),
     ("download-flip-file", [], ["{folder}", "project folder", "config.yaml", "generate-config"]),
     ("print-record", [], ["OUTPUT", "aggregate_results", "session key"]),
 ]

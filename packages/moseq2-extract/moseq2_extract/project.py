@@ -103,10 +103,10 @@ from moseq2_extract.session_config import extract_settings, read_entries, record
 from moseq2_extract.setup import project_camera
 from moseq2_extract.util import filter_warnings
 
-__all__ = ["JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE", "STALLED_AFTER", "SUBMITTED_FILE",
-           "TRAINED_FLIP_CLASSIFIER", "ExtractRun", "HeadTail", "HeadTailDownloadError", "PlannedRecording",
-           "RecordingRun", "cluster_runs", "download_flip_file", "ensure_head_tail_detection", "extract",
-           "extract_recording", "find_roi", "follow", "generate_config", "head_tail_detection",
+__all__ = ["DOWNLOAD_LINE", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE", "STALLED_AFTER",
+           "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "ExtractRun", "HeadTail", "HeadTailDownloadError",
+           "PlannedRecording", "RecordingRun", "cluster_runs", "download_flip_file", "ensure_head_tail_detection",
+           "extract", "extract_recording", "find_roi", "follow", "generate_config", "head_tail_detection",
            "included_recordings", "plan", "run_job", "stop"]
 
 #: The head/tail classifier trained in a project (the flip-classifier notebook), in the project folder.
@@ -170,6 +170,10 @@ class HeadTailDownloadError(ExpectedError):
     """The published head/tail classifier could not be downloaded."""
 
 
+#: What a step says while it downloads the published head/tail classifier, the first time one is needed.
+DOWNLOAD_LINE = "Getting head/tail detection for {label} (first time only)…"
+
+
 def head_tail_detection(project: Project) -> HeadTail:
     """The head/tail detection ``project``'s extractions use; nothing is downloaded.
 
@@ -204,7 +208,7 @@ def ensure_head_tail_detection(project: Project, *, reporter: Reporter | None = 
         detection = head_tail_detection(project)
         if detection.source != "published" or detection.path.is_file():
             return detection
-        reporter.status(f"Getting head/tail detection for {detection.label} (first time only)…")
+        reporter.status(DOWNLOAD_LINE.format(label=detection.label))
         partial = detection.path.with_name(f".{detection.path.name}.partial")
         try:
             urllib.request.urlretrieve(detection.url, partial)
@@ -1035,8 +1039,10 @@ def find_roi(project: Project, input_file: str, opts: RoiOptions, *,
 
     They go into ``output_dir`` when given, else into the recording's session folder in the project's
     ``aggregate_results/``, where ``extract`` writes its outputs. The record lists the recording, then the
-    project's ``config.yaml`` and ``session_config.yaml``.
+    project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2 1.5.0 project stops with ``OldProjectError``
+    before anything is written.
     """
+    check_not_old(project.folder)
     record = start_record("find-roi", opts, [input_file, *settings_files(project)], project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)

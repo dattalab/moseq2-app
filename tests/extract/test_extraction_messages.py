@@ -15,8 +15,8 @@ flag there; it keeps ``-t`` on ``moseq2 standalone convert-raw-to-avi`` and
 
 ``-c`` is the short flag of ``--crop-size`` on both extraction commands.
 ``moseq2 extract``'s ``--cores``, the cores a local run uses, has no short flag.
-No moseq2-extract command, and no ``moseq2`` command that extracts or converts a
-recording, defines a flag twice.
+No moseq2-extract command, and no ``moseq2`` command that reads a recording,
+defines a flag twice.
 """
 
 from __future__ import annotations
@@ -102,9 +102,9 @@ def options(command):
     return {p.name: p for p in command.params}
 
 
-#: The ``moseq2`` commands that extract or convert a recording, by the words that run them.
+#: The ``moseq2`` commands that read a recording, by the words that run them.
 MOSEQ2_COMMANDS = ["extract", "standalone extract", "standalone convert-raw-to-avi", "standalone copy-slice",
-                   "run-job"]
+                   "run-job", "find-roi", "standalone find-roi"]
 #: The two extraction commands: in a project, and on recordings named.
 EXTRACTION_COMMANDS = ["extract", "standalone extract"]
 

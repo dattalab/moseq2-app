@@ -1,6 +1,6 @@
 """Each extraction step is one function, called by both front ends.
 
-``moseq2-extract find-roi`` and ``moseq2 standalone extract`` resolve their
+``moseq2 standalone find-roi`` and ``moseq2 standalone extract`` resolve their
 settings into one options object (``moseq2_extract.options``) and hand it to
 the file layer, ``moseq2_extract.steps``; ``generate-config`` and
 ``download-flip-file``, on the command line and as the notebook's functions,
@@ -120,7 +120,7 @@ def invoke(*args, group=extract_cli.cli):
 def test_every_extract_command_calls_its_step(project, called, options):
     root, recording, config = project
 
-    invoke("find-roi", recording, "--config-file", config)
+    invoke("standalone", "find-roi", recording, "--config-file", config, group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, group=cli)
     with working_in(root):
         invoke("extract", group=cli)
@@ -131,6 +131,7 @@ def test_every_extract_command_calls_its_step(project, called, options):
     for name, cls in expected.items():
         assert len(called[name]) == 1, name
         assert type(called[name][0]) is cls, name
+    assert called["find_roi"][0].noise_tolerance == 20
     assert called["extract"][0].noise_tolerance == 20
     assert called["project_extract"] == [{"folder": os.path.realpath(root), "recordings": None, "settings": {}}]
     assert called["generate_config"] == [(str(root / "new_config.yaml"), "auto")]
@@ -156,9 +157,9 @@ def test_the_notebook_functions_call_the_steps(project, called, options):
     assert called["download_flip_file"] == [1]
 
 
-@pytest.mark.parametrize("command", ["standalone-extract", "find-roi", "extract"])
+@pytest.mark.parametrize("command", ["standalone-extract", "standalone-find-roi", "extract"])
 def test_extract_commands_stop_on_a_missing_config_file(project, command):
-    """``--config-file`` naming no file stops ``moseq2 standalone extract`` and ``moseq2-extract find-roi``,
+    """``--config-file`` naming no file stops ``moseq2 standalone extract`` and ``moseq2 standalone find-roi``,
     naming it; ``moseq2 extract``, whose config file is the working folder's ``config.yaml``, stops in a folder
     without one, naming the folder."""
     root, recording, _ = project
@@ -173,9 +174,8 @@ def test_extract_commands_stop_on_a_missing_config_file(project, command):
         assert not missing.exists()
         return
     missing = root / "missing.yaml"
-    group, words = (cli, ["standalone", "extract"]) if command == "standalone-extract" else (extract_cli.cli,
-                                                                                            [command])
-    result = CliRunner().invoke(group, [*words, str(recording), "--config-file", str(missing)])
+    words = ["standalone", command.removeprefix("standalone-")]
+    result = CliRunner().invoke(cli, [*words, str(recording), "--config-file", str(missing)])
     assert result.exit_code != 0
     assert str(missing) in result.output
     assert not missing.exists()
@@ -238,10 +238,11 @@ def test_batch_extract_without_typed_options_hands_the_step_none(project, called
 
 
 def test_a_typed_depth_range_is_used_as_given(project, called):
-    """A --bg-roi-depth-range typed on ``moseq2-extract find-roi`` or ``moseq2 standalone extract`` is used as
-    given (``RoiOptions.resolve``)."""
+    """A --bg-roi-depth-range typed on ``moseq2 standalone find-roi`` or ``moseq2 standalone extract`` is used
+    as given (``RoiOptions.resolve``)."""
     root, recording, config = project
-    invoke("find-roi", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700)
+    invoke("standalone", "find-roi", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700,
+           group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, "--bg-roi-depth-range", 600, 700, group=cli)
     invoke("standalone", "extract", recording, "--config-file", config, group=cli)
     assert [o.manual_set_depth_range for o in called["find_roi"] + called["extract"]] == [True, True, False]

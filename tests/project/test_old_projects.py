@@ -3,9 +3,9 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. Every command of the four command-line programs, the setup commands
-(``generate-config``, ``download-flip-file`` and the notebook functions behind
-them) and the notebooks' project cell (``moseq2_app.project.start``) stop on one
+beside it. Every command of the four command-line programs, ``moseq2
+find-roi``, the setup commands (``generate-config``, ``download-flip-file`` and
+the notebook functions behind them) and the notebooks' project cell (``moseq2_app.project.start``) stop on one
 before doing anything, naming the file that showed it and the two ways forward,
 and leave every file in it as it was.
 
@@ -164,6 +164,25 @@ def test_every_command_stops_on_a_1_5_project_and_writes_nothing(tmp_path, progr
     assert snapshot(folder) == before
 
 
+@pytest.mark.parametrize("kind", list(OLD_KINDS))
+def test_moseq2_find_roi_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
+    """``moseq2 find-roi``, run in a 1.5.0 project's folder with a setting typed, stops before saving it or
+    finding anything, saying what to do."""
+    from moseq2_app.cli import cli as moseq2
+
+    folder = old_project(tmp_path / "project", kind)
+    before = snapshot(folder)
+
+    with working_in(folder):
+        result = CliRunner().invoke(moseq2, ["find-roi", "session_1/depth.dat", "--noise-tolerance", "20"])
+
+    file, reason = OLD_KINDS[kind]
+    assert result.exit_code == 1, result.output
+    assert INSTALL_1_5 in result.output, (result.output, result.exception)
+    assert f"{file} shows that" in result.output and reason in result.output, result.output
+    assert snapshot(folder) == before
+
+
 @pytest.mark.parametrize("option", ["--config-file", "--project-file"])
 def test_a_command_given_a_1_5_project_from_elsewhere_stops(tmp_path, option):
     """A 1.5.0 project named by --config-file or --project-file stops the command, run from any folder."""
@@ -199,7 +218,7 @@ def test_help_still_answers_in_a_1_5_project(tmp_path):
     with working_in(folder):
         assert CliRunner().invoke(moseq2, ["extract", "--help"]).exit_code == 0
         assert CliRunner().invoke(moseq2, ["--version"]).exit_code == 0
-        assert CliRunner().invoke(cli, ["find-roi", "--help"]).exit_code == 0
+        assert CliRunner().invoke(moseq2, ["find-roi", "--help"]).exit_code == 0
         assert CliRunner().invoke(cli, ["--version"]).exit_code == 0
 
 

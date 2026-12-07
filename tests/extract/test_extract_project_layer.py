@@ -153,24 +153,6 @@ def test_find_roi_in_a_project_writes_into_the_session_folder_and_records_the_pr
     assert project.bookkeeping_file.read_bytes() == bookkeeping_bytes
 
 
-def test_find_roi_with_a_relative_config_file_writes_where_it_did(project, monkeypatch):
-    """``find-roi session/depth.avi --config-file config.yaml`` from the project folder makes the project folder
-    ``.``, so the session folder is the relative ``aggregate_results/<session>``, which ``get_roi_wrapper`` joins
-    under the recording's folder. That is dattalab/moseq2-app#518; this pins where the images go until it is
-    fixed."""
-    import moseq2_extract.cli as extract_cli
-
-    monkeypatch.chdir(project.folder)
-    result = CliRunner().invoke(extract_cli.cli, ["find-roi", KEY, "--config-file", "config.yaml"],
-                                catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-
-    written = project.folder / SESSION / "aggregate_results" / SESSION
-    assert (written / "roi_00.tiff").is_file()
-    assert (written / "bground.tiff").is_file()
-    assert not (project.folder / "aggregate_results").exists()
-
-
 def test_extract_in_a_project_keeps_the_listed_uuid_and_records_the_project(project, monkeypatch):
     list_session(project)
     recording = project.folder / KEY
