@@ -54,8 +54,10 @@ def get_flips(frames, flip_file=None, smoothing=None):
             f"Could not read the flip classifier {flip_file}: "
             f"{type(exc).__name__}: {exc}\n"
             "Classifiers published before 2026 are scikit-learn 0.19 pickles, "
-            "which this version cannot read. Download the converted classifier "
-            "with: moseq2-extract download-flip-file"
+            "which this version cannot read. In a project, set flip_classifier to "
+            "null and extraction downloads the converted one for Setup's Animals "
+            "setting (`moseq2 setup --animals`); outside one, download it with "
+            "`moseq2 standalone download-flip-classifier`."
         )
 
     flip_class = np.where(clf.classes_ == 1)[0]

@@ -1,12 +1,14 @@
-"""Cell 4: fetch a flip classifier and record it in the config's extract section.
+"""Fetching a published flip classifier and recording it in the config's extract section.
 
-    from moseq2_extract.gui import download_flip_command
-    selection = 1
-    download_flip_command(progress_paths['base_dir'], config_filepath, selection=selection)
+The 1.x notebook's cell 4 did it, through the project layer:
 
-A flip classifier tells extraction which way round the mouse is. Four are
-published, indexed 0 to 3, and the notebook's default of 1 is the adult male
-C57 forest for the Kinect2.
+    answered(moseq2_extract.project.download_flip_file, config_file, output_dir, selection=selection)
+
+``download`` below is that call. A flip classifier tells extraction which way
+round the mouse is. Four are published, indexed 0 to 3, and selection 1 is the
+adult male C57 forest for the Kinect2. In a project, head/tail detection picks
+the classifier from Setup's Animals and downloads it when extraction first
+needs it (``tests/extract/test_head_tail_detection.py``).
 
 They are ``.npz`` archives rather than pickles. The classifiers published
 before 2026 were scikit-learn 0.20 pickles naming ``sklearn.ensemble.forest``,
@@ -15,12 +17,11 @@ four forests were transcribed into pickle-free archives of plain arrays and
 published beside the originals under new names, which is why an older
 moseq2-extract still downloads exactly what it always did.
 
-Most of this cell's behaviour is observable without a network, by recording
-what the downloader was asked to fetch: which selection maps to which URL,
-that a repeat call fetches again rather than skipping, and what the menu
-lists. Only whether those four URLs serve a loadable classifier needs the
-network, and those tests carry the ``network`` marker and sit out of pull
-request runs.
+Most of this behaviour is observable without a network, by recording what the
+downloader was asked to fetch: which selection maps to which URL, that a
+repeat call fetches again rather than skipping, and what the menu lists. Only
+whether those four URLs serve a loadable classifier needs the network, and
+those tests carry the ``network`` marker and sit out of pull request runs.
 """
 
 from __future__ import annotations
@@ -31,9 +32,10 @@ import urllib.request
 import numpy as np
 import pytest
 
-from moseq2_extract.extract.flip_classifier import load_flip_classifier
-from moseq2_extract.gui import download_flip_command
+from moseq2_common.interface import answered
 from moseq2_common.yaml import read_yaml
+from moseq2_extract.extract.flip_classifier import load_flip_classifier
+from moseq2_extract.project import download_flip_file
 
 BASE = "https://moseq-data.s3.amazonaws.com/flip-classifiers/"
 
@@ -46,11 +48,17 @@ FLIP_FILES = {
 }
 
 
+def download(output_dir, config_file, selection):
+    """Download classifier ``selection`` into ``output_dir`` and name it in ``config_file``; with no selection the
+    classifiers are listed and one is asked for."""
+    return answered(download_flip_file, config_file, output_dir, selection=selection)
+
+
 @pytest.fixture
 def recorded_download(monkeypatch, raw_sessions):
     """Record what would have been fetched, and put a real classifier there.
 
-    Replaces the one network call so the rest of the cell runs for real. The
+    Replaces the one network call so the rest of the download runs for real. The
     file it writes is the classifier already in the fixture bundle, so
     anything downstream that opens the result gets something valid.
     """
@@ -76,7 +84,7 @@ def test_selection_maps_to_the_published_classifier(selection, tmp_path, recorde
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
 
-    download_flip_command(str(tmp_path), str(config), selection=selection)
+    download(str(tmp_path), str(config), selection=selection)
 
     assert len(recorded_download) == 1
     url, destination = recorded_download[0]
@@ -90,7 +98,7 @@ def test_a_negative_selection_is_rejected(tmp_path, recorded_download):
     config.write_text("extract:\n  flip_classifier: null\n")
 
     with pytest.raises(IndexError):
-        download_flip_command(str(tmp_path), str(config), selection=-1)
+        download(str(tmp_path), str(config), selection=-1)
     assert recorded_download == []
 
 
@@ -100,7 +108,7 @@ def test_a_selection_past_the_end_raises(tmp_path, recorded_download):
     config.write_text("extract:\n  flip_classifier: null\n")
 
     with pytest.raises(IndexError):
-        download_flip_command(str(tmp_path), str(config), selection=len(FLIP_FILES))
+        download(str(tmp_path), str(config), selection=len(FLIP_FILES))
     assert recorded_download == []
 
 
@@ -117,18 +125,18 @@ def test_the_prompt_asks_again_for_a_number_it_does_not_list(
     answers = iter(["-1", str(len(FLIP_FILES)), "1"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
-    download_flip_command(str(tmp_path), str(config), selection=None)
+    download(str(tmp_path), str(config), selection=None)
 
     assert recorded_download == [(BASE + FLIP_FILES[1][1], str(tmp_path / FLIP_FILES[1][1]))]
     assert capsys.readouterr().out.count("Please enter a valid number listed above") == 2
 
 
 def test_the_config_records_the_downloaded_classifier(tmp_path, recorded_download):
-    """The cell's output: the config now names a classifier on disk."""
+    """The download names the classifier: the config now names a classifier on disk."""
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
 
-    download_flip_command(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), str(config), selection=1)
 
     recorded = read_yaml(str(config))["extract"]["flip_classifier"]
     assert recorded == str(tmp_path / FLIP_FILES[1][1])
@@ -138,15 +146,15 @@ def test_the_config_records_the_downloaded_classifier(tmp_path, recorded_downloa
 def test_running_the_cell_twice_fetches_again(tmp_path, recorded_download):
     """Captured, not corrected: there is no existence check.
 
-    A user who re-runs this cell pays for the download a second time. The
+    A second call pays for the download a second time. The
     file that results is the same one, so nothing downstream notices.
     """
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
 
-    download_flip_command(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), str(config), selection=1)
     first = (tmp_path / FLIP_FILES[1][1]).read_bytes()
-    download_flip_command(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), str(config), selection=1)
     second = (tmp_path / FLIP_FILES[1][1]).read_bytes()
 
     assert len(recorded_download) == 2, "the second call did not fetch again"
@@ -154,12 +162,12 @@ def test_running_the_cell_twice_fetches_again(tmp_path, recorded_download):
 
 
 def test_no_selection_lists_what_is_available(tmp_path, monkeypatch, recorded_download, capsys):
-    """With no selection the cell prints the menu and asks for one."""
+    """With no selection the menu is printed and asks for one."""
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
     monkeypatch.setattr("builtins.input", lambda *_: "1")
 
-    download_flip_command(str(tmp_path), str(config), selection=None)
+    download(str(tmp_path), str(config), selection=None)
 
     out = capsys.readouterr().out
     for index, (label, filename) in FLIP_FILES.items():
@@ -167,7 +175,7 @@ def test_no_selection_lists_what_is_available(tmp_path, monkeypatch, recorded_do
 
 
 def test_the_bundled_classifier_is_the_one_the_chain_uses(configured, flipped):
-    """The chain reaches cell 4's state: the config names a classifier that loads."""
+    """The chain's config names a classifier that loads."""
     assert read_yaml(str(configured))["extract"]["flip_classifier"] == str(flipped)
     assert flipped.suffix == ".npz"
     load_flip_classifier(str(flipped))
@@ -189,7 +197,7 @@ def test_every_published_classifier_downloads_and_classifies(selection, tmp_path
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
 
-    download_flip_command(str(tmp_path), str(config), selection=selection)
+    download(str(tmp_path), str(config), selection=selection)
 
     downloaded = tmp_path / filename
     assert downloaded.exists() and downloaded.stat().st_size > 0
@@ -207,13 +215,13 @@ def test_every_published_classifier_downloads_and_classifies(selection, tmp_path
 
 @pytest.mark.network
 def test_refetching_over_the_network_gives_the_same_file(tmp_path):
-    """Re-running the cell for real overwrites with identical content."""
+    """Downloading again for real overwrites with identical content."""
     config = tmp_path / "config.yaml"
     config.write_text("extract:\n  flip_classifier: null\n")
     target = tmp_path / FLIP_FILES[1][1]
 
-    download_flip_command(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), str(config), selection=1)
     first = target.read_bytes()
-    download_flip_command(str(tmp_path), str(config), selection=1)
+    download(str(tmp_path), str(config), selection=1)
 
     assert target.read_bytes() == first

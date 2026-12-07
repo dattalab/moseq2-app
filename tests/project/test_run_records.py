@@ -89,7 +89,7 @@ def extracted_project(root, raw_sessions):
     shutil.copytree(raw_sessions / RECORDING, root / RECORDING)
     classifier = "flip_classifier_k2_c57_10to13weeks.npz"
     shutil.copy(raw_sessions / classifier, root / classifier)
-    ok(extract_cli(), "generate-config", "--output-file", root / "config.yaml", cwd=root)
+    ok(moseq2_cli(), "setup", cwd=root)
     config = read_yaml(str(root / "config.yaml"))
     config["extract"]["flip_classifier"] = str(root / classifier)
     write_yaml(config, str(root / "config.yaml"))

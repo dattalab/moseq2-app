@@ -70,12 +70,12 @@ def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     """A project of the three sessions, listed in folder-name order, with ``YAK`` under exclude in config.yaml."""
-    from moseq2_extract.gui import generate_config_command
+    from moseq2_extract.project import generate_config
 
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config_command(str(root / "config.yaml"), camera_type="k2")
+    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
     config["pca"].update({"cluster_type": "local", "nworkers": 1, "dask_cache_path": str(tmp_path / "cache")})
     config["exclude"] = [YAK]

@@ -36,7 +36,7 @@ from moseq2_common.yaml import read_yaml, write_yaml
 from configs import read_settings
 from slurm_fakes import fake_slurm, job_file_of, submitted_lines  # noqa: F401 -- the fixture
 from moseq2_extract import project as extraction
-from moseq2_extract.gui import generate_config_command
+from moseq2_extract.project import generate_config
 from moseq2_extract.session_config import ARENA_TOOL_SETTINGS
 from moseq2_extract.util import detect_and_set_camera_parameters
 
@@ -59,7 +59,7 @@ def run(*args, cwd):
 
 @pytest.fixture
 def project(tmp_path):
-    """Two recordings, a config from ``generate-config`` and a
+    """Two recordings, a config from ``generate_config`` and a
     ``session_config.yaml`` as the arena tool writes it: per recording the tool's
     settings, with detected camera settings and a tuned crop size and depth
     range. ``config.yaml`` is then edited the way the reporter of
@@ -71,7 +71,7 @@ def project(tmp_path):
         (root / name / "metadata.json").write_text("{}")
 
     config = root / "config.yaml"
-    generate_config_command(str(config), camera_type="k2")
+    generate_config(str(config), "k2", overwrite=True)
     data = read_yaml(str(config))
     extract = data["extract"]
 

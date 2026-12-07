@@ -2,7 +2,7 @@
 
 ``moseq2_common.computing``: a step that does long work reads ``computing.<step>``
 (local or SLURM, cores, partition, memory, time, prefix), so two steps sharing
-their other settings can run in different places. ``generate-config`` writes a
+their other settings can run in different places. ``generate_config`` writes a
 block for every installed step; the SLURM settings are no longer in ``extract``.
 """
 

@@ -506,12 +506,20 @@ def two_models(project, configured, model):
 
 @pytest.fixture(scope="session")
 def configured(project, started):
-    """Cell 3: the config file every later step reads its parameters from."""
-    from moseq2_extract.gui import generate_config_command
+    """The Setup step: its GUI, opened in the project folder, saved as it opens, which writes the config file
+    every later step reads its parameters from."""
+    from moseq2_app.notebook import setup
 
-    config = project / "config.yaml"
-    generate_config_command(str(config), camera_type="auto")
-    return config
+    before = os.getcwd()
+    os.chdir(project)
+    try:
+        widget = setup()
+        # the page's Save, as ipywidgets hands a message from the page to the widget
+        widget._handle_custom_msg({"action": "save", "draft": dict(widget.saved)}, [])
+    finally:
+        os.chdir(before)
+    assert widget.problem == {}, widget.problem
+    return project / "config.yaml"
 
 
 @pytest.fixture(scope="session")
