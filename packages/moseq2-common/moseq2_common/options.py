@@ -106,7 +106,7 @@ _KEY = "moseq2_option"
 SECTIONS = ("extract", "pca", "model", "crowd_movies", "computing")
 
 #: The keys config.yaml holds at its top level, outside the sections; ``job`` is a job settings file's.
-TOP_LEVEL_KEYS = ("camera_type", "animals", "groups", "exclude", "job")
+TOP_LEVEL_KEYS = ("camera_type", "animals", "groups", "exclude", "trained_model", "trained_pca", "job")
 
 O = TypeVar("O", bound="Options")
 F = TypeVar("F", bound=Callable[..., Any])

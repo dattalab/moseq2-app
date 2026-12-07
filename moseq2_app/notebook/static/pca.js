@@ -2,7 +2,8 @@
 // the mouse's shape changes the first components capture, and the components themselves), where it
 // runs (saying the work runs inside the notebook), more settings folded away, and the button. While it
 // trains, a line follows its progress. State from Python: `status`, `results`, `sections`, `saved`,
-// `run`, `lines` and `problem`.
+// `run`, `lines`, `problem` and `mode`: `trained` when Setup names a model fitted before, whose PCA the
+// step copies into the project ("Use it") instead of training one.
 
 const SVGNS = SVG_NS;
 
@@ -98,10 +99,11 @@ function render({ model, el }) {
     const status = model.get("status");
     const results = model.get("results");
     const run = model.get("run");
+    const adopting = model.get("mode") === "trained";
     root.replaceChildren(...[
       problemPanel(model.get("problem")),
       statusBand(status),
-      runningLine(run, "Training"),
+      runningLine(run, adopting ? "Copying" : "Training"),
       runWarnings(run, model.get("lines")),
       results.cumulative ? h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, "Results"),
@@ -113,12 +115,15 @@ function render({ model, el }) {
           "Each component is one way the mouse's shape changes, most important first."),
         componentsGrid(results)) : null,
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      runFooter(status, run, { first: "Train PCA", again: "Train again", stale: "Train PCA again",
-        note: "The settings above are saved when training starts." }, () => model.send({ action: "start", settings: draft })),
+      runFooter(status, run, adopting
+        ? { first: "Use it", again: "Use it again", stale: "Use it", note: "Setup's Syllables from names this PCA." }
+        : { first: "Train PCA", again: "Train again", stale: "Train PCA again",
+          note: "The settings above are saved when training starts." },
+        () => model.send({ action: "start", settings: draft })),
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines", "mode"]) model.on(`change:${name}`, paint);
   model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
   paint();
   return () => { root.remove(); };

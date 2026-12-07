@@ -27,6 +27,8 @@ from fixtures import fetch_azure_mkv
 
 TWO = ("saline_example_0", "saline_example_1")
 KEYS = tuple(f"{name}/depth.avi" for name in TWO)
+#: What Setup shows of where the syllables come from while they are learnt from the recordings.
+LEARNING = {"syllables_from": "learn", "trained_model": "", "trained_pca": ""}
 
 #: The Animals hint with the project's trained classifier (W19).
 TRAINED_HINT = "Head/tail detection: your trained classifier, used in place of the Animals choice."
@@ -100,10 +102,12 @@ def test_setup_shows_every_check_and_the_project_settings(tmp_path, raw_sessions
     assert [section["title"] for section in widget.sections] == ["Project settings"]
     fields = widget.sections[0]["fields"]
     assert [(f["key"], f["type"], f["label"]) for f in fields] == [
-        ("camera_type", "choice", "Camera"), ("animals", "choice", "Animals"), ("exclude", "checklist", "Included")]
+        ("camera_type", "choice", "Camera"), ("animals", "choice", "Animals"), ("exclude", "checklist", "Included"),
+        ("syllables_from", "choice", "Syllables from"), ("trained_model", "text", "Model"),
+        ("trained_pca", "text", "Its PCA")]
     assert [c["value"] for c in _field(widget, "camera_type")["choices"]] == ["auto", "kinect", "azure"]
     assert [c["value"] for c in _field(widget, "animals")["choices"]] == ["c57", "fiber", "inscopix", "other"]
-    assert widget.saved == {"camera_type": "auto", "animals": "c57", "exclude": []}
+    assert widget.saved == {"camera_type": "auto", "animals": "c57", "exclude": [], **LEARNING}
     assert [(item["id"], item["label"]) for item in _field(widget, "exclude")["items"]] == list(zip(KEYS, TWO))
     assert _field(widget, "animals")["hint"] == "Head/tail detection: adult C57 mice."
     assert widget.project_exists is True
@@ -123,7 +127,7 @@ def test_save_writes_camera_animals_and_exclude_and_updates_every_open_gui(tmp_p
     assert setup.problem == {}
     data = read_yaml(str(project.config_file))
     assert (data["camera_type"], data["animals"], data["exclude"]) == ("kinect", "fiber", [KEYS[1]])
-    assert setup.saved == {"camera_type": "kinect", "animals": "fiber", "exclude": [KEYS[1]]}
+    assert setup.saved == {"camera_type": "kinect", "animals": "fiber", "exclude": [KEYS[1]], **LEARNING}
     assert setup.saved_at.startswith("at ")
     assert other_setup.saved == setup.saved
     assert [r["id"] for r in extract.recordings] == [KEYS[0]]
@@ -141,7 +145,7 @@ def test_save_in_a_folder_without_a_project_writes_config_yaml(tmp_path, raw_ses
     setup = _open(folder, in_folder)
     assert setup.problem == {}
     assert setup.project_exists is False
-    assert setup.saved == {"camera_type": "auto", "animals": "c57", "exclude": []}
+    assert setup.saved == {"camera_type": "auto", "animals": "c57", "exclude": [], **LEARNING}
     assert [item["id"] for item in _field(setup, "exclude")["items"]] == list(KEYS)
     assert not (folder / "config.yaml").exists()
 

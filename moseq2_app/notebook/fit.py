@@ -30,6 +30,12 @@ A GUI opened while a fit is queued or running follows it, wherever it was
 started; one opened after the latest fit died (killed for memory, a cluster
 job that failed) shows why in its problem panel, with the fix (W46, W12 to
 W14).
+
+When Setup names a model fitted before (``moseq2_common.trained``), the step
+labels the included recordings with that model instead of fitting one
+(``mode`` ``trained``): "The model" names it in place of the target, "More
+settings" is not shown, and the button, "Label recordings", starts the same
+``moseq2_model.project.start``, which then labels them, counted by recording.
 """
 
 from __future__ import annotations
@@ -38,12 +44,15 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+import traitlets
+
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
 from moseq2_common import capture
 from moseq2_common.computing import available_cores
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
+from moseq2_common.trained import trained
 from moseq2_model.options import MODEL_STAGE, FitComputing, FitOptions
 
 __all__ = ["FitWidget", "fit_model"]
@@ -56,6 +65,12 @@ MORE_SETTINGS = ("num_iter", "robust")
 #: What "Where it runs" says under its title (W44).
 RUNS_APART = ("Fitting runs apart from this notebook: closing it or restarting its kernel leaves the fit running, "
               "and this step picks it up again when you run the cell.")
+#: W44 when the step labels the recordings with a model fitted before, and what "The model" says then (Claude's
+#: drafts).
+LABELS_APART = ("Labelling runs apart from this notebook: closing it or restarting its kernel leaves it running, and "
+                "this step picks it up again when you run the cell.")
+LABELS_WITH = ("Setup names a model fitted before, so this step labels every included recording with it: {model}, "
+               "from {project}.")
 
 #: The choices of a cluster fit's time per job: from the frames and rounds (``auto``), or hours (Claude's drafts).
 WALL_TIMES = (("auto", "From the recordings and rounds"), (2, "2 hours"), (6, "6 hours"), (12, "12 hours"),
@@ -110,6 +125,9 @@ class FitWidget(RunningStep):
 
     STEP = "fit-model"
     PHASE = "modeling"
+    #: ``trained`` when Setup names a model fitted before, which the step labels the recordings with; else
+    #: ``learn``.
+    mode = traitlets.Unicode("learn").tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "fit.js")
 
     def __init__(self, project: Project | None = None):
@@ -155,6 +173,13 @@ class FitWidget(RunningStep):
                 field.update(max=cores, unit=f"of {cores}")
             if field["key"] == "wall_time":
                 field["choices"] = _time_choices(saved.get("wall_time"))
+        named = trained(self.project)
+        self.mode = "learn" if named is None else "trained"
+        if named is not None:
+            note = LABELS_WITH.format(model=named.model, project=named.project)
+            saved = {key: value for key, value in saved.items() if key in WHERE_IT_RUNS}
+            return saved, [{"title": "The model", "note": note, "fields": []},
+                           {"title": "Where it runs", "note": LABELS_APART, "fields": where}]
         more = gui_fields(FitOptions, MORE_SETTINGS, saved)
         sections = [
             {"title": "The model", "fields": [target]},
@@ -210,18 +235,20 @@ class FitWidget(RunningStep):
         """The fit's latest line about how long syllables last, from its progress file; empty before the first."""
         from moseq2_common.report import read_progress
         from moseq2_model import project as model
+        from moseq2_model.steps import APPLY_BAR
         from moseq2_model.train.util import FIT_BAR
 
         progress = read_progress(Path(self.project.folder) / model.PROGRESS_FILE) or {}
         stage = str(progress.get("stage") or "")
-        return "" if stage == FIT_BAR else stage
+        return "" if stage in (FIT_BAR, APPLY_BAR) else stage
 
     def _show(self, fit) -> None:
         """Show the live fit ``fit``: the run going on, and the status saying how far it has got."""
         from moseq2_app.status import fit_running_text
 
         self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
-                    "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {}}
+                    "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {},
+                    "labelling": fit.labelling}
         self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}
 
     def _following(self) -> bool:
@@ -273,8 +300,9 @@ class FitWidget(RunningStep):
 
         kept = ("The model from before is kept." if (Path(self.project.folder) / model.MODEL_FILE).is_file()
                 else "There was no model before.")
-        return ExpectedError(f"Stopped at {time.strftime('%H:%M')}, at round {fit.done or 0} of {fit.total}. {kept}",
-                             fix="press Fit the model to start again.")
+        words = fit.words
+        return ExpectedError(f"Stopped at {time.strftime('%H:%M')}, at {words.unit} {fit.done or 0} of {fit.total}. "
+                             f"{kept}", fix=f"press {words.button} to start again.")
 
     def stop(self) -> None:
         """Stop the fit: one going on, at once (``moseq2_model.project.stop``); one still starting, as soon as it
