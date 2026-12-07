@@ -116,7 +116,7 @@ def test_the_arena_tool_builds_extract_options(arena_project):
 
     pn.extension()
     widget = ArenaMaskWidget(str(arena_project))
-    widget.session_data.crop_size = 100
+    widget.session_data.mouse_height = (10, 100)
     widget.set_session_config_vars()
     folder = widget.session_data.path
 
@@ -125,4 +125,4 @@ def test_the_arena_tool_builds_extract_options(arena_project):
     declared = [f.name for f in fields(ExtractOptions)]
     assert {k: _plain(settings.get(k, "<missing>")) for k in declared} == {k: _plain(expected[k]) for k in declared}
     assert (settings["use_cc"], settings["centroid_hampel_span"]) == (True, 0)
-    assert _plain(settings["crop_size"]) == [100, 100]
+    assert settings["max_height"] == 100

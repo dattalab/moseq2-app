@@ -4,16 +4,23 @@ The settings each recording is extracted with, from ``config.yaml`` and ``sessio
 ``session_config.yaml`` sits in the project folder under that fixed name
 (``moseq2_common.project.SESSION_CONFIG_NAME``). Each entry is keyed by its
 session, the recording's path relative to the project folder
-(``moseq2_common.project.session_key``), and holds the settings the arena tool
-(moseq2-app's ``ArenaMaskWidget``) saved for that recording:
-``ARENA_TOOL_SETTINGS`` and nothing else. The tool writes an entry when Save is
-pressed for that recording (``save_entry``), and only that entry.
+(``moseq2_common.project.session_key``), and holds the recording's own values:
+the settings in ``ARENA_TOOL_SETTINGS`` whose value differs from
+``config.yaml``'s. The arena tool (moseq2-app's ``ArenaMaskWidget``) writes an
+entry when Save is pressed for that recording (``save_entry``), and only that
+entry; a setting equal to ``config.yaml``'s is left out of it, or taken out when
+the entry holds it, so the recording follows the project for every setting it
+has no value of its own for.
 
 A recording is extracted with ``config.yaml``'s ``extract`` section, its entry
 over it, and options typed on the command line over both
 (``recording_options``). A recording without an entry is extracted with
-``config.yaml``. An entry key outside ``ARENA_TOOL_SETTINGS`` is ignored, and a
-line naming it is printed (``recording_entry``).
+``config.yaml``. The settings in ``PROJECT_WIDE`` (the crop size) are the same
+for every recording: extraction takes them from ``config.yaml`` even when an
+entry holds one, and the Extract step warns about such an entry
+(``moseq2_extract.project.extract``). Any other entry key outside
+``ARENA_TOOL_SETTINGS`` is ignored, and a line naming it is printed
+(``recording_entry``).
 
 Below, "config.yaml's settings" (``config_data``) are its ``extract`` section and
 ``camera_type``, as ``extract_settings`` reads them.
@@ -34,10 +41,14 @@ from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
 
 #: The settings the arena tool sets for a recording, which extraction takes from
 #: the recording's entry in ``session_config.yaml``: arena detection, the mouse's
-#: height and crop, the cleaning filters, noise tolerance, the tracking model,
+#: height, the cleaning filters, noise tolerance, the tracking model,
 #: flip smoothing, compression, chunk overlap and the camera formats.
-#: moseq2-app's ``ArenaMaskWidget.set_session_config_vars`` writes exactly these keys.
+#: moseq2-app's ``ArenaMaskWidget.set_session_config_vars`` sets exactly these keys.
 ARENA_TOOL_SETTINGS = arena_fields(ExtractOptions)
+
+#: The settings that are the same for every recording, taken from config.yaml even when an entry holds one: the
+#: crop size, since every recording's frames go into one PCA.
+PROJECT_WIDE = ("crop_size",)
 
 
 def extract_settings(config_file):
@@ -82,7 +93,8 @@ def arena_settings(entry, key="", path=""):
     """
     The settings of ``entry`` extraction takes: those in ``ARENA_TOOL_SETTINGS``.
 
-    Any other key is ignored, and one line naming the keys, the entry and the file is printed.
+    Any other key is ignored, and one line naming the keys, the entry and the file is printed; a setting in
+    ``PROJECT_WIDE`` is ignored without that line, since the Extract step warns about it.
 
     Args:
     entry (dict): a recording's entry, or None.
@@ -93,7 +105,7 @@ def arena_settings(entry, key="", path=""):
     (dict): the entry's settings in ``ARENA_TOOL_SETTINGS``, in the entry's order.
     """
     entry = entry or {}
-    other = [setting for setting in entry if setting not in ARENA_TOOL_SETTINGS]
+    other = [setting for setting in entry if setting not in ARENA_TOOL_SETTINGS and setting not in PROJECT_WIDE]
     if other:
         names = ", ".join(f"`{setting}`" for setting in other)
         current().status(f"{path}'s entry for {key} sets {names}, which the arena tool does not set, so extraction "
@@ -127,18 +139,26 @@ def recording_entry(project, recording, entries=None):
 
 def save_entry(project, key, settings):
     """
-    Write ``settings`` as the entry for session ``key`` in ``project``'s session_config.yaml.
+    Write the recording's own values among ``settings`` as the entry for session ``key`` in ``project``'s
+    session_config.yaml.
 
-    Only the settings in ``ARENA_TOOL_SETTINGS`` are written. Every other entry is left as
-    it is. The file is written under a temporary name and renamed into place.
+    Of the settings in ``ARENA_TOOL_SETTINGS``, only those whose value differs from the one config.yaml gives
+    (``recording_options`` with no entry) are written; the rest are left out of the entry, so the recording
+    follows config.yaml for them; the entry is written even when that leaves it empty. Every other entry is
+    left as it is. The file is written under a temporary name and renamed into place.
 
     Args:
     project (Project): the project.
     key (str): the session key (``moseq2_common.project.session_key``).
-    settings (Mapping): the arena tool's settings for the recording.
+    settings (Mapping): the recording's settings.
     """
+    config_data = extract_settings(project.config_file)
+    given = {setting: value for setting, value in settings.items() if setting in ARENA_TOOL_SETTINGS}
+    projects = recording_options(config_data, None)
+    own = recording_options(config_data, given)
     entries = read_entries(project)
-    entries[key] = {setting: value for setting, value in settings.items() if setting in ARENA_TOOL_SETTINGS}
+    entries[key] = {setting: value for setting, value in given.items()
+                    if getattr(own, setting) != getattr(projects, setting)}
     path = Path(project.session_config_file)
     temporary = path.with_name(f".{path.name}.tmp")
     write_yaml(entries, str(temporary))
@@ -190,6 +210,28 @@ def recordings_options(config_file, recordings, cli_options=None):
     }
 
 
+def own_values(entries, keys, names):
+    """
+    The recordings among ``keys`` that keep their own value for each of ``names``, as their entries hold it.
+
+    Args:
+    entries (dict): the session config's entries (``read_entries``).
+    keys (Iterable): the session keys to look at.
+    names (Iterable): setting names.
+
+    Returns:
+    (dict): {setting: {session key: the entry's value}}, keys in order; a setting no entry among ``keys``
+    holds is left out.
+    """
+    out = {}
+    for name in names:
+        held = {key: entries[key][name] for key in sorted(keys)
+                if name in entries.get(key, {}) and entries[key][name] is not None}
+        if held:
+            out[name] = held
+    return out
+
+
 def recording_settings(config_data, entry):
     """
     The settings dict extraction hands its work function for one recording: the options
@@ -206,5 +248,6 @@ def recording_settings(config_data, entry):
     return recording_options(config_data, entry).as_dict()
 
 
-__all__ = ["ARENA_TOOL_SETTINGS", "arena_settings", "extract_settings", "read_entries",
-           "recording_entry", "recording_options", "recording_settings", "recordings_options", "save_entry"]
+__all__ = ["ARENA_TOOL_SETTINGS", "PROJECT_WIDE", "arena_settings", "extract_settings", "own_values",
+           "read_entries", "recording_entry", "recording_options", "recording_settings", "recordings_options",
+           "save_entry"]

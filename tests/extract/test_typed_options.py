@@ -91,7 +91,7 @@ KEY = f"{SESSION}/depth.avi"
 @pytest.fixture
 def project(tmp_path, raw_sessions):
     """A project of one recording, whose config.yaml and session_config.yaml disagree with the defaults and
-    with each other. ``crop_size`` and ``manual_set_depth_range`` are settings the arena tool sets, so the
+    with each other. ``max_height`` and ``manual_set_depth_range`` are settings the arena tool sets, so the
     entry's apply; ``frame_trim`` is not, so config.yaml's applies. Both files give ``compress_threads``,
     which neither sets. Extraction runs locally on ``CORES`` cores, with the fixture's head/tail classifier."""
     session = tmp_path / SESSION
@@ -104,7 +104,7 @@ def project(tmp_path, raw_sessions):
     write_yaml(
         {
             KEY: {
-                "crop_size": [120, 120],
+                "max_height": 120,
                 "frame_trim": [5, 5],
                 "compress_threads": 15,
                 "bg_roi_depth_range": [550, 650],
@@ -157,8 +157,7 @@ def test_batch_extract_typed_options_reach_each_recording(project, extracted):
         "--frame-trim",
         "10",
         "10",
-        "--crop-size",
-        "80",
+        "--max-height",
         "80",
         KEY,
     )
@@ -167,9 +166,9 @@ def test_batch_extract_typed_options_reach_each_recording(project, extracted):
     call = extracted[0]
     assert call["num_frames"] == 50
     assert tuple(call["config"]["frame_trim"]) == (10, 10)
-    assert tuple(call["config"]["crop_size"]) == (80, 80)
+    assert call["config"]["max_height"] == 80
     # saved where they belong: the arena setting in the recording's entry, the others in config.yaml
-    assert read_yaml(str(root / "session_config.yaml"))[KEY]["crop_size"] == [80, 80]
+    assert read_yaml(str(root / "session_config.yaml"))[KEY]["max_height"] == 80
     saved = read_yaml(str(config))["extract"]
     assert (saved["num_frames"], saved["frame_trim"], saved["crop_size"]) == (50, [10, 10], [90, 90])
     # a one-run switch neither file sets: the run's cores
@@ -184,7 +183,8 @@ def test_batch_extract_without_typed_options_uses_the_session_config_for_the_are
 
     call = extracted[0]
     assert call["num_frames"] is None
-    assert tuple(call["config"]["crop_size"]) == (120, 120)
+    assert call["config"]["max_height"] == 120
+    assert tuple(call["config"]["crop_size"]) == (90, 90)
     assert call["config"]["manual_set_depth_range"] is False
     assert tuple(call["config"]["frame_trim"]) == (0, 0)
     assert call["config"]["compress_threads"] == CORES
@@ -274,7 +274,8 @@ def test_slurm_batch_extract_without_typed_options_uses_the_session_config_for_t
     call = slurm_extracted(root)[0]
 
     assert call["num_frames"] is None
-    assert tuple(call["config"]["crop_size"]) == (120, 120)
+    assert call["config"]["max_height"] == 120
+    assert tuple(call["config"]["crop_size"]) == (90, 90)
     assert call["config"]["manual_set_depth_range"] is False
     assert tuple(call["config"]["frame_trim"]) == (0, 0)
     assert call["config"]["compress_threads"] == JOB_CPUS
@@ -343,10 +344,11 @@ def test_extract_file_uses_the_recordings_session_settings(project, received):
     run("extract", KEY, cwd=root)
 
     settings = received[0]
-    assert tuple(settings["crop_size"]) == (120, 120)
+    assert settings["max_height"] == 120
     assert tuple(settings["bg_roi_depth_range"]) == (550, 650)
     assert settings["manual_set_depth_range"] is False
     # not settings the arena tool sets: the config file's values
+    assert tuple(settings["crop_size"]) == (90, 90)
     assert tuple(settings["frame_trim"]) == (0, 0)
     # a one-run switch neither file sets: the run's cores
     assert settings["compress_threads"] == CORES

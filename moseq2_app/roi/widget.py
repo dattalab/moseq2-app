@@ -55,7 +55,9 @@ class ArenaMaskWidget:
         session_config.yaml shows the settings saved there over config.yaml's
         ``extract`` section; a recording without one shows config.yaml's, with the
         camera's formats detected from the file (``detect_and_set_camera_parameters``).
-        Saving a recording writes its entry, and only its entry (``save_session_parameters``).
+        Saving a recording writes its entry, and only its entry (``save_session_parameters``):
+        the settings whose value differs from config.yaml's. The crop size is the same for every
+        recording, so the tool neither shows nor saves one; its previews use config.yaml's.
         The extraction preview orients the mouse with the project's head/tail detection,
         as extraction does (``compute_extraction``).
 
@@ -114,9 +116,9 @@ class ArenaMaskWidget:
 
     def set_session_config_vars(self):
         """
-        Write the values shown in the tool into the current recording's entry.
+        Set the values shown in the tool as the current recording's settings.
 
-        It writes exactly the keys in ``moseq2_extract.session_config.ARENA_TOOL_SETTINGS``,
+        It sets exactly the keys in ``moseq2_extract.session_config.ARENA_TOOL_SETTINGS``,
         which extraction takes from the entry; every other setting comes from config.yaml.
         """
         folder = self.session_data.path
@@ -137,7 +139,6 @@ class ArenaMaskWidget:
 
         session['chunk_overlap'] = self.session_data.chunk_overlap
         session['compress'] = self.session_data.compress
-        session['crop_size'] = (self.session_data.crop_size, ) * 2
         session['flip_classifier_smoothing'] = self.session_data.flip_classifier_smoothing
         session['frame_dtype'] = self.session_data.frame_dtype
         session['movie_dtype'] = self.session_data.movie_dtype
@@ -176,7 +177,8 @@ class ArenaMaskWidget:
 
 
     def save_session_parameters(self):
-        """Save the current recording's settings as its entry in session_config.yaml, and only its entry."""
+        """Save the current recording's own values as its entry in session_config.yaml, and only its entry: the
+        settings whose value differs from config.yaml's (``moseq2_extract.session_config.save_entry``)."""
         self.set_session_config_vars()
         folder = self.session_data.path
         save_entry(self.project, folder, self.session_config[folder])
@@ -186,8 +188,8 @@ class ArenaMaskWidget:
         The settings extraction would use for a recording, resolved as extraction resolves them.
 
         The tool's settings (``ARENA_TOOL_SETTINGS``) come from the values it holds for the
-        recording, which ``set_session_config_vars`` has written into its entry whether or not
-        they are saved yet; every other setting comes from config.yaml as it is on disk now.
+        recording, which ``set_session_config_vars`` has set whether or not they are saved yet;
+        every other setting, the crop size among them, comes from config.yaml as it is on disk now.
         The settings are the dict extraction hands its work function (``recording_settings``).
 
         Args:
@@ -307,7 +309,6 @@ class ArenaMaskData(param.Parameterized):
 
     ### advanced extraction parameters ###
     adv_extraction_flag = param.Boolean(label="Show advanced extraction parameters")
-    crop_size = param.Integer(default=80, bounds=(1, None), label="Crop size (width and height; pixels)")
     flip_classifier = param.Selector(label='Flip classifier')  # TODO: fill this one out better
     flip_classifier_smoothing = param.Integer(default=51, bounds=(1, None), label="Flip classifier smoothing (frames)")
 
@@ -352,7 +353,6 @@ class ArenaMaskData(param.Parameterized):
         self.mask_weight1, self.mask_weight2, self.mask_weight3 = session_config['bg_roi_weights']
         self.mask_index = session_config['bg_roi_index']
         self.noise_tolerance = session_config['noise_tolerance']
-        self.crop_size = session_config['crop_size'][0]
 
         self.flip_classifier = session_config['flip_classifier']
         self.flip_classifier_smoothing = session_config['flip_classifier_smoothing']
@@ -514,7 +514,6 @@ class ArenaMaskView(Viewer):
         show_adv_extraction = _link_data(pn.widgets.Checkbox, "adv_extraction_flag")
 
         ### subsection: optional advanced extraction parameters ###
-        crop_size = _link_data(pn.widgets.NumberInput, "crop_size", height=40)
         # TODO: add flip classifier
         flip_classifier_smoothing = _link_data(pn.widgets.NumberInput, "flip_classifier_smoothing", height=40)
         tracking_model_flag = _link_data(pn.widgets.Checkbox, "tracking_model_flag", height=20)
@@ -537,7 +536,6 @@ class ArenaMaskView(Viewer):
         compress = _link_data(pn.widgets.Checkbox, "compress", height=15)
 
         adv_extraction = pn.Column(
-            crop_size,
             flip_classifier_smoothing,
             pn.pane.Markdown("#### Tail filtering parameters", height=20, width=300),
             tail_filters,

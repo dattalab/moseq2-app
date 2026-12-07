@@ -23,14 +23,16 @@ function docLink(title, lead = "") {
   return h("span", {}, lead, h("a", { class: "m2-doc", title: "Help page, to be written" }, title));
 }
 
-// A settings row: label and help on the left, the control on the right.
+// A settings row: label and help on the left, the control on the right, with the field's
+// note (`note`, a warning when `note_warn`) under it.
 function row(field, control) {
   return h("div", { class: "m2-row" },
     h("div", {},
       h("div", { class: "m2-row-label" }, field.label),
       field.help ? h("div", { class: "m2-row-help" }, field.help) : null,
       field.link ? h("div", { class: "m2-row-help" }, docLink(field.link)) : null),
-    h("div", {}, control));
+    h("div", {}, control, field.note
+      ? h("div", {}, h("span", { class: field.note_warn ? "m2-note warn" : "m2-note" }, field.note)) : null));
 }
 
 // One choice from a list: a dropdown, with an optional hint underneath.

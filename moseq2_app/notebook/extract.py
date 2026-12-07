@@ -24,6 +24,13 @@ Each setting shown is declared once, with its control, in the options classes
 ``partition``, ``memory`` and ``wall_time``, and extraction's ``crop_size``,
 ``max_height`` and ``use_tracking_model``. Each recording is named by its session's
 folder (``session_labels``), the way a person knows it.
+
+A "More settings" value saved here reaches every recording without a value of its
+own for it. Beside a setting some recordings keep their own value for (set in the
+Arena tool, ``session_config.yaml``), a note names them with their values; beside
+Crop size, which is the same for every recording, a warning names any recording
+whose entry holds another one, which extraction does not use. The folded
+section's title says when any note is there.
 """
 
 from __future__ import annotations
@@ -40,11 +47,48 @@ from moseq2_common.computing import available_cores
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
 
-__all__ = ["ExtractWidget", "extract"]
+__all__ = ["ExtractWidget", "extract", "own_value_note", "unused_crop_note"]
 
 #: The settings each section shows: the computing block's, then extraction's.
 WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 MORE_SETTINGS = ("crop_size", "max_height", "use_tracking_model")
+
+#: The folded "More settings" title's hint when a note is shown beside any of its settings.
+OWN_VALUES_HINT = "Some recordings have their own values"
+
+
+def _listed(held) -> str:
+    return ", ".join(f"{label} ({value})" for label, value in held)
+
+
+def own_value_note(held) -> str:
+    """The note beside a setting that the recordings ``held`` ((label, value shown) pairs) keep their own value
+    for."""
+    if len(held) == 1:
+        (label, value), = held
+        return (f"{label} keeps its own value, {value}, set in the Arena tool, so this setting doesn't change it. "
+                "To have it follow this setting, give it the same value in the Arena tool and save.")
+    return (f"{len(held)} recordings keep their own value, set in the Arena tool, so this setting doesn't change "
+            f"them: {_listed(held)}. To have one follow this setting, give it the same value in the Arena tool and "
+            "save.")
+
+
+def unused_crop_note(held) -> str:
+    """The warning beside Crop size when the recordings ``held`` ((label, value shown) pairs) hold another crop
+    size in their entries, which extraction does not use."""
+    if len(held) == 1:
+        (label, value), = held
+        return (f"{label} holds its own crop size, {value}, which isn't used: every recording is cropped to this "
+                "setting. Open it in the Arena tool and save to clear it.")
+    return (f"{len(held)} recordings hold their own crop size, which isn't used, since every recording is cropped "
+            f"to this setting: {_listed(held)}. Open each in the Arena tool and save to clear it.")
+
+
+def _shown(field: Mapping, value) -> str:
+    """A setting's value as its control shows it, with its unit."""
+    if field["type"] == "toggle":
+        return "on" if value else "off"
+    return f"{value} {field['unit']}" if field.get("unit") else str(value)
 
 
 def _length(seconds: float) -> str:
@@ -124,12 +168,35 @@ class ExtractWidget(RunningStep):
                 if to_extract:
                     hours = max(1, -(-int(3 * max(to_extract)) // 3600))
                     field["hint"] = f"About {hours} {'hour' if hours == 1 else 'hours'} for these recordings."
+        more = self._noted(gui_fields(ExtractOptions, MORE_SETTINGS, saved), extraction, planned, labels)
         self.sections = [
             {"title": "Where it runs", "fields": where},
-            {"title": "More settings", "fold": True, "fields": gui_fields(ExtractOptions, MORE_SETTINGS, saved)},
+            {"title": "More settings", "fold": True, "fields": more,
+             **({"fold_hint": OWN_VALUES_HINT} if any("note" in field for field in more) else {})},
         ]
         self.saved = saved
         self._pick_up(planned)
+
+    def _noted(self, fields, extraction, planned, labels) -> list:
+        """``fields`` with a note beside each setting some planned recording keeps its own value for, and a
+        warning beside Crop size when an entry holds another one (module docstring)."""
+        from moseq2_extract.options import ExtractOptions
+        from moseq2_extract.session_config import PROJECT_WIDE, own_values, read_entries
+
+        held = own_values(read_entries(self.project), [p.key for p in planned], MORE_SETTINGS)
+        out = []
+        for field in fields:
+            name = field["key"]
+            values = {key: ExtractOptions.resolve(entry={name: value}) for key, value in held.get(name, {}).items()}
+            if name in PROJECT_WIDE:
+                values = {key: opts for key, opts in values.items() if getattr(opts, name) != getattr(extraction, name)}
+            shown = [(labels[key], _shown(field, to_gui(opts, [name])[name])) for key, opts in values.items()]
+            if shown and name in PROJECT_WIDE:
+                field = {**field, "note": unused_crop_note(shown), "note_warn": True}
+            elif shown:
+                field = {**field, "note": own_value_note(shown)}
+            out.append(field)
+        return out
 
     def _pick_up(self, planned) -> None:
         """When nothing has run in this GUI yet, show the latest cluster submission's rows: while any of its jobs is

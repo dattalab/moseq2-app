@@ -4,9 +4,11 @@
 working folder (``moseq2_extract.project.extract``): every recording that needs
 it, or the recordings named whatever their plan. Settings typed as flags are
 saved to the project before the run, as the notebook's Extract step saves its
-own. On a SLURM cluster it submits the jobs and says how to follow them (W17);
-run again, it says where each job stands and submits only what is neither done
-nor in progress; ``--wait`` follows the jobs until they end
+own; an arena setting typed with no recording named does not reach a recording
+that keeps its own value for it, and one line names those recordings
+(``not_reached_lines``). On a SLURM cluster it submits the jobs and says how to
+follow them (W17); run again, it says where each job stands and submits only
+what is neither done nor in progress; ``--wait`` follows the jobs until they end
 (``moseq2_extract.project.follow``) and ``--stop`` cancels them
 (``moseq2_extract.project.stop``). ``moseq2 standalone extract RECORDING ...`` extracts the recordings named
 (on the command line, or listed one per line in ``--files-from``) with one set
@@ -100,6 +102,47 @@ def _job_ids(run) -> list[str]:
                       for job_file in run.jobs.values())
 
 
+def _words(value) -> str:
+    """A setting's value as it is typed after its flag."""
+    if isinstance(value, (list, tuple)):
+        return " ".join(_words(v) for v in value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _typed(param: click.Parameter, value) -> str:
+    """The flag ``param`` with ``value``, as typed."""
+    flag = max((opt for opt in param.opts if opt.startswith("--")), key=len)
+    return flag if getattr(param, "is_flag", False) else f"{flag} {_words(value)}"
+
+
+def not_reached_lines(ctx: click.Context, project, settings) -> list[str]:
+    """One line for each arena setting in ``settings`` (typed with no recording named, so saved to config.yaml)
+    that included recordings keep their own value for, naming them with their values and how to give them the
+    typed one."""
+    from moseq2_extract.project import included_recordings
+    from moseq2_extract.session_config import ARENA_TOOL_SETTINGS, own_values, read_entries
+
+    names = [name for name in settings if name in ARENA_TOOL_SETTINGS]
+    if not names:
+        return []
+    keys = [key for key, _ in included_recordings(project)]
+    params = {param.name: param for param in ctx.command.params}
+    lines = []
+    for name, held in own_values(read_entries(project), keys, names).items():
+        typed = _typed(params[name], settings[name])
+        if len(held) == 1:
+            (key, value), = held.items()
+            lines.append(f"{typed} doesn't reach {key}, which keeps its own value ({_words(value)}). To give it this "
+                         f"one too, run `moseq2 extract {typed} {key}`.")
+        else:
+            listed = ", ".join(f"{key} ({_words(value)})" for key, value in held.items())
+            lines.append(f"{typed} doesn't reach {len(held)} recordings that keep their own value: {listed}. To give "
+                         f"one this value too, run `moseq2 extract {typed} RECORDING`.")
+    return lines
+
+
 def _end(failed: dict) -> None:
     """Exit as a run with ``failed`` recordings ends: 3 when any failed with a bug (each traceback shown,
     then the bug line), 1 when every failure was an expected one; nothing when none failed."""
@@ -149,6 +192,9 @@ def extract(ctx, recordings, wait, stop_jobs, quiet, debug, **_):
             ids = extraction.stop(project, keys)
             reporter.status(cancelled_line(ids) if ids else NOTHING_TO_STOP)
             return extraction.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
+        if not recordings:
+            for line in not_reached_lines(ctx, project, settings):
+                reporter.status(line)
         try:
             run = extraction.extract(project, recordings=list(recordings) or None, settings=settings,
                                      reporter=reporter)

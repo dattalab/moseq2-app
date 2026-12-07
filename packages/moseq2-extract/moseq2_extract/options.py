@@ -28,7 +28,8 @@ not settings: they are the steps' arguments.
   settings file.
 
 The fields marked ``arena=True`` are the settings the arena tool sets for each
-recording (``session_config.ARENA_TOOL_SETTINGS``). Every class here but the
+recording (``session_config.ARENA_TOOL_SETTINGS``); ``crop_size`` is not one of
+them, since it is the same for every recording. Every class here but the
 utilities' and the computing block reads ``config.yaml``'s ``extract`` section
 (``EXTRACT_STAGE``), and ``camera_type`` from its top level. A range passed
 explicitly in ``bg_roi_depth_range`` (typed on the command line, or in a
@@ -247,7 +248,7 @@ class ExtractOptions(RoiOptions, CleaningOptions):
     num_frames: int | None = option(None, "--num-frames", "-n", type=int,
                                     help="Extract only this many frames of each recording; left empty, every frame.")
     crop_size: tuple = option(
-        (80, 80), "--crop-size", "-c", type=(int, int), arena=True,
+        (80, 80), "--crop-size", "-c", type=(int, int),
         help="The width and height, in pixels, of the box cut out around the mouse in every frame.",
         control=Control("number", "Crop around the mouse", minimum=40, maximum=200, unit="pixels",
                         help="The size of the square cut out around the mouse in every frame.",

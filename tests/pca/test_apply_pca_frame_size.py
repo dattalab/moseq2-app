@@ -87,18 +87,18 @@ def test_sessions_of_another_size_stop_before_scoring(tmp_path, no_dask):
     assert "64 x 64" in message
     assert "6400" in message and "80 x 80" in message
     assert pca_file in message
-    assert "crop_size" in message
-    assert "session_config.yaml" in message
+    assert "crop_size in config.yaml, or --crop-size on the command line" in message
 
 
 def test_sessions_of_different_sizes_say_where_crop_size_is_set(tmp_path):
-    """A recording saved in the arena tool takes crop_size from its session_config.yaml entry."""
+    """The crop size is the same for every recording: config.yaml's, or the one typed as ``--crop-size``. No
+    recording's entry in session_config.yaml sets it, so the message does not send anyone there."""
     paths = make_sessions(tmp_path / "input", {"uuid-a": (80, 80), "uuid-b": (64, 64)})
     with pytest.raises(ValueError) as e:
         check_frame_shapes(list(paths.values()), [{"uuid": uuid} for uuid in paths])
     message = str(e.value)
-    assert "crop_size in config.yaml" in message
-    assert "session_config.yaml" in message
+    assert "crop_size in config.yaml, or --crop-size on the command line" in message
+    assert "session_config.yaml" not in message
 
 
 def test_only_the_mismatching_sessions_are_listed(tmp_path, no_dask, monkeypatch):

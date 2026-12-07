@@ -10,9 +10,10 @@ Opening the widget writes nothing: it shows each recording's saved parameters
 over the configuration, or, for a recording with none saved, the configuration
 with ``detect_and_set_camera_parameters`` run over it. The widget lets a user
 look at the floor it found, adjust the parameters, and save; saving writes the
-arena tool's settings for that recording, and only that recording, into
-``session_config.yaml`` in the project folder, keyed by the recording's path
-below the project. Opening the tool again shows what was saved.
+arena tool's settings for that recording whose value differs from the
+configuration's, and only that recording's, into ``session_config.yaml`` in the
+project folder, keyed by the recording's path below the project. Opening the
+tool again shows what was saved.
 
 The widget is a Panel object, so the tests drive it the way the browser does:
 they set a parameter, or assign a button's ``value``, and the callbacks run in
@@ -94,6 +95,19 @@ def parameters(session_config, recording="saline_example_0/depth.avi"):
     return plain(read_yaml(str(session_config)))[recording]
 
 
+def extracted_with(root, recording="saline_example_0/depth.avi"):
+    """The arena tool's settings one recording of the project at ``root`` is extracted with: its saved entry
+    over config.yaml, as extraction resolves them, as plain yaml types."""
+    from moseq2_common.project import Project
+    from moseq2_extract.session_config import ARENA_TOOL_SETTINGS, extract_settings, read_entries, \
+        recording_options
+
+    project = Project.at(root)
+    resolved = recording_options(extract_settings(project.config_file),
+                                 read_entries(project).get(recording)).as_dict()
+    return plain({name: resolved[name] for name in ARENA_TOOL_SETTINGS})
+
+
 def with_head_tail_detection(root, raw_sessions):
     """Put the published adult C57 head/tail classifier in the project ``root``, as its download does the first
     time the Arena tool opens: the fixture's copy, so nothing is downloaded. The preview orients the mouse with
@@ -144,14 +158,14 @@ def test_every_recording_gets_a_parameter_file(arena, project):
 
 
 def test_detected_parameters_are_unchanged(arena, data_regression):
-    """2. Every arena-tool setting a recording's entry holds, pinned.
+    """2. Every arena-tool setting a recording is extracted with, pinned: its saved
+    entry over config.yaml.
 
-    These are the values extraction takes from the entry over config.yaml, and
-    they come from a dependency's detection routine rather than from anything
-    written down, so a change in moseq2-extract shows up here as a change to
-    every user's extraction.
+    The entry holds the values that differ from config.yaml, and those come from a
+    dependency's detection routine rather than from anything written down, so a
+    change in moseq2-extract shows up here as a change to every user's extraction.
     """
-    saved = parameters(arena)
+    saved = extracted_with(arena.parent)
     data_regression.check({k: v for k, v in sorted(saved.items()) if k not in PATH_KEYS})
 
 
@@ -249,10 +263,11 @@ def test_computing_the_arena_mask_finds_the_floor(scratch):
 
 
 def test_saving_records_the_parameters_as_set(scratch):
-    """10. What the save button writes, parameter by parameter.
+    """10. What the save button saves, parameter by parameter.
 
     This is the tool's contract with the Extract step: whatever a user settles on in the
-    widget is what extraction runs with.
+    widget is what extraction runs with, from the saved entry where it differs from
+    config.yaml and from config.yaml where it does not.
     """
     _, data, buttons = open_widget(scratch)
     data.depth_range = (600, 700)
@@ -260,16 +275,14 @@ def test_saving_records_the_parameters_as_set(scratch):
     data.mouse_height = (15, 100)
     data.dilation_kernel = 12
     data.mask_shape = "rectangle"
-    data.crop_size = 100
     data.mask_index = 1
     data.mask_weight1, data.mask_weight2, data.mask_weight3 = 2, 0.5, 3
     click(buttons["Save session parameters"])
 
-    saved = parameters(scratch / "session_config.yaml", data.path)
+    saved = extracted_with(scratch, data.path)
     for key, parameter in SAVED_BY.items():
         assert saved[key] == plain(getattr(data, parameter)), f"{key} came from {parameter}"
     assert (saved["min_height"], saved["max_height"]) == data.mouse_height
-    assert saved["crop_size"] == [100, 100]
     assert saved["bg_roi_dilate"] == [12, 12]
     assert saved["bg_roi_weights"] == [2, 0.5, 3]
 
@@ -396,7 +409,7 @@ def test_filter_sizes_are_read_as_python_literals(scratch, typed, expected):
     data.spatial_filter = typed
     click(buttons["Save session parameters"])
 
-    assert parameters(scratch / "session_config.yaml", data.path)["spatial_filter_size"] == expected
+    assert extracted_with(scratch, data.path)["spatial_filter_size"] == expected
 
 
 @pytest.mark.parametrize("typed", ["3 by 3", "", "three"])
@@ -414,7 +427,7 @@ def test_a_filter_size_that_is_not_python_falls_back(scratch, typed, box, key, f
     setattr(data, box, typed)
     click(buttons["Save session parameters"])
 
-    assert parameters(scratch / "session_config.yaml", data.path)[key] == fallback
+    assert extracted_with(scratch, data.path)[key] == fallback
 
 
 def test_the_weight_boxes_accept_a_decimal(scratch):
@@ -776,4 +789,4 @@ def test_the_tool_opens_and_previews_a_config_that_turns_a_filter_off(tmp_path, 
     click(buttons["Compute extraction"])
     assert data.images["Extracted mouse"] is not None
     click(buttons["Save session parameters"])
-    assert parameters(root / "session_config.yaml", data.path)[key] == off
+    assert extracted_with(root, data.path)[key] == off
