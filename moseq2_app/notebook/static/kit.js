@@ -35,12 +35,15 @@ function row(field, control) {
       ? h("div", {}, h("span", { class: field.note_warn ? "m2-note warn" : "m2-note" }, field.note)) : null));
 }
 
-// One choice from a list: a dropdown, with an optional hint underneath.
+// One choice from a list: a dropdown, with an optional hint underneath. The browser holds an option's
+// value as text, so a pick is handed on as its choice's own value (2 hours is 2, not "2"), and the
+// option shown is the one whose value reads the same as the current one.
 function choiceControl(field, value, onChange) {
+  const isCurrent = (c) => String(c.value) === String(value);
   const select = h("select", { class: "m2-select", "aria-label": field.label,
-    onchange: (e) => onChange(e.target.value) },
-    field.choices.map((c) => h("option", { value: c.value, selected: c.value === value }, c.label)));
-  const chosen = field.choices.find((c) => c.value === value);
+    onchange: (e) => onChange(field.choices[e.target.selectedIndex].value) },
+    field.choices.map((c) => h("option", { value: c.value, selected: isCurrent(c) }, c.label)));
+  const chosen = field.choices.find(isCurrent);
   const warn = chosen && chosen.warning;
   const hint = warn || field.hint;
   return h("div", {}, select, hint ? h("div", {}, h("span", { class: warn ? "m2-note warn" : "m2-note" }, hint)) : null);
