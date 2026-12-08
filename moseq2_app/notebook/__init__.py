@@ -19,7 +19,8 @@ package under its name, so the package's class (``_StepsPackage``) binds the
 function in its place: each step's name here is its function, whether the
 module or the name was imported first. The module itself is
 ``importlib.import_module("moseq2_app.notebook.<module>")``, and
-``from moseq2_app.notebook.<module> import <name>`` imports from it.
+``from moseq2_app.notebook.<module> import <name>`` imports from it;
+``import moseq2_app.notebook.<module> as name`` gives the function.
 """
 
 from __future__ import annotations

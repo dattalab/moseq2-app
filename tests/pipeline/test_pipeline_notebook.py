@@ -55,7 +55,10 @@ def test_each_step_cell_is_two_lines():
 
 def test_the_steps_are_numbered_1_to_9_in_order():
     """After the Welcome cell, each step's header comes right before its cell, says which of the nine it is, and
-    carries its number and title."""
+    carries its number and the title ``moseq2 show-status`` gives the step (``moseq2_app.status.STEPS``)."""
+    from moseq2_app.status import STEPS as STATUS_STEPS
+
+    assert [title for _, _, title in STEPS] == list(STATUS_STEPS.values())
     cells = _cells()
     assert cells[0]["cell_type"] == "markdown"
     pairs = list(zip(cells[1::2], cells[2::2]))
