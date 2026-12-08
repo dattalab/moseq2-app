@@ -5,8 +5,8 @@ into the model's analysis folder (``models/model/`` for ``models/model.p``) what
 the 1.x Analysis notebook computed: ``moseq_df`` and ``stats_df`` (``.parquet``
 and ``.csv``), each group's transition matrix and syllable counts (``.csv``), a
 crowd movie of each syllable (``crowd_movies/``), and figures in ``plots/``
-(``.png``, ``.pdf``): the fingerprints, the syllable dendrogram, the transition
-matrices, the share of frames by group, the transition grids, the scalar
+(``.png``, ``.pdf``): the fingerprints and the syllable dendrogram, each with
+the numbers it draws beside it (``.json``), the transition matrices, the share of frames by group, the transition grids, the scalar
 summary, the group and per-recording position heatmaps, the transition graph and
 the usage plot. Each part keeps a record of what it was made from, and a run
 computes again only the parts whose record is out of date with the model, the
@@ -54,6 +54,8 @@ RECORDS = {
 FIGURES = ("transition_matrices", "moseq_fingerprint", "syllable_dendrogram", "share_of_frames",
            "transitions_most_used", "scalars_summary", "group_heat_map", "session_heat_map", "transitions",
            "syll_stat")
+#: The figures the notebook's page draws itself, each with the numbers it draws beside it (``.json``).
+DRAWN = ("moseq_fingerprint", "syllable_dendrogram")
 
 #: The parts that compare groups; the dendrogram and the crowd movies (not separated by group) don't.
 BY_GROUP = ("statistics", "transition_matrices", "fingerprints", "share_of_frames", "transition_grids",
@@ -85,8 +87,9 @@ def test_analyze_writes_every_table_and_figure_with_a_record(analyzed):
         assert (folder / f"{group}_bigram_transition_matrix.csv").is_file()
         assert (folder / f"{group}_syllable_counts.csv").is_file()
     for stem in FIGURES:
-        assert sorted(p.name for p in (folder / "plots").glob(f"{stem}.*")) == [f"{stem}.{s}" for s in
-                                                                               ("pdf", "png", "yaml")], stem
+        suffixes = ("json", "pdf", "png", "yaml") if stem in DRAWN else ("pdf", "png", "yaml")
+        assert sorted(p.name for p in (folder / "plots").glob(f"{stem}.*")) == [f"{stem}.{s}" for s in suffixes], \
+            stem
 
     assert set(RECORDS) == set(PARTS)
     for part, name in RECORDS.items():

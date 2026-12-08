@@ -16,6 +16,8 @@ not what any one animal did.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 
@@ -46,9 +48,9 @@ def test_the_distances_are_a_symmetric_comparison_of_every_pair(analysis, covere
 
 
 def test_each_leaf_is_a_syllable_analyzed_named_as_typed(analysis_project_1_6, tmp_path, monkeypatch):
-    """One leaf per syllable analyzed, 0 to n - 1 in the model's numbering, each labelled with its number after
-    the name typed for it in the Analysis step, when there is one. A name for a syllable beyond the ones analyzed,
-    or an empty one, is left out."""
+    """One leaf per syllable analyzed, 0 to n - 1 in the model's numbering, each labelled with its number, then
+    the name typed for it in the Analysis step when there is one. A name for a syllable beyond the ones analyzed,
+    or an empty one, is left out, in the figure and in the numbers saved beside it that the page draws."""
     from analysis_projects import analysis_files
     from moseq2_viz import steps
     from moseq2_viz.model.util import parse_model_results
@@ -66,10 +68,15 @@ def test_each_leaf_is_a_syllable_analyzed_named_as_typed(analysis_project_1_6, t
     covered = covering(list(parse_model_results(str(model))["labels"]))
     names = {0: "rear", 2: "walk", 5: "", covered + 3: "beyond"}
 
-    steps.dendrogram(model, extractions, scores, tmp_path / "dendrogram", max_syllable=covered, names=names)
+    result = steps.dendrogram(model, extractions, scores, tmp_path / "dendrogram", max_syllable=covered,
+                              names=names)
 
     (figure,) = drawn
     leaves = [label.get_text() for label in figure.axes[0].get_xticklabels()]
     assert len(leaves) == covered
-    assert set(leaves) == ({str(i) for i in range(covered)} - {"0", "2"}) | {"rear-0", "walk-2"}
+    assert set(leaves) == ({str(i) for i in range(covered)} - {"0", "2"}) | {"0 rear", "2 walk"}
     assert not any("beyond" in leaf for leaf in leaves)
+    saved = json.loads(result.data_file.read_text(encoding="utf-8"))
+    assert sorted(saved["leaves"]) == list(range(covered))
+    assert [steps._leaf(s, saved["names"]) for s in saved["leaves"]] == leaves
+    assert saved["names"] == {"0": "rear", "2": "walk"}

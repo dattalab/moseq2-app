@@ -349,6 +349,23 @@ def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px):
     return np.hypot(dx, dy)
 
 
+def unmatched_timestamps(h5_path) -> tuple[int, int] | None:
+    """How many timestamps and how many frames the extraction at ``h5_path`` holds, when its scalars don't each have
+    one value per timestamp: ``scalars_to_dataframe`` then leaves the recording out. None when they do, or when the
+    file has no timestamps or scalars to compare. The frames are the length most of its scalars have."""
+    with h5py.File(h5_path, "r") as f:
+        try:
+            times = len(read_timestamps(f, "milliseconds")[0])
+        except KeyError:
+            return None
+        scalars = f.get("scalars")
+        lengths = [len(item) for item in scalars.values() if isinstance(item, h5py.Dataset)] \
+            if isinstance(scalars, h5py.Group) else []
+    if not lengths or all(length == times for length in lengths):
+        return None
+    return times, max(set(lengths), key=lengths.count)
+
+
 def scalars_to_dataframe(index: dict, include_keys: list = ['SessionName', 'SubjectName', 'StartTime'],
                          disable_output=False, force_conversion=True, model_path=None):
     """

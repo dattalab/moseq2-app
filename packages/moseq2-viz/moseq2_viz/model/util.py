@@ -1295,7 +1295,8 @@ def make_separate_crowd_movies(config_data, sorted_index, group_keys, label_dict
     sorted_index (dict): Loaded index file and sorted files in list.
     group_keys (dict): Dict of group/session name keys paired with UUIDS to match with labels.
     label_dict (dict): dict of corresponding session UUIDs for all sessions included in labels.
-    output_dir (str): Path to output directory to save crowd movies in.
+    output_dir (str): Path to output directory to save crowd movies in; each group or session gets a folder in it,
+        named by the form of its name a folder name holds (``moseq2_viz.steps.group_file_names``).
     ordering (list): ordering for the new mapping of the relabeled syllable usages.
     sessions (bool): indicates whether session crowd movies are being generated.
 
@@ -1304,7 +1305,10 @@ def make_separate_crowd_movies(config_data, sorted_index, group_keys, label_dict
     """
 
     from moseq2_viz.io.video import write_crowd_movies
+    from moseq2_viz.steps import group_file_names
 
+    # each group's or session's folder is named by the form of its name a folder name holds
+    folders = group_file_names(group_keys)
     cm_paths = {}
     for k, uuids in group_keys.items():
         # Filter group labels to pair with respective UUIDs
@@ -1317,7 +1321,7 @@ def make_separate_crowd_movies(config_data, sorted_index, group_keys, label_dict
         }
 
         # create a subdirectory for each group
-        output_subdir = join(output_dir, k)
+        output_subdir = join(output_dir, folders[str(k)])
         os.makedirs(output_subdir, exist_ok=True)
 
         # Write crowd movie for given group and syllable(s)
