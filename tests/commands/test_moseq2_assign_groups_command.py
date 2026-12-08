@@ -12,6 +12,7 @@ anything is written, saying what to do.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -85,6 +86,46 @@ def test_matching_sets_every_recording_whose_name_contains_it(project):
     assert example_1.stderr.splitlines() == ["amphetamine_example_1/depth.avi: amph → relabeled",
                                              "saline_example_1/depth.avi: control → relabeled",
                                              f"Saved to {project.config_file}."]
+
+
+def _without_groups(text: str) -> list[str]:
+    """The lines of a ``config.yaml`` outside its ``groups`` block."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("groups:"):
+            inside = True
+            continue
+        if inside and line.startswith((" ", "-")):
+            continue
+        inside = False
+        kept.append(line)
+    return kept
+
+
+def test_saving_groups_leaves_the_rest_of_config_yaml_as_it_was(project):
+    """Every other setting keeps its value, its place and its line, the left-out list included; no other file of
+    the project changes."""
+    from moseq2_common.options import read_config, save_settings
+    from moseq2_viz.options import CrowdMovieOptions
+
+    save_settings(project, CrowdMovieOptions, {"max_examples": 7, "separate_by": "groups"})
+    text, data = project.config_file.read_text(), read_config(project.config_file)
+    others = {path: path.read_bytes() for path in Path(project.folder).rglob("*")
+              if path.is_file() and path != project.config_file}
+
+    result = _run(["assign-groups", key("amphetamine_example_2"), "amph"], project.folder)
+
+    assert result.exit_code == 0, result.output
+    after = read_config(project.config_file)
+    assert after["groups"] == {**SAVED, key("amphetamine_example_2"): "amph"}
+    assert list(after) == list(data)
+    assert {name: value for name, value in after.items() if name != "groups"} == {
+        name: value for name, value in data.items() if name != "groups"}
+    assert after["exclude"] == [LEFT_OUT] and after["crowd_movies"]["max_examples"] == 7
+    assert _without_groups(project.config_file.read_text()) == _without_groups(text)
+    assert {path: path.read_bytes() for path in others} == others
+    assert sorted(path for path in Path(project.folder).rglob("*") if path.is_file()) == sorted(
+        [*others, project.config_file])
 
 
 def test_an_unknown_recording_names_the_known_ones(project):

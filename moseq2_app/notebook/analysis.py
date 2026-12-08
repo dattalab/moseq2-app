@@ -14,10 +14,11 @@ with a name box, its usage (its share of the times syllables occur), its median
 length and, once its crowd movie is ready, Watch, which plays the movie under
 its row; "How the groups differ", each group's share of frames for the
 ``GROUP_CHART`` most used, with standard-error whiskers; "Transitions", a grid
-per group for the ``TRANSITION_CHART`` most used; and two figures the analysis
-saved, "Behavioral summary" (the fingerprints) and "Syllables that move alike"
-(the dendrogram), each while its part is up to date. Every chart drawn here is
-also saved by the analysis (``moseq2_viz.project.FIGURES``).
+per group for the ``TRANSITION_CHART`` most used; "Behavioral summary" (the
+fingerprints) and "Syllables that move alike" (the dendrogram), each drawn from
+the numbers its part saved beside its figure
+(``moseq2_viz.project.figure_data``) while the part is up to date. Every chart
+drawn here is also saved by the analysis (``moseq2_viz.project.FIGURES``).
 
 The button, "Analyze" ("Compute again" once it has run), starts
 ``moseq2_viz.project.analyze``, the function ``moseq2 analyze`` runs, in the
@@ -42,7 +43,6 @@ Each request from the page is a message: ``start``, ``stop``, ``name``
 
 from __future__ import annotations
 
-import base64
 import io
 import os
 import struct
@@ -56,7 +56,7 @@ from moseq2_app.notebook._widget import _LineReporter, _NoBar, RunningStep, sess
 from moseq2_common import capture
 from moseq2_common.project import Project
 from moseq2_common.report import reporting
-from moseq2_viz.project import FIGURES, GROUP_CHART, NAMES_FILE, PARTS, PLOTS, SKIPPED, WROTE
+from moseq2_viz.project import GROUP_CHART, NAMES_FILE, PARTS, SKIPPED, WROTE
 
 __all__ = ["AnalysisWidget", "analysis"]
 
@@ -76,7 +76,7 @@ PART_NAMES = {
     "crowd_movies": "Crowd movies",
 }
 
-#: The parts whose saved figure the dashboard shows as it is.
+#: The parts whose figure the dashboard draws from the numbers the part saved (``moseq2_viz.project.figure_data``).
 SHOWN_FIGURES = ("fingerprints", "dendrogram")
 
 #: The crowd movies' progress bar (``moseq2_viz.io.video.write_crowd_movies``); a render per group adds " ({group})".
@@ -125,11 +125,6 @@ def _whole(path: Path) -> bool:
     except (OSError, struct.error):
         return False
     return indexed
-
-
-def _png(path: Path) -> str:
-    """The image at ``path`` as a URL the page shows."""
-    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
 
 
 def _when(iso: str) -> str:
@@ -242,7 +237,8 @@ class AnalysisWidget(RunningStep):
     parts = traitlets.List().tag(sync=True)
     #: The syllables whose crowd movie is ready to watch.
     movies = traitlets.List().tag(sync=True)
-    #: The saved figures the dashboard shows, by part (``SHOWN_FIGURES``), each while its part is up to date.
+    #: The numbers of the figures the dashboard draws, by part (``SHOWN_FIGURES``), each while its part is up to
+    #: date: ``moseq2_viz.steps.fingerprint_data``'s and ``tree_data``'s.
     figures = traitlets.Dict().tag(sync=True)
     #: The syllable names saved for this model, by syllable number (as text).
     names = traitlets.Dict().tag(sync=True)
@@ -310,17 +306,16 @@ class AnalysisWidget(RunningStep):
         return current
 
     def _figures(self) -> dict:
-        from moseq2_viz.project import analysis_folder
+        from moseq2_viz.project import figure_data
 
         if not self.results:
             return {}
         current = self._current()
-        plots = analysis_folder(self.project) / PLOTS
         shown = {}
         for key in SHOWN_FIGURES:
-            image = plots / f"{FIGURES[key]}.png"
-            if key in current and image.is_file():
-                shown[key] = _png(image)
+            data = figure_data(self.project, key) if key in current else None
+            if data is not None:
+                shown[key] = data
         return shown
 
     def _ready(self) -> list[int]:

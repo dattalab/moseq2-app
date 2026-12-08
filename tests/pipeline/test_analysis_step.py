@@ -4,7 +4,8 @@ Running the cell only opens the GUI: "Computed", the step's status and each
 part of the analysis with whether it is up to date, then the dashboard of what
 the saved analysis gives: the syllables, each with a name box, its share of
 frames, its median length and Watch once its crowd movie is ready; how the
-groups differ; transitions; and two of the saved figures. Opening it computes
+groups differ; transitions; and the fingerprints and the dendrogram, drawn from
+the numbers saved beside their figures. Opening it computes
 nothing. Its button runs ``moseq2_viz.project.analyze`` in the background, each
 part's row following the run and Watch appearing beside each syllable as its
 crowd movie is done. A name typed is saved with a record naming the model;
@@ -25,7 +26,6 @@ imported first (``test_pipeline_notebook.py``).
 
 from __future__ import annotations
 
-import base64
 import collections
 import dataclasses
 import io
@@ -148,10 +148,6 @@ def _files(folder) -> dict:
             for path in Path(folder).rglob("*")}
 
 
-def _png(path) -> str:
-    return "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode()
-
-
 def test_opening_shows_saved_results_without_computing(project, in_folder, fit_up_to_date, monkeypatch):
     from moseq2_viz import project as analysis
 
@@ -174,9 +170,9 @@ def test_opening_shows_saved_results_without_computing(project, in_folder, fit_u
     # each syllable's crowd movie that `moseq2 analyze` rendered can be watched
     assert widget.movies == [s for s in results["syllables"] if analysis.crowd_movie(project, s) is not None]
     assert widget.movies[:3] == [0, 1, 2]
-    plots = _folder(project) / analysis.PLOTS
-    assert widget.figures == {key: _png(plots / f"{analysis.FIGURES[key]}.png")
-                              for key in ("fingerprints", "dendrogram")}
+    # the fingerprints and the dendrogram, as the numbers saved beside their figures
+    assert widget.figures == {key: analysis.figure_data(project, key) for key in ("fingerprints", "dendrogram")}
+    assert widget.figures["fingerprints"]["rows"] and widget.figures["dendrogram"]["leaves"]
     assert widget.run["state"] == "idle"
     assert widget.phase == "analysis"
     # nothing ran and nothing was written
@@ -440,8 +436,8 @@ def test_every_chart_shown_is_saved(project, in_folder, fit_up_to_date):
     widget = _open(project, in_folder)
     results = widget.results
 
-    # the page draws the syllables (saved as the usage plot), how the groups differ with two groups or more, and the
-    # transitions; and shows the fingerprints and the dendrogram as saved
+    # the page draws the syllables (saved as the usage plot), how the groups differ with two groups or more, the
+    # transitions, and the fingerprints and the dendrogram from the numbers saved beside their figures
     drawn = ["usage", "share_of_frames", "transition_grids", *sorted(widget.figures)]
     assert len(results["groups"]) > 1 and results["transition_syllables"]
     assert sorted(widget.figures) == ["dendrogram", "fingerprints"]
@@ -449,8 +445,9 @@ def test_every_chart_shown_is_saved(project, in_folder, fit_up_to_date):
         stem = plots / analysis.FIGURES[key]
         for suffix in (".png", ".pdf", ".yaml"):
             assert stem.with_name(f"{stem.name}{suffix}").is_file(), (key, suffix)
-    for key, url in widget.figures.items():
-        assert url == _png(plots / f"{analysis.FIGURES[key]}.png")
+    for key, data in widget.figures.items():
+        stem = plots / analysis.FIGURES[key]
+        assert data == json.loads(stem.with_name(f"{stem.name}.json").read_text(encoding="utf-8"))
     # each chart covers what its saved figure covers
     assert results["group_chart"] == analysis.GROUP_CHART
     assert results["transition_syllables"] == list(range(analysis.TRANSITION_CHART))

@@ -1,0 +1,140 @@
+"""Recordings left out of Analysis, and what its status says when it can't analyze.
+
+A recording ``config.yaml``'s ``exclude`` lists (Setup's unticked ones) is left
+out of every part: the analysis written after it was left out names none of its
+frames. With every recording left out there is nothing to analyze, and both a
+run and the status say so and say to include recordings again in Setup, rather
+than saying to fit the model. Whatever stops a run, the status says it in place
+of a guess that the analysis stopped before it finished.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pandas as pd
+import pytest
+from click.testing import CliRunner
+
+from analysis_projects import light_copy
+from moseq2_app.cli import cli
+from moseq2_common.project import StepStatus
+from moseq2_common.yaml import read_yaml, write_config
+
+
+def _exclude(project, keys) -> None:
+    data = read_yaml(str(project.config_file))
+    data["exclude"] = list(keys)
+    write_config(data, str(project.config_file))
+
+
+def _keys(project) -> list[str]:
+    from moseq2_common.bookkeeping import session_index
+
+    return [entry["key"] for entry in session_index(project)["files"]]
+
+
+def test_a_left_out_recording_stays_out(analyzed, tmp_path, monkeypatch):
+    """Leaving a recording out puts the analysis out of date, naming it; the statistics then written hold none of
+    its frames, their record lists the recordings analyzed without it, and the page's results count one fewer."""
+    from moseq2_common.bookkeeping import session_index
+    from moseq2_viz import project as analysis
+
+    project = light_copy(analyzed.project.folder, tmp_path / "project")
+    entry = session_index(project)["files"][0]
+    key, uuid = entry["key"], str(entry["uuid"])
+    _exclude(project, [key])
+
+    assert analysis.status(project) == StepStatus("stale", analysis.LEFT_OUT.format(keys=key, verb="was"))
+    assert analysis.status_by_part(project).parts == dict.fromkeys(analysis.PARTS, "stale")
+    real = analysis._parts
+    monkeypatch.setattr(analysis, "_parts",
+                        lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key == "statistics"])
+
+    run = analysis.analyze(project)
+
+    assert key not in run.recordings and len(run.recordings) == 19
+    folder = analysis.analysis_folder(project)
+    assert uuid not in set(pd.read_parquet(folder / "moseq_df.parquet", columns=["uuid"])["uuid"])
+    assert uuid not in set(pd.read_parquet(folder / "stats_df.parquet", columns=["uuid"])["uuid"])
+    record = read_yaml(str(folder / "moseq_df.yaml"))
+    assert key not in record["notes"]["sessions"] and len(record["notes"]["sessions"]) == 19
+    assert analysis._entry_for(record["inputs"], project, entry["path"][0]) is None
+    assert analysis.status_by_part(project).parts["statistics"] == "current"
+    assert analysis.analysis_results(project)["sessions"] == 19
+
+
+def test_every_recording_left_out_says_to_include_them_in_setup(analysis_project_1_6, tmp_path):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_viz import project as analysis
+
+    project = light_copy(analysis_project_1_6, tmp_path / "project")
+    _exclude(project, _keys(project))
+
+    with pytest.raises(ExpectedError) as error:
+        analysis.analyze(project)
+
+    assert str(error.value) == analysis.NOTHING_INCLUDED.format(n=20)
+    assert error.value.fix == analysis.NOTHING_INCLUDED_FIX
+    assert str(error.value) == "This project leaves out all 20 of its recordings, so there is nothing to analyze."
+    assert error.value.fix == ("include the recordings to analyze again in the notebook's Setup step, or with "
+                               "`moseq2 setup --include RECORDING` for each one, then run `moseq2 analyze` again.")
+    assert analysis.status(project) == StepStatus(
+        "stale", f"Can't be analyzed. {analysis.NOTHING_INCLUDED.format(n=20)} To fix it: "
+                 f"{analysis.NOTHING_INCLUDED_FIX}")
+    assert analysis.status_by_part(project).parts == {}
+    assert analysis.analysis_results(project) == {}
+
+    before = os.getcwd()
+    os.chdir(project.folder)
+    try:
+        result = CliRunner().invoke(cli, ["analyze"], prog_name="moseq2")
+    finally:
+        os.chdir(before)
+    assert result.exit_code == 1, result.output
+    assert (f"Error: {analysis.NOTHING_INCLUDED.format(n=20)}\nTo fix it: {analysis.NOTHING_INCLUDED_FIX}\n"
+            in result.stderr), result.stderr
+
+
+def test_the_only_recording_left_out_says_so(analysis_project_1_6, tmp_path, monkeypatch):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_viz import project as analysis
+
+    project = light_copy(analysis_project_1_6, tmp_path / "project")
+    keys = _keys(project)
+    _exclude(project, keys[:1])
+    monkeypatch.setattr(analysis, "_index", lambda project, quiet: {"files": [], "excluded": {keys[0]: "uuid"}})
+
+    with pytest.raises(ExpectedError) as error:
+        analysis.analyze(project)
+
+    assert str(error.value) == analysis.NOTHING_INCLUDED_ONE
+    assert str(error.value) == "This project leaves out its only recording, so there is nothing to analyze."
+
+
+def test_the_status_says_what_stops_a_run(analysis_project_1_6, tmp_path, monkeypatch):
+    """The model labels none of the recordings included: the status says so, with what to do, as a run would.
+    A project whose model can't be read: the status names the error and says to run the step to see it whole."""
+    from moseq2_viz import project as analysis
+
+    project = light_copy(analysis_project_1_6, tmp_path / "project")
+    real = analysis._load_model
+
+    def others(path):
+        labels, ordering, fps, fitted = real(path)
+        return {f"another-{uuid}": value for uuid, value in labels.items()}, ordering, fps, fitted
+
+    monkeypatch.setattr(analysis, "_load_model", others)
+    assert analysis.status(project) == StepStatus(
+        "stale", f"Can't be analyzed. {analysis.NOTHING_LABELLED.format(n=20)} To fix it: "
+                 f"{analysis.NOTHING_LABELLED_FIX}")
+
+    def unreadable(path):
+        raise OSError(f"[Errno 5] Input/output error: '{path}'")
+
+    monkeypatch.setattr(analysis, "_load_model", unreadable)
+    text = analysis.status(project).text
+    assert text == analysis.UNREADABLE.format(
+        error=f"OSError: [Errno 5] Input/output error: '{analysis.model_file(project)}'")
+    assert text.startswith("Can't tell whether it is up to date: reading the project and its model failed (OSError: ")
+    assert analysis.status_by_part(project).parts == {}
