@@ -4,16 +4,19 @@
 yet), ``current`` (up to date), ``stale`` (out of date, and why), ``blocked``
 (waiting for the step before it) or ``running`` (a fit in progress). Each
 package's project layer judges its own output (``moseq2_pca.project.status``,
-``moseq2_model.project.status``); this module adds the chain across packages,
-which no single package can see: Fit model waits while Scores and changepoints
-is not up to date (W43), since a model fitted to scores that are about to
-change describes nothing the later steps can use. While a fit is queued or
-running, Fit model's status says how far it has got instead (W43's running
-line; for labelling with a model fitted before, W56's progress), whatever the
-steps before it say.
+``moseq2_model.project.status``, ``moseq2_viz.project.status``); this module
+adds the chain across packages, which no single package can see: Fit model waits
+while Scores and changepoints is not up to date (W43), since a model fitted to
+scores that are about to change describes nothing the later steps can use, and
+Analysis waits while Fit model is not up to date (W51), for the same reason one
+step on. While a fit is queued or running, Fit model's status says how far it
+has got instead (W43's running line; for labelling with a model fitted before,
+W56's progress), whatever the steps before it say, and Analysis waits for it.
+``analysis_status`` gives Analysis's status with each of its parts' own, which
+its GUI lists.
 
 The steps are named as their commands and ``step_lock`` name them: ``train-pca``,
-``scores-and-changepoints`` and ``fit-model``.
+``scores-and-changepoints``, ``fit-model`` and ``analyze``.
 """
 
 from __future__ import annotations
@@ -24,10 +27,10 @@ from pathlib import Path
 
 from moseq2_common.project import Project, StepStatus
 
-__all__ = ["STEPS", "fit_running_text", "step_status"]
+__all__ = ["STEPS", "analysis_status", "fit_running_text", "step_status"]
 
 #: The steps ``step_status`` knows, in pipeline order.
-STEPS = ("train-pca", "scores-and-changepoints", "fit-model")
+STEPS = ("train-pca", "scores-and-changepoints", "fit-model", "analyze")
 
 #: W43: Fit model waiting for Scores and changepoints.
 WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. Run it first."
@@ -37,6 +40,10 @@ FITTING = "Fitting: round {done} of {total}, started {when}{where}."
 #: W56's progress while the step labels the recordings with a model fitted before, in W43's form.
 LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
 QUEUED = "Waiting in the cluster's queue since {when}."
+#: W51: Analysis waiting for Fit model; and while a fit or labelling runs (Claude's draft).
+ANALYSIS_WAITING_NONE = "Waiting for Fit model, which hasn't been run yet. Run it first."
+ANALYSIS_WAITING_STALE = "Waiting for Fit model, which is out of date. Run it first."
+ANALYSIS_WAITING_RUNNING = "Waiting for Fit model, which is running now. Analysis can run once it finishes."
 
 
 def _clock(text) -> str:
@@ -85,6 +92,23 @@ def _fit_status(project: Project, label: Callable[[str], str] | None) -> StepSta
     return model.status(project, label=label)
 
 
+def analysis_status(project: Project, *, label: Callable[[str], str] | None = None):
+    """Analysis's status as its GUI shows it, with each part's own state beside it
+    (``moseq2_viz.project.AnalysisStatus``). While Fit model is not up to date, Analysis waits (W51), and no part is
+    judged: "hasn't been run yet" while there is no model, "is out of date" when there is one, and while a fit or
+    labelling runs, that it is running. ``label`` names each recording in the text (its session key when None)."""
+    from moseq2_viz import project as analysis
+
+    fit = step_status(project, "fit-model", label=label)
+    if fit.state == "running":
+        return analysis.AnalysisStatus(StepStatus("blocked", ANALYSIS_WAITING_RUNNING), {})
+    if fit.state != "current":
+        model = fit.state != "none" and analysis.model_file(project) is not None
+        return analysis.AnalysisStatus(StepStatus("blocked", ANALYSIS_WAITING_STALE if model else
+                                                  ANALYSIS_WAITING_NONE), {})
+    return analysis.status_by_part(project, label=label)
+
+
 def step_status(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> StepStatus:
     """Whether ``step``'s output is up to date with ``project``, and why not, as the step's GUI shows it
     (module docstring). ``label`` names each recording in the text (its session key when None)."""
@@ -94,4 +118,6 @@ def step_status(project: Project, step: str, *, label: Callable[[str], str] | No
         return pca.status(project, step, label=label)
     if step == "fit-model":
         return _fit_status(project, label)
+    if step == "analyze":
+        return analysis_status(project, label=label).status
     raise ValueError(f"No step {step!r} has a status here: the steps are {', '.join(STEPS)}.")
