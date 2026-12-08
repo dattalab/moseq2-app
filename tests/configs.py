@@ -2,11 +2,16 @@
 
 A 1.6 ``config.yaml`` holds ``camera_type`` at its top level, and every other
 setting in the section of its stage. These helpers take the settings of one
-section as a flat dict, the way the tests list them. ``write_bookkeeping``
-writes a ``moseq2-project.yaml`` listing given session files and outputs.
+section as a flat dict, the way the tests list them. ``edit_config`` edits a
+section of an existing file in place, as a person edits the file by hand.
+``write_bookkeeping`` writes a ``moseq2-project.yaml`` listing given session
+files and outputs.
 """
 
 from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import Iterator
 
 from moseq2_common.yaml import read_yaml, write_yaml
 
@@ -43,6 +48,26 @@ def update_settings(path, section: str = "extract", **changes) -> None:
         else:
             data.setdefault(section, {})[key] = value
     write_yaml(data, str(path))
+
+
+@contextmanager
+def edit_config(path, section: str | None = None) -> Iterator[dict]:
+    """Edit the config.yaml at ``path``: yield ``section`` (or, with ``section`` None, the whole file), and write
+    back what the block leaves in it, the rest of the file as it was. The file is read and written as the
+    pipeline reads and writes it (``moseq2_common.options.read_config``, ``moseq2_common.yaml.write_config``)."""
+    from moseq2_common.options import check_top_level, read_config
+    from moseq2_common.yaml import write_config
+
+    config = read_config(str(path))
+    if section is None:
+        edited = config
+    else:
+        check_top_level(str(path), config)
+        edited = dict(config.get(section) or {})
+    yield edited
+    if section is not None:
+        config[section] = edited
+    write_config(config, str(path))
 
 
 def write_bookkeeping(project, session_files=(), **pca) -> None:

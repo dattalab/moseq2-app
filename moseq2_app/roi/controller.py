@@ -7,9 +7,25 @@ import base64
 from bokeh.io import show
 import ipywidgets as widgets
 from bokeh.models import Div, CustomJS, Slider
-from moseq2_app.util import ClearOutputMixin
-from moseq2_app.gui.progress import get_session_paths
+from IPython.display import clear_output
+from moseq2_app.roi.sessions import extraction_movies
 from moseq2_extract.io.video import get_video_info
+
+
+class ClearOutputMixin:
+    """
+    The Clear Output button's handler.
+    """
+
+    def clear_on_click(self, b=None):
+        """
+        Clear the cell output
+
+        Args:
+        b (button click)
+        """
+
+        clear_output()
 
 
 class InteractiveExtractionViewer(ClearOutputMixin):
@@ -23,7 +39,7 @@ class InteractiveExtractionViewer(ClearOutputMixin):
         flipped (bool): indicates whether to show corrected flip videos
         """
 
-        self.sess_select = widgets.Dropdown(options=get_session_paths(data_path, extracted=True, flipped=flipped),
+        self.sess_select = widgets.Dropdown(options=extraction_movies(data_path, flipped=flipped),
                                             description='Session:', disabled=False, continuous_update=True)
 
         self.clear_button = widgets.Button(

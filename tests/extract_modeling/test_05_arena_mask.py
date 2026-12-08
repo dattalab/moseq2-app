@@ -40,9 +40,9 @@ import numpy as np
 import pytest
 
 from moseq2_app.roi.widget import ArenaMaskWidget
-from moseq2_app.util import update_config
 from moseq2_common.yaml import read_yaml
 
+from configs import edit_config
 from test_03_config import plain
 from widgets import buttons_of, click
 
@@ -318,7 +318,7 @@ def test_sorting_by_position_gives_extraction_the_arena_the_tool_showed(scratch)
     """``bg_sort_roi_by_position`` has no box in the tool; it comes from the config.
     Sorting this recording's five best regions top to bottom puts a fragment at
     the top edge ahead of the floor, and the tool has to show the same order."""
-    with update_config(str(scratch / "config.yaml"), section="extract") as config_data:
+    with edit_config(str(scratch / "config.yaml"), section="extract") as config_data:
         config_data["bg_sort_roi_by_position"] = True
         config_data["bg_sort_roi_by_position_max_rois"] = 5
     widget, data, buttons = open_widget(scratch)
@@ -517,7 +517,7 @@ def test_a_new_recording_is_detected_and_nothing_is_written(unextracted):
     parameters detected for it; opening the tool writes no entry for it, and
     every recording already in the file keeps what it has."""
     from moseq2_extract.util import detect_and_set_camera_parameters
-    from moseq2_app.util import read_and_clean_config
+    from moseq2_app.roi.widget import read_and_clean_config
 
     session_config = unextracted / "session_config.yaml"
     tune_first_recording(open_arena_tool(unextracted))
@@ -576,7 +576,7 @@ def plane_run(tmp_path_factory, raw_sessions):
     shutil.copytree(raw_sessions / STILL_RECORDING, root / STILL_RECORDING)
     config = root / "config.yaml"
     generate_config(str(config), "k2", overwrite=True)
-    with update_config(str(config), section="extract") as config_data:
+    with edit_config(str(config), section="extract") as config_data:
         config_data["use_plane_bground"] = True
         config_data["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
 
@@ -728,7 +728,7 @@ def test_arena_preview_matches_extraction_for_graduated_walls(tmp_path, raw_sess
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
     generate_config(str(config), "k2", overwrite=True)
-    with update_config(str(config), section="extract") as config_data:
+    with edit_config(str(config), section="extract") as config_data:
         config_data["graduate_walls"] = True
     classifier = with_head_tail_detection(root, raw_sessions)
 
@@ -780,7 +780,7 @@ def test_the_tool_opens_and_previews_a_config_that_turns_a_filter_off(tmp_path, 
     shutil.copytree(raw_sessions / "saline_example_0", root / "saline_example_0")
     config = root / "config.yaml"
     generate_config(str(config), "k2", overwrite=True)
-    with update_config(str(config), section="extract") as config_data:
+    with edit_config(str(config), section="extract") as config_data:
         config_data[key] = off
     with_head_tail_detection(root, raw_sessions)
 

@@ -5,14 +5,13 @@ PCA can run on a cluster while Scores and changepoints runs on this computer;
 each block reaches dask as 1.5.0's ``pca`` section did. A step that would replace
 an output asks on a terminal, and without one stops saying how to answer
 (W21). ``moseq2 standalone`` runs the file layer on the extractions named, on
-the command line or in a list, and writes the files named. The Apply
-Pre-trained Model notebook computes a project's scores with another project's
-components.
+the command line or in a list, and writes the files named. The project layer's
+``scores_and_changepoints`` computes a project's scores with another project's
+components (R25).
 """
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -28,8 +27,6 @@ from moseq2_common.computing import available_cores
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml
 from moseq2_pca import steps
-
-NOTEBOOKS = Path(__file__).resolve().parents[2] / "notebooks"
 
 
 def _run(args, cwd, **kwargs):
@@ -253,7 +250,7 @@ def test_standalone_scores_and_changepoints_writes_both_files(tmp_path):
     assert trap.unchanged()
 
 
-def test_the_apply_notebook_cell_uses_another_projects_components(tmp_path, monkeypatch):
+def test_scores_and_changepoints_uses_another_projects_components(tmp_path, monkeypatch):
     from moseq2_pca.project import scores_and_changepoints, train_pca
 
     trained = pca_project(tmp_path / "trained")
@@ -271,10 +268,3 @@ def test_the_apply_notebook_cell_uses_another_projects_components(tmp_path, monk
     assert str(components) in [item["path"] for item in record["inputs"]]
     assert [item["path"] for item in record["inputs"] if "uuid" in item] == extraction_files(new, SESSIONS[:2])
     assert not (Path(new.folder) / "_pca" / "pca.h5").exists()
-
-    cells = json.loads((NOTEBOOKS / "[OPTIONAL]MoSeq2-Apply-Pre-Trained-Model-Notebook.ipynb").read_text())["cells"]
-    code = ["".join(cell["source"]) for cell in cells if cell["cell_type"] == "code"]
-    scores_cell = [cell for cell in code if "scores_and_changepoints" in cell]
-    assert len(scores_cell) == 1
-    assert "from moseq2_pca.project import scores_and_changepoints" in scores_cell[0]
-    assert "scores_and_changepoints(project, components_file=component_file)" in scores_cell[0]

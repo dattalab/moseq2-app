@@ -318,22 +318,22 @@ def test_a_moved_project_runs_its_next_step(cli_project, tmp_path):
 
 
 def test_a_refit_model_is_what_the_analysis_reads(project_copy):
-    """Choosing a model for the analysis copies nothing, so a refit under the same name is what it reads."""
-    from moseq2_common.bookkeeping import load, resolve_path
+    """The analysis reads the model where the fit wrote it, copying nothing, so a refit under the same name is
+    what it reads."""
     from moseq2_common.project import Project
-    from moseq2_app.util import choose_model
     from moseq2_viz.model.util import parse_model_results
+    from moseq2_viz.project import model_file as analysis_model
 
     project = Project.at(project_copy)
     model_file = project_copy / "models" / "model.p"
-    choose_model(str(project_copy), "model.p")
+    assert analysis_model(project) == model_file
     assert [p.name for p in (project_copy / "models").rglob("*.p")] == ["model.p"]
 
     refit = joblib.load(model_file)
     refit["labels"] = [np.where(labels >= 0, labels + 1, labels) for labels in refit["labels"]]
     joblib.dump(refit, model_file)
 
-    current = resolve_path(project, load(project).models["current"])
+    current = analysis_model(project)
     assert current == model_file
     read = parse_model_results(str(current))
     for got, want in zip(read["labels"], refit["labels"]):

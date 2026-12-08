@@ -291,11 +291,3 @@ def test_the_default_stat_type_says_nothing(moseq_df, stats_df, capsys, passed):
         moseq_df, stats_df, **{**SETTINGS, **passed}
     )
     assert "stat_type" not in capsys.readouterr().out
-
-
-def test_the_notebook_does_not_offer_stat_type():
-    """16. The cell no longer sets a variable that changes nothing."""
-    from cells import ANALYSIS, NOTEBOOKS, code_cell
-
-    assert "create_fingerprint_dataframe" in code_cell(ANALYSIS, 8)
-    assert "stat_type" not in (NOTEBOOKS / ANALYSIS).read_text(encoding="utf-8")

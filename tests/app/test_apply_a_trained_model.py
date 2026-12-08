@@ -101,7 +101,6 @@ def _when(record) -> str:
 def test_setup_saves_the_model_and_its_pca(tmp_path, fitted, monkeypatch):
     project = new_project(tmp_path / "new")
     setup = _open("setup", project, monkeypatch)
-    # imported once the step's function is bound, which shares the module's name (``moseq2_app.notebook``)
     from moseq2_app.notebook.setup import NO_MODEL
 
     fields = _fields(setup)

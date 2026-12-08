@@ -33,17 +33,14 @@ NOTEBOOK_CELLS = Path(__file__).parent / "notebooks_1_5_0"
 INSTALL_1_5 = 'python -m pip install "moseq2-app==1.5.0"'
 NOTEBOOK_DOWNLOAD = "https://github.com/dattalab/moseq2-app/tree/release/notebooks"
 
-#: Every name the four 1.5.0 notebooks import that 1.6.0 removed, as found by importing each
-#: ``from moseq2_... import ...`` line of the notebooks at the v1.5.0 tag against this tree.
+#: Every name the four 1.5.0 notebooks' first cells import that 1.6.0 removed, as found by importing each
+#: ``from moseq2_... import ...`` line of those cells at the v1.5.0 tag against this tree. The names their
+#: later cells import from ``moseq2_app.util`` are not reached: the first cell has already stopped.
 REMOVED_NOTEBOOK_NAMES = [
     ("moseq2_app.gui.progress", "restore_progress_vars"),
     ("moseq2_app.gui.progress", "check_progress"),
     ("moseq2_app.gui.progress", "update_progress"),
     ("moseq2_app.gui.progress", "progress_path_sanity_check"),
-    ("moseq2_app.util", "read_yaml"),
-    ("moseq2_app.util", "setup_model_folders"),
-    ("moseq2_app.util", "update_model_paths"),
-    ("moseq2_app.util", "camera_for_pca"),
     ("moseq2_app.flip.train", "CleanParameters"),
 ]
 

@@ -20,19 +20,13 @@ To install this package on its own: `python -m pip install moseq2-model`.
 # [Documentation: MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki)
 You can find more information about MoSeq Pipeline, installation, step-by-step instructions, documentation for Command Line Interface(CLI), tutorials etc in [MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki).
 
-You can run `moseq2-model --version` to check the current version and `moseq2-model --help` to see all the commands.
-```bash
-Usage: moseq2-model [OPTIONS] COMMAND [ARGS]...
+# Command line
+`moseq2-app` installs the `moseq2` command, which fits the model:
 
-Options:
-  --version  Show the version and exit.  [default: False]
-  --help     Show this message and exit.  [default: False]
+- `moseq2 fit-model`, run in your project folder, fits the model that splits the mouse's behavior into syllables, as the pipeline notebook's Fit model step does.
+- `moseq2 standalone fit-model` fits a model to the PC scores in a scores file, `moseq2 standalone apply-model` labels the recordings in a scores file with a model fitted before, and `moseq2 standalone count-frames` counts the frames with scores in a scores file.
 
-Commands:
-  count-frames  Counts number of frames in given h5 file (pca_scores)
-  kappa-scan    Batch fit multiple models scanning over different syllable...
-  learn-model   Trains ARHMM on PCA Scores with given training parameters
-```
+Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.
 
 # Community Support and Contributing
 - Please join [![MoSeq Slack Channel](https://img.shields.io/badge/slack-MoSeq-blue.svg?logo=slack)](https://moseqworkspace.slack.com) to post questions and interactive with MoSeq developers and users.

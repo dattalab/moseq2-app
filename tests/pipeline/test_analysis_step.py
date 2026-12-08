@@ -19,8 +19,8 @@ its record, and is stood in for by a step that waits for the test, then puts
 the record ``moseq2 analyze`` wrote back, so the part ends up to date.
 
 The step's function shares its module's name in ``moseq2_app.notebook``, and
-importing the module first binds the module there, so each test opens the GUI
-before it imports a name from ``moseq2_app.notebook.analysis``.
+``from moseq2_app.notebook import analysis`` gives the function whichever was
+imported first (``test_pipeline_notebook.py``).
 """
 
 from __future__ import annotations

@@ -23,21 +23,13 @@ To install this package on its own: `python -m pip install moseq2-pca`.
 # [Documentation: MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki)
 You can find more information about MoSeq Pipeline, installation, step-by-step instructions, documentation for Command Line Interface(CLI), tutorials etc in [MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki).
 
-You can run `moseq2-pca --version` to check the current version and `moseq2-pca --help` to see all the commands.
-```bash
-Usage: moseq2-pca [OPTIONS] COMMAND [ARGS]...
+# Command line
+`moseq2-app` installs the `moseq2` command, which runs PCA:
 
-Options:
-  --version  Show the version and exit.  [default: False]
-  --help     Show this message and exit.  [default: False]
+- In your project folder, `moseq2 train-pca` learns the main ways the mouse's shape changes, and `moseq2 scores-and-changepoints` describes every frame by them and finds when the mouse switches movement, as the pipeline notebook's Train PCA and Scores and changepoints steps do.
+- On files you name, `moseq2 standalone train-pca` and `moseq2 standalone scores-and-changepoints` do the same for the extractions named, and `moseq2 standalone clip-scores` copies a scores file without the first or last frames of each recording.
 
-Commands:
-  apply-pca             Computes PCA Scores of extraction data given a...
-  clip-scores           Clips specified number of frames from PCA scores at...
-  compute-changepoints  Computes the Model-Free Syllable Changepoints based...
-  train-pca             Trains PCA on all extracted results (h5 files) in...
-
-```
+Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.
 
 # Community Support and Contributing
 - Please join [![MoSeq Slack Channel](https://img.shields.io/badge/slack-MoSeq-blue.svg?logo=slack)](https://moseqworkspace.slack.com) to post questions and interactive with MoSeq developers and users.

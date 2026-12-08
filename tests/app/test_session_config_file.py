@@ -17,12 +17,12 @@ import shutil
 import pytest
 
 import moseq2_extract.steps as extract_steps
-from moseq2_app.util import update_config
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
 from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 
+from configs import edit_config
 from widgets import buttons_of, click
 
 SESSIONS = ("saline_example_0", "saline_example_1")
@@ -36,7 +36,7 @@ def project(tmp_path, raw_sessions):
     for name in SESSIONS:
         shutil.copytree(f"{raw_sessions}/{name}", root / name)
     generate_config(str(root / "config.yaml"), "k2", overwrite=True)
-    with update_config(str(root / "config.yaml"), section="extract") as config:
+    with edit_config(str(root / "config.yaml"), section="extract") as config:
         config["flip_classifier"] = f"{raw_sessions}/flip_classifier_k2_c57_10to13weeks.npz"
     return root
 

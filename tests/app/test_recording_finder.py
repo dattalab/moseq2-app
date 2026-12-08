@@ -1,14 +1,13 @@
 """Which files in a project are its recordings.
 
-Three places look for a project's recordings: the progress cell
-(``get_session_paths``), the arena tool (``get_sessions``) and extraction
-(``moseq2_extract.project.extract``, which the notebook's Extract step and
-``moseq2 extract`` run). All three go through one finder, ``find_recordings``
-in ``moseq2_extract.recordings``, so each test here builds a project of empty
-files and asks every caller what it found. Nothing is opened, so empty files
-are enough. Extraction takes the extensions and the depth to search from the
-project's ``config.yaml`` and reports what it found on stderr; the progress
-cell and the arena tool take them as arguments and print to stdout.
+Two places look for a project's recordings: the arena tool (``get_sessions``)
+and extraction (``moseq2_extract.project.extract``, which the notebook's
+Extract step and ``moseq2 extract`` run). Both go through one finder,
+``find_recordings`` in ``moseq2_extract.recordings``, so each test here builds a
+project of empty files and asks each caller what it found. Nothing is opened,
+so empty files are enough. Extraction takes the extensions and the depth to
+search from the project's ``config.yaml`` and reports what it found on stderr;
+the arena tool takes them as arguments and prints to stdout.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from moseq2_app.gui.progress import get_session_paths, get_sessions
+from moseq2_app.roi.sessions import get_sessions
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract.project import generate_config
@@ -29,7 +28,7 @@ from moseq2_extract.project import generate_config
 ALL = ("dat", "avi", "mkv", "tar.gz")
 
 #: Where each caller writes what it found.
-STREAM = {"progress cell": "out", "arena tool": "out", "extraction": "err"}
+STREAM = {"arena tool": "out", "extraction": "err"}
 
 #: The two messages a user saw for a project the callers found nothing in.
 OLD_EMPTY = (
@@ -73,15 +72,12 @@ def chosen(monkeypatch):
 
 @pytest.fixture
 def callers(chosen):
-    """The three callers, each returning the recordings it found as sorted paths.
+    """The two callers, each returning the recordings it found as sorted paths.
 
     Extraction is stopped before it extracts anything: the list it would have
     extracted is what it found.
     """
     from moseq2_extract.project import extract
-
-    def progress(root, exts=ALL, **kw):
-        return sorted(get_session_paths(str(root), exts=list(exts), **kw).values())
 
     def arena(root, exts=ALL, **kw):
         return sorted(get_sessions(str(root), skip_extracted=False, extensions=tuple(exts), **kw))
@@ -92,14 +88,14 @@ def callers(chosen):
         extract(Project.at(root))
         return sorted(chosen)
 
-    return {"progress cell": progress, "arena tool": arena, "extraction": extraction}
+    return {"arena tool": arena, "extraction": extraction}
 
 
 def found_by_each(callers, root, **kw):
     return {name: find(root, **kw) for name, find in callers.items()}
 
 
-def test_recordings_one_and_two_levels_down_are_found_by_all_three(callers, tmp_path):
+def test_recordings_one_and_two_levels_down_are_found_by_both(callers, tmp_path):
     """A project grouped by condition keeps its sessions two levels down
     (``GroupC/mouse21_session/depth.dat``, the layout in moseq2-app#289)."""
     root = tmp_path / "project"
@@ -158,7 +154,7 @@ def test_moseq2_extract_searches_deeper_when_asked(tmp_path, chosen):
     assert chosen == [str(deep)]
 
 
-@pytest.mark.parametrize("caller", ["progress cell", "arena tool", "extraction"])
+@pytest.mark.parametrize("caller", ["arena tool", "extraction"])
 def test_a_folder_without_metadata_is_found_with_a_warning(callers, tmp_path, capsys, caller):
     """Extraction writes a default metadata.json when there is none, so the
     recording is found; the warning names the folder."""

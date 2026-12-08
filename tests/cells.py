@@ -13,8 +13,6 @@ from pathlib import Path
 
 NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
 
-ANALYSIS = "MoSeq2-Analysis-Visualization-Notebook.ipynb"
-
 
 def code_cell(notebook, number):
     """The source of a notebook's ``number``-th code cell, counting from 1.

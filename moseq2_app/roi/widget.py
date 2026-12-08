@@ -12,7 +12,7 @@ from tqdm.auto import tqdm
 from functools import reduce
 from panel.viewable import Viewer
 from bokeh.models import HoverTool
-from moseq2_app.gui.progress import get_sessions
+from moseq2_app.roi.sessions import get_sessions
 from moseq2_extract.recordings import DEFAULT_MAX_DEPTH, session_outputs
 from moseq2_extract.io.video import load_movie_data
 from moseq2_extract.util import check_filter_sizes
@@ -32,9 +32,31 @@ from moseq2_extract.session_config import (
     recording_settings,
     save_entry,
 )
-from moseq2_app.util import read_and_clean_config
 from moseq2_extract.extract.proc import get_bground_im_file
 
+
+def read_and_clean_config(config_file):
+    """read config.yaml's extraction settings (its ``extract`` section and ``camera_type``) and reset incorrect ones
+
+    Args:
+        config_file (dict): path to the config file
+
+    Returns:
+        config_data (dict): dictionary of config data.
+    """
+    config_data = extract_settings(config_file)
+    config_data = check_filter_sizes(config_data)
+    config_data['threads'] = max(1, config_data.get('threads', 8))
+
+    # TODO: see if this is necessary
+    # set defaults if the keys don't exist
+    config_data = {
+        'bg_roi_erode': (1, 1),
+        'bg_roi_dilate': (1, 1),
+        **config_data
+    }
+
+    return config_data
 
 
 # contains display parameters for the bokeh hover tools

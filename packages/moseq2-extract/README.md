@@ -21,25 +21,13 @@ To install this package on its own: `python -m pip install moseq2-extract`.
 # [Documentation: MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki)
 You can find more information about MoSeq Pipeline, installation, step-by-step instructions, documentation for Command Line Interface(CLI), tutorials etc in [MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki).
 
-You can run `moseq2-extract --version` to check the current version and `moseq2-extract --help` to see all the commands.
-```bash
-Usage: moseq2-extract [OPTIONS] COMMAND [ARGS]...
+# Command line
+`moseq2-app` installs the `moseq2` command, which runs extraction:
 
-Options:
-  --version  Show the version and exit.  [default: False]
-  --help     Show this message and exit.  [default: False]
+- In your project folder, `moseq2 find-roi` finds a recording's arena and background, and `moseq2 extract` extracts the recordings that need it, as the pipeline notebook's Arena tool and Extract steps do.
+- On files you name, `moseq2 standalone find-roi` and `moseq2 standalone extract` work on each recording named, `moseq2 standalone generate-config` writes a settings file, `moseq2 standalone download-flip-classifier` downloads the published head/tail classifier, `moseq2 standalone convert-raw-to-avi` compresses a raw `.dat` recording into an `.avi`, and `moseq2 standalone copy-slice` copies a range of frames into a new video file.
 
-Commands:
-  aggregate-results   Lists every extracted recording in the project as...
-  batch-extract       Batch processes all the raw depth recordings located...
-  convert-raw-to-avi  Converts/Compresses a raw depth file into an avi file...
-  copy-slice          Copies a segment of an input depth recording into a...
-  download-flip-file  Downloads Flip-correction model that helps with...
-  extract             Processes raw input depth recordings to output a...
-  find-roi            Finds the ROI and background distance to subtract
-                      from...
-  generate-config     Generates a configuration file that holds editable...
-```
+Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.
 
 
 # Community Support and Contributing

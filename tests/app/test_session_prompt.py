@@ -1,6 +1,6 @@
 """Choosing recordings at the numbered prompt of the extraction preview.
 
-``preview_extractions``' viewer (``moseq2_app.main.view_extraction`` with a
+``preview_extractions``' viewer (``moseq2_app.flip.preview.view_extraction`` with a
 negative ``default``) lists the extractions, numbered from 1, and asks which to
 show. An answer is a list of
 items separated by commas. Each item is a recording number ``N``, a range
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from moseq2_app.main import _selected_sessions as get_selected_sessions
+from moseq2_app.flip.preview import _selected_sessions as get_selected_sessions
 
 RECORDINGS = ["r1", "r2", "r3", "r4"]
 AGAIN = "Try again or press q to quit."

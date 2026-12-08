@@ -111,26 +111,7 @@ rm _pca.zip
 curl -L -o saline-amphetamine.zip https://www.dropbox.com/sh/dpaiacewonlh7nb/AABlal7f2TCyBtMTUbjhHoBDa?dl=0  && unzip saline-amphetamine.zip -d saline-amphetamine
 rm saline-amphetamine.zip
 
-# Progress File
-curl -L -o progress.yaml https://www.dropbox.com/s/rjis4ljyoxbv0r6/progress.yaml?dl=0
-
-# Config File
-curl -L -o config.yaml https://www.dropbox.com/s/o8xoe7ctd90lbfz/config.yaml?dl=0
-
-# Aggregate Sessions
-moseq2-extract aggregate-results
-
-# Update Index File
-moseq2-viz add-group moseq2-index.yaml -k SessionName -v saline -g Saline
-moseq2-viz add-group moseq2-index.yaml -k SessionName -v amphetamine -g Amphetamine
-python -c "
-import os
-import ruamel.yaml as yaml
-with open('moseq2-index.yaml', 'r') as f:
-  index = yaml.safe_load(f)
-
-index['pca_path'] = os.path.join(os.getcwd(), '_pca/pca_scores.h5')
-with open('moseq2-index.yaml', 'w') as f:
-  yaml.safe_dump(index, f)
-print('PCA Scores path set in index file')
-"
+# Start the project, then put each recording in its group
+moseq2 setup
+moseq2 assign-groups --matching saline Saline
+moseq2 assign-groups --matching amphetamine Amphetamine

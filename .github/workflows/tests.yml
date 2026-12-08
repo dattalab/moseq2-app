@@ -4,7 +4,7 @@ name: tests
 # A run answers one question: does a user on this operating system, with this
 # Python, get the same results as a user on any other?
 #
-# It walks both notebooks cell by cell, and every cell runs through the five
+# It runs the steps of the pipeline notebook, and every step runs through the five
 # packages under packages/, so it is the test for all six. A run installs all
 # six from this checkout and everything else the way a user's install would.
 #

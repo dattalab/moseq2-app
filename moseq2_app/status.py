@@ -175,11 +175,8 @@ def analysis_status(project: Project, *, label: Callable[[str], str] | None = No
 
 def _camera(camera_type: str, cameras) -> str:
     """Setup's camera as a person reads it: the one chosen, or with ``auto`` the cameras the recordings show."""
-    from moseq2_extract.options import CAMERAS
+    from moseq2_app.notebook.setup import CAMERA_NAMES as names
 
-    # Setup's names (``moseq2_app.notebook.setup.CAMERA_NAMES``); importing that module here would bind it in
-    # ``moseq2_app.notebook`` in place of the ``setup()`` its notebook cell imports
-    names = {**dict(CAMERAS), "realsense": "RealSense"}
     camera_type = {"k2": "kinect"}.get(camera_type, camera_type)
     if camera_type != "auto":
         return names.get(camera_type, camera_type)

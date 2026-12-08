@@ -29,7 +29,6 @@ import pytest
 
 from moseq2_viz.model.util import compute_behavioral_statistics
 
-from cells import ANALYSIS, code_cell
 from conftest import STATISTICS
 
 #: The columns that identify a row, and the two statistics the cell exists
@@ -186,11 +185,10 @@ def test_the_statistics_are_the_ones_the_cell_used_to_compute(moseq_df, stats_df
 
 @pytest.mark.parametrize("key", ["labels (usage sort)", "labels (original)", "labels (frames sort)"])
 def test_every_labelling_the_cell_offers_works(moseq_df, key):
-    """11. Each numbering the cell's comment offers names a real column.
+    """11. Each numbering ``syllable_key`` offers names a real column.
 
     ``syllable_key`` chooses the syllable numbering the table uses: sorted
-    by usage, sorted by frames, or the model's own. The comment in the cell
-    is where a user learns the choices, so each one has to work as written.
+    by usage, sorted by frames, or the model's own, and each one has to
+    work as written.
     """
-    assert key in code_cell(ANALYSIS, 6)
     compute_behavioral_statistics(moseq_df, **{**STATISTICS, "syllable_key": key})
