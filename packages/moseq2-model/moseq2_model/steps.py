@@ -57,7 +57,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, checkpoint, progress, reporting
-from moseq2_common.syllables import RENUMBERED
+from moseq2_common.syllables import RENUMBERED, covering
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
 from moseq2_model.options import ApplyOptions, FitOptions
 from moseq2_model.util import count_frames as _count_frames
@@ -83,7 +83,8 @@ class FitResult:
     kappa_history: list
     #: The labels' median syllable length, in frames, after each round.
     median_history: list
-    #: How many of the model's syllables cover 99% of the frames, and their median length in frames.
+    #: How many of the model's syllables make up 99% of the times syllables occur (``used_syllables``), and
+    #: their median length in frames.
     syllables: int
     median_frames: float
 
@@ -148,14 +149,10 @@ def _write(output_file, contents, record: Record) -> Path:
 
 
 def used_syllables(labels, share: float = 0.99) -> int:
-    """How many syllables, most used first, cover ``share`` of the frames ``labels`` label (labels below 0 are
-    no syllable)."""
-    found = [np.asarray(item) for item in labels]
-    values = np.concatenate([item[item >= 0] for item in found]) if found else np.array([], dtype=int)
-    if values.size == 0:
-        return 0
-    counts = np.sort(np.bincount(values.astype(int)))[::-1]
-    return int(np.searchsorted(np.cumsum(counts) / counts.sum(), share) + 1)
+    """How many syllables, counted from 0, make up ``share`` of the times syllables occur in ``labels`` (in the
+    model's numbering, the one that occurs most 0; labels below 0 are no syllable): Analysis's count
+    (``moseq2_common.syllables.covering``), so Fit model and Analysis name the same syllables."""
+    return covering(labels, share)
 
 
 #: What a standalone fit with separate transitions and one group says (file layer; Claude's draft).

@@ -118,6 +118,7 @@ from moseq2_common.records import read_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
     submit
+from moseq2_common.syllables import occurrences
 from moseq2_common.trained import TrainedModel, missing_model, own_file, project_of, trained
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.yaml import dump_block_yaml, read_yaml
@@ -1046,13 +1047,15 @@ def closing_line(project: Project) -> str:
         source = project_of((record.get("notes") or {}).get("trained_model") or model)
         n = len((record.get("notes") or {}).get("sessions") or [])
         return (f"Labelled {n} recording{'' if n == 1 else 's'} with the model from {source} in "
-                f"{_duration(float(record.get('duration_seconds') or 0))}: {results['used']} syllables cover 99% "
-                f"of frames, and syllables last {results['median']:.2f} s at the median. Saved the labels as "
-                f"{model}, with their figures beside them; Assign groups and Analysis use them.")
+                f"{_duration(float(record.get('duration_seconds') or 0))}: {results['used']} syllables make "
+                f"up 99% of the times syllables occur, and syllables last {results['median']:.2f} s at the "
+                f"median. Saved the labels as {model}, with their figures beside them; Assign groups and Analysis "
+                f"use them.")
     aiming = f" (aiming for {results['target']:.2f} s)" if results.get("target") else ""
     return (f"Fitted the model in {_duration(float(record.get('duration_seconds') or 0))}: {results['used']} "
-            f"syllables cover 99% of frames, and syllables last {results['median']:.2f} s at the median{aiming}. "
-            f"Saved it as {model}, with its figures beside it; Assign groups and Analysis use it.")
+            f"syllables make up 99% of the times syllables occur, and syllables last {results['median']:.2f} s "
+            f"at the median{aiming}. Saved it as {model}, with its figures beside it; Assign groups and Analysis "
+            f"use it.")
 
 
 # ------------------------------------------------------------------------------- where a fit stands
@@ -1421,7 +1424,7 @@ def status(project: Project, *, label: Callable[[str], str] | None = None) -> St
 DURATION_EDGES = np.round(np.arange(0, 2.05, 0.1), 2)
 #: How many seconds of one recording the example shows.
 EXAMPLE_SECONDS = 8
-#: How many syllables the usage chart shows, most frequent first.
+#: How many syllables the usage chart shows, numbered from 0 as the model numbers them.
 SHOWN_SYLLABLES = 30
 #: The colors of the example's three most used syllables, as the GUI draws them; the rest are grey.
 STRIP_COLORS = ("#2aa654", "#d66919", "#00a0ce")
@@ -1450,13 +1453,14 @@ def _segments(labels: np.ndarray) -> list[list[int]]:
 
 def fit_results(project: Project) -> dict:
     """What Fit model's GUI shows of the project's model: the most syllables it could use (``max_states``), how
-    many cover 99% of the frames (``used``), the kappa it ended with, how long syllables last (``median`` and a
-    histogram, ``hist`` over ``edges``, in seconds) and what it aimed for (``target``, seconds; None with kappa
-    held fixed), each syllable's share of the occurrences, the most frequent first, by its number in the model
-    (``usage``, the first 30: after a fit renumbers its syllables by how often each occurs, syllables 0 to 29),
-    and eight seconds of the first recording's syllables (``strip``: its ``session``, its ``segments`` as [syllable, frames] and
-    the three that fill most of it, ``colored``), at ``fps`` frames a second; empty when there is no model, or
-    none that can be read. Labels written with a model fitted before aim for nothing (``target`` None)."""
+    many make up 99% of the times syllables occur (``used``, counted as Analysis counts, ``steps.used_syllables``),
+    the kappa it ended with, how long syllables last (``median`` and a histogram, ``hist`` over ``edges``, in
+    seconds) and what it aimed for (``target``, seconds; None with kappa held fixed), each syllable's share of the
+    times syllables occur, by its number in the model, which puts the one that occurs most first (``usage``,
+    syllables 0 to 29, those that occur), and eight seconds of the first recording's syllables (``strip``: its
+    ``session``, its ``segments`` as [syllable, frames] and the three that fill most of it, ``colored``), at ``fps``
+    frames a second; empty when there is no model, or none that can be read. Labels written with a model fitted
+    before aim for nothing (``target`` None)."""
     try:
         return _fit_results(project)
     except (OSError, KeyError, ValueError, TypeError, EOFError, BookkeepingError):
@@ -1474,9 +1478,8 @@ def _fit_results(project: Project) -> dict:
     fps = float(run.get("fps") or 30.0)
     labels = [np.asarray(item) for item in model["labels"]]
     runs = [run for item in labels for run in _runs(item)]
-    occurrences = np.bincount(np.array([syllable for syllable, _ in runs], dtype=int), minlength=1)
-    order = np.argsort(-occurrences, kind="stable")
-    order = order[occurrences[order] > 0]
+    counts = occurrences(labels)
+    shown = [s for s in range(min(SHOWN_SYLLABLES, counts.size)) if counts[s] > 0]
     durations = np.array([n for _, n in runs]) / fps
     hist, _ = np.histogram(durations, bins=DURATION_EDGES)
     applied = model.get("pre_trained_model_path")
@@ -1498,8 +1501,7 @@ def _fit_results(project: Project) -> dict:
         "median": float(np.median(durations)) if durations.size else 0.0,
         "target": None if target is None else float(target) / fps,
         "hist": hist.tolist(), "edges": DURATION_EDGES.tolist(),
-        "usage": [{"syllable": int(s), "share": float(occurrences[s] / occurrences.sum())}
-                  for s in order[:SHOWN_SYLLABLES]],
+        "usage": [{"syllable": int(s), "share": float(counts[s] / counts.sum())} for s in shown],
         "strip": {"session": keys.get(model["keys"][0], str(model["keys"][0])), "segments": segments,
                   "colored": colored},
         "fps": fps,
@@ -1563,9 +1565,10 @@ def _save_figures(project: Project) -> None:
     axes = figure.add_subplot()
     axes.bar(range(len(usage)), [u["share"] for u in usage], color="#3987e5")
     axes.set_xticks(range(len(usage)), [str(u["syllable"]) for u in usage], fontsize=7)
-    axes.set_xlabel("Syllable, most frequent first")
-    axes.set_ylabel("Share of occurrences")  # Claude's draft
-    axes.set_title(f"How often each syllable is used (the first {len(usage)})", fontsize=10)
+    # Claude's drafts: the axis labels and the title.
+    axes.set_xlabel("Syllable")
+    axes.set_ylabel("Share of occurrences")
+    axes.set_title(f"How often each syllable occurs (the first {len(usage)})", fontsize=10)
     for side in ("top", "right"):
         axes.spines[side].set_visible(False)
     figure.tight_layout()

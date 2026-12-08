@@ -10,7 +10,7 @@ the page shows them. "Status" is
 waiting for Scores and changepoints while that is not up to date, or how far a
 running fit has got, W43, "Getting ready…" until its first round ends); "Results",
 once there is a model, what ``moseq2_model.project.fit_results`` gives: how
-many syllables cover 99% of the frames, how long syllables last, a few seconds
+many syllables make up 99% of the times syllables occur (as Analysis counts), how long syllables last, a few seconds
 of one recording as a syllable strip and how often each syllable occurs, each
 by its number in the model. "The model" holds the target syllable length: the
 changepoints' median (``median``, saved as no target), or a length set on the

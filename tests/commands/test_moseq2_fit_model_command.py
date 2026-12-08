@@ -65,7 +65,8 @@ def test_fit_model_writes_the_model_makes_it_current_and_saves_its_figures(proje
     assert "Round 3 of 3: syllables last " in result.output
     last = result.output.strip().splitlines()[-1]
     assert re.fullmatch(
-        r"Fitted the model in [0-9a-z ]+: \d+ syllables cover 99% of frames, and syllables last \d+\.\d\d s at the "
+        r"Fitted the model in [0-9a-z ]+: \d+ syllables make up 99% of the times syllables occur, and syllables last "
+        r"\d+\.\d\d s at the "
         rf"median \(aiming for \d+\.\d\d s\)\. Saved it as {re.escape(str(models / 'model.p'))}, with its figures "
         r"beside it; Assign groups and Analysis use it\.", last)
     assert (models / "model.yaml").is_file()

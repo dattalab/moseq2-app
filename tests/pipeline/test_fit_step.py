@@ -558,8 +558,12 @@ def test_the_page_and_the_command_give_the_fit_the_same_settings(tmp_path, in_fo
 def test_a_stopped_fit_shows_the_settings_the_kept_model_was_fitted_with(tmp_path, in_folder,  # noqa: F811
                                                                           fake_slurm):
     from moseq2_model import project as model
+    from moseq2_pca.project import scores_and_changepoints, train_pca
 
-    project = model_project(tmp_path / "project")
+    project = pca_project(tmp_path / "project")
+    set_section(project, "model", FAST)
+    train_pca(project)
+    scores_and_changepoints(project)
     model.fit_model(project, reporter=CollectingReporter())  # the model from before, fitted in this process
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")

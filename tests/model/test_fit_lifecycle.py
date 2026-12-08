@@ -13,8 +13,10 @@ last fit is known to have failed or stopped, and a cluster job's lock says so ("
 on the cluster asks for GPUs, and a job that finds none says why with its help page, which reaches whoever reads
 the fit's state. Two fits started at once take turns at the start, so the second finds the first running (W35)
 rather than unsettling it. A fit of every recording in a scores file takes them in the order they were recorded,
-so the same scores and seed give the same model whatever uuids the recordings were given, and Fit model's usage
-chart counts how often each syllable occurs, by its number in the model.
+so the same scores and seed give the same model whatever uuids the recordings were given. Fit model counts
+syllables as Analysis does: its usage chart is how often each syllable occurs, numbered from 0 as the model numbers
+them, and its count of syllables is those that make up 99% of the times syllables occur
+(``moseq2_common.syllables.covering``).
 
 The cluster tests run against the stand-ins in ``tests/fake_slurm``; the fits are the small projects of
 ``model_projects``.
@@ -495,17 +497,44 @@ def test_recordings_that_tie_or_carry_no_metadata_are_ordered_by_their_scores(tm
     assert orders[0][0] == orders[0][1]
 
 
-def test_usage_counts_occurrences_by_the_models_own_numbers(project, monkeypatch):
+def _model_with_labels(project, monkeypatch, labels, renumbered=True):
+    """Make the project's model file read as one recording labelled ``labels``, recorded as already in the model's
+    numbering (``renumbered``) or, like a model from 1.x, not."""
     import moseq2_model.util
+    from moseq2_common.syllables import RENUMBERED
+
+    _kept_model(project)
+    contents = {"labels": [labels], "keys": ["uuid-x"], "run_parameters": {"fps": 30.0},
+                "model_parameters": {"kappa": 100.0, "max_states": 10}}
+    if renumbered:
+        contents[RENUMBERED] = {"by": "usage", "original": list(range(10))}
+    monkeypatch.setattr(moseq2_model.util, "load_dict", lambda path: dict(contents))
+
+
+@pytest.mark.parametrize("renumbered, shares", [(True, [0.4, 0.2, 0.4]), (False, [0.4, 0.4, 0.2])],
+                         ids=["in the model's numbering", "a model from 1.x"])
+def test_usage_counts_occurrences_numbered_from_0_as_the_model_numbers_them(project, monkeypatch, renumbered,
+                                                                            shares):
     from moseq2_model import project as model
 
-    labels = np.array([-5, -5, 2, 2, 2, 0, 1, 1, 0, 2])  # syllable 2 fills the most frames; 0 and 2 occur twice
-    _kept_model(project)
-    monkeypatch.setattr(moseq2_model.util, "load_dict", lambda path: {
-        "labels": [labels], "keys": ["uuid-x"], "run_parameters": {"fps": 30.0},
-        "model_parameters": {"kappa": 100.0, "max_states": 10}})
+    # Syllable 2 fills the most frames; 0 and 2 occur twice and 1 once. Labels the model wrote are shown in its
+    # numbering as they are; a model from 1.x is renumbered as it is read, 0 and 2 (now 1) first.
+    _model_with_labels(project, monkeypatch, np.array([-5, -5, 2, 2, 2, 0, 1, 1, 0, 2]), renumbered)
 
     usage = model.fit_results(project)["usage"]
 
-    assert usage == [{"syllable": 0, "share": pytest.approx(0.4)}, {"syllable": 2, "share": pytest.approx(0.4)},
-                     {"syllable": 1, "share": pytest.approx(0.2)}]
+    assert usage == [{"syllable": s, "share": pytest.approx(share)} for s, share in enumerate(shares)]
+
+
+def test_fit_model_counts_the_syllables_analysis_counts(project, monkeypatch):
+    from moseq2_common.syllables import covering
+    from moseq2_model import project as model
+    from moseq2_model import steps
+
+    # Syllable 0 occurs 100 times, a frame each; syllable 1 once, for 1000 frames. 0 alone makes up 99% of the times
+    # syllables occur, though 1 fills most of the frames.
+    labels = np.concatenate([np.tile([0, -1], 100), np.full(1000, 1)])
+    _model_with_labels(project, monkeypatch, labels)
+
+    assert model.fit_results(project)["used"] == covering([labels], 0.99) == 1
+    assert steps.used_syllables([labels]) == covering([labels], 0.99)

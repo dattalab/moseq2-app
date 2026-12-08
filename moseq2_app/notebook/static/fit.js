@@ -79,13 +79,14 @@ function runWarnings(run, lines) {
   return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
 }
 
-// The lead sentence: how many syllables cover 99% of the frames, and how long they last against the target.
+// The lead sentence: how many syllables make up 99% of the times syllables occur (Analysis's count), and how
+// long they last against the target. Claude's draft.
 function resultsLead(r) {
   const median = r.median.toFixed(2);
   const length = r.target == null ? `Their median length is ${median} s.`
     : median === r.target.toFixed(2) ? `Their median length is ${median} s, on the ${median} s target.`
     : `Their median length is ${median} s, aiming for ${r.target.toFixed(2)} s.`;
-  return `${r.used} syllables cover 99% of the frames (the model could use up to ${r.max_states}). ${length}`;
+  return `${r.used} syllables make up 99% of the times syllables occur (the model could use up to ${r.max_states}). ${length}`;
 }
 
 function results(r) {
@@ -98,8 +99,9 @@ function results(r) {
     durationHistogram(r.hist, r.edges, r.median, "How long syllables last"),
     h("div", { class: "m2-section-lead", style: "margin-top: 18px" }, `${seconds} seconds of ${r.strip.session}, as the model labels it.`),
     syllableStrip(r.strip, fps),
+    // Claude's draft: the chart's caption.
     h("div", { class: "m2-section-lead", style: "margin-top: 18px" },
-      `How often each syllable is used, most used first (the first ${r.usage.length}).`),
+      `How often each syllable occurs (the first ${r.usage.length}).`),
     rankedBars(r.usage, (u) => u.share, (u) => u.syllable, new Set(), "Share of occurrences for each syllable"));
 }
 
