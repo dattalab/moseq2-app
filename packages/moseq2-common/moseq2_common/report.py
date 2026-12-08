@@ -29,7 +29,8 @@ asked to stop (``stop_requested``). Python ``logging`` (loggers named
 A step running where no one watches it, such as a cluster job, reports through
 a ``ProgressFileReporter``: a small JSON file replaced whole every couple of
 seconds (``{"state", "stage", "done", "total", "updated", "message", "fix",
-"job"}``), which whoever follows the step reads with ``read_progress``.
+"command_line_fix", "help_page", "job"}``), which whoever follows the step
+reads with ``read_progress``.
 """
 
 from __future__ import annotations
@@ -229,7 +230,8 @@ class ProgressFileReporter:
 
     Used as a context manager around the step: on entering, the file says ``running``; while the step runs it is
     rewritten whole (through a temporary name) every ``every`` seconds; on leaving it says ``finished``, or
-    ``failed`` with an expected error's text as ``message`` and its fix as ``fix``. ``stage`` is the last status
+    ``failed`` with an expected error's text as ``message``, its fix as ``fix``, its fix in the command line's
+    words as ``command_line_fix`` and its help page as ``help_page``. ``stage`` is the last status
     line or bar label; ``done`` and ``total`` count the bar labelled ``bar`` (every bar when None);
     ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job running it
     (``SLURM_JOB_ID``), or None. Every call is passed on to ``also`` as well, when given (a job's log).
@@ -243,7 +245,8 @@ class ProgressFileReporter:
         self._also = also
         self._lock = threading.Lock()
         self._state = {"state": "running", "stage": "", "done": 0, "total": None, "updated": None, "message": None,
-                       "fix": None, "job": os.environ.get("SLURM_JOB_ID")}
+                       "fix": None, "command_line_fix": None, "help_page": None,
+                       "job": os.environ.get("SLURM_JOB_ID")}
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -308,7 +311,8 @@ class ProgressFileReporter:
                     self._state["done"] = total
             self._set(state="finished")
         elif isinstance(error, ExpectedError):
-            self._set(state="failed", message=str(error), fix=error.fix)
+            self._set(state="failed", message=str(error), fix=error.fix, command_line_fix=error.command_line_fix,
+                      help_page=error.help_page)
         else:
             self._set(state="failed")
         self.write()

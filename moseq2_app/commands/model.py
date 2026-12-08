@@ -6,9 +6,9 @@ the notebook's Fit model step calls. Settings typed as options are saved to the
 project before the run, as the notebook saves its own; where it runs is
 ``config.yaml``'s ``computing.fit-model`` block. On this computer it fits in
 this process and returns once the fit has ended; on a SLURM cluster it submits
-one job and says how to follow it (W34). Run again while the fit is queued or
-running, it says where the fit stands instead of starting another (W35);
-``--wait`` follows the fit until it ends (``moseq2_model.project.follow``) and
+one job and says how to follow it (W34), and ``moseq2 show-status`` says where
+it stands. Run again while the fit is queued or running, it says where the fit
+stands instead of starting another (W35); ``--wait`` follows the fit until it ends (``moseq2_model.project.follow``) and
 ``--stop`` ends it (``moseq2_model.project.stop``, W45).
 
 ``moseq2 standalone fit-model``, ``apply-model`` and ``count-frames`` run the
@@ -33,7 +33,7 @@ ORDER = 60
 FIT_CLASSES = (FitOptions, FitComputing)
 
 #: What ``moseq2 fit-model --wait`` says when Ctrl-C stops it following a cluster fit (W34).
-STOPPED_FOLLOWING = "Stopped following; the fit keeps running. Run `moseq2 fit-model` to see where it stands."
+STOPPED_FOLLOWING = "Stopped following; the fit keeps running. Run `moseq2 show-status` to see where it stands."
 
 #: What ``moseq2 fit-model --stop`` says when no fit is queued or running (Claude's draft).
 NOTHING_TO_STOP = "No fit is queued or running in this project."
@@ -45,7 +45,7 @@ def submitted_line(job_id: str, *, follow: bool = True) -> str:
     head = f"Submitted the fit as job {job_id}."
     if not follow:
         return head
-    return (f"{head} Run `moseq2 fit-model` again to see where it stands, `moseq2 fit-model --wait` to follow it, "
+    return (f"{head} Run `moseq2 show-status` to see where it stands, `moseq2 fit-model --wait` to follow it, "
             "or `moseq2 fit-model --stop` to cancel it.")
 
 
@@ -86,10 +86,11 @@ def fit_model(ctx, wait, stop_fit, quiet, debug, **_):
     and writes models/model.p, with its figures beside it, as the project's model. Kappa, the setting that decides
     how long syllables last, is adjusted after every round so that syllables last --target-duration seconds at the
     median; by default the median time between the changepoints. Settings typed as options are saved to the
-    project first; where it runs is the project's computing settings for fit-model.
+    project first, and go back as they were when the fit ends without writing a model and the project has one
+    from before; where it runs is the project's computing settings for fit-model.
 
-    On a cluster the fit is one job, and the command returns once it is submitted. Run it again to see where the
-    fit stands.
+    On a cluster the fit is one job, and the command returns once it is submitted. Run `moseq2 show-status` to see
+    where the fit stands.
 
     When `moseq2 setup --trained-model` names a model fitted before, it labels every included recording with
     that model into models/model.p instead of fitting one.
@@ -145,12 +146,16 @@ NO_TARGET = ("`moseq2 standalone fit-model` needs a syllable length to aim for, 
              "`--changepoints` was given.")
 NO_TARGET_FIX = ("add `--target-duration SECONDS`, or `--changepoints FILE` with the changepoints file `moseq2 "
                  "standalone scores-and-changepoints` wrote, to aim for the median time between its changepoints.")
+#: W29 when ``--target-duration median`` was typed without ``--changepoints`` (Claude's draft).
+NO_CHANGEPOINTS = ("`--target-duration median` aims for the median time between the changepoints, and no "
+                   "`--changepoints` file was given.")
 
 
-def standalone_target(opts: FitOptions, changepoints_file) -> tuple[float | None, float]:
+def standalone_target(opts: FitOptions, changepoints_file, *, median: bool = False) -> tuple[float | None, float]:
     """What ``moseq2 standalone fit-model`` aims for, in frames, and the frame rate: ``target_duration`` seconds,
     else the median time between ``changepoints_file``'s changepoints, at that file's frame rate (30 frames a
-    second without one); None with ``kappa`` held fixed. W29 when there is nothing to aim for."""
+    second without one); None with ``kappa`` held fixed. W29 when there is nothing to aim for, in its
+    ``--target-duration median`` form when ``median`` says that was typed."""
     from moseq2_common.changepoints import read_changepoints
 
     found = None
@@ -170,7 +175,7 @@ def standalone_target(opts: FitOptions, changepoints_file) -> tuple[float | None
         if found is not None:
             raise ExpectedError(f"{changepoints_file} has no two changepoints in any recording, so there is no time "
                                 "between them to aim for.", fix=NO_TARGET_FIX)
-        raise ExpectedError(NO_TARGET, fix=NO_TARGET_FIX)
+        raise ExpectedError(NO_CHANGEPOINTS if median else NO_TARGET, fix=NO_TARGET_FIX)
     return float(seconds) * fps, fps
 
 
@@ -192,14 +197,16 @@ def standalone_fit_model(ctx, scores_file, output_file, changepoints_file, confi
     The fit aims for syllables that last --target-duration seconds at the median, or the median time between the
     changepoints in --changepoints; seconds become frames at the changepoints file's frame rate, or 30 frames a
     second without one. The settings are --config-file's, then the options typed. No project file is read or
-    written, and every recording is in one group.
+    written, every recording is in one group, and the recordings are fitted in the order they were recorded, so
+    the same scores and seed give the same model.
     """
     from moseq2_model import steps
 
     def work(reporter):
         opts = _resolved(ctx, FitOptions, config_file)
         check_targets(opts, f"the `model` section of {config_file}" if config_file else "the options typed")
-        target_frames, fps = standalone_target(opts, changepoints_file)
+        median = "target_duration" in typed_settings(ctx, (FitOptions,)) and opts.target_duration is None
+        target_frames, fps = standalone_target(opts, changepoints_file, median=median)
         return steps.fit_model(scores_file, output_file, opts, target_frames=target_frames, fps=fps,
                                reporter=reporter)
 

@@ -10,12 +10,14 @@ its arguments.
 ``FitOptions`` and ``ApplyOptions`` read ``config.yaml``'s ``model`` section
 (``MODEL_STAGE``). A fit aims for a syllable length: ``target_duration``, in
 seconds, or, when it is None, the median time between the project's
-changepoints. After every round the fit multiplies kappa, the setting that
-decides how long syllables last, by that length over the labels' median
-syllable length. A ``kappa`` set holds kappa at that value for the whole fit
-instead. Where a fit runs is ``config.yaml``'s ``computing.fit-model`` block
-(``FitComputing``, ``COMPUTING``); ``FIT_JOB_CPUS`` and ``wall_time_hours``
-size a fit's cluster job.
+changepoints, which ``--target-duration median`` and the GUI's choice of the
+changepoints' median set (``TargetDuration``, ``MEDIAN``). After every round the
+fit multiplies kappa, the setting that decides how long syllables last, by that
+length over the labels' median syllable length. A ``kappa`` set holds kappa at
+that value for the whole fit instead. Where a fit runs is ``config.yaml``'s
+``computing.fit-model`` block (``FitComputing``, ``COMPUTING``);
+``FIT_JOB_CPUS`` and ``wall_time_hours`` size a fit's cluster job, and GPUs are
+asked for only by a fit on the cluster.
 """
 
 from __future__ import annotations
@@ -23,12 +25,48 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import click
+
 from moseq2_common.computing import ComputingOptions
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import Control, Options, option
 
-__all__ = ["COMPUTING", "FIT_JOB_CPUS", "MODEL_STAGE", "SECONDS_PER_FRAME_ROUND", "ApplyOptions", "FitComputing",
-           "FitOptions", "check_targets", "wall_time_hours"]
+__all__ = ["COMPUTING", "FIT_JOB_CPUS", "MEDIAN", "MODEL_STAGE", "SECONDS_PER_FRAME_ROUND", "ApplyOptions",
+           "FitComputing", "FitOptions", "TargetDuration", "check_targets", "wall_time_hours"]
+
+#: What ``--target-duration`` takes, and the GUI's target holds, for the median time between the changepoints:
+#: ``target_duration`` None.
+MEDIAN = "median"
+
+#: The target syllable lengths a person can set, in seconds.
+TARGET_RANGE = (0.1, 2)
+
+
+class TargetDuration(click.ParamType):
+    """``--target-duration``: seconds from ``minimum`` to ``maximum``, or ``median`` (``MEDIAN``) for the median
+    time between the changepoints, which is None, the setting's default."""
+
+    name = "seconds"
+
+    def __init__(self, minimum: float, maximum: float):
+        self.minimum, self.maximum = minimum, maximum
+
+    def to_info_dict(self) -> dict:
+        return {**super().to_info_dict(), "min": self.minimum, "max": self.maximum}
+
+    def __repr__(self) -> str:
+        return f"TargetDuration({self.minimum!r}, {self.maximum!r})"
+
+    def convert(self, value, param, ctx):
+        if value is None or (isinstance(value, str) and value.strip().lower() == MEDIAN):
+            return None
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            # Claude's draft, for John
+            self.fail(f"{value!r} is neither a number of seconds nor `median` (the median time between the "
+                      "changepoints).", param, ctx)
+        return click.FloatRange(self.minimum, self.maximum).convert(seconds, param, ctx)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,11 +75,13 @@ class FitOptions(Options):
 
     SECTION = "model"
 
+    # Its control is Fit model's own (``target`` in fit.js): the changepoints' median, or a length set in seconds.
     target_duration: float | None = option(
-        None, "--target-duration", type=float,
-        help="The median syllable length the fit aims for, in seconds. By default, the median time between "
-             "the changepoints Scores and changepoints found.",
-        control=Control("number", "Target syllable length", minimum=0.1, maximum=2, step=0.05, unit="seconds",
+        None, "--target-duration", type=TargetDuration(*TARGET_RANGE),
+        help="The median syllable length the fit aims for, in seconds, or median for the median time between the "
+             "changepoints Scores and changepoints found, which is the default.",
+        control=Control("target", "Target syllable length", minimum=TARGET_RANGE[0], maximum=TARGET_RANGE[1],
+                        step=0.05, unit="seconds",
                         help="The median length you want syllables to have; the fit finds the setting that "
                              "gives it."))
     kappa: float | None = option(
@@ -149,8 +189,8 @@ class FitComputing(ComputingOptions):
 
     gpus: int = option(
         0, "--gpus", type=int,
-        help="How many GPUs the fit asks for; 0 fits on CPUs. On a cluster, the job asks for them "
-             "(--gres=gpu:N); the fit stops when it finds none.",
+        help="How many GPUs a fit on the cluster asks its job for (--gres=gpu:N); 0 fits on CPUs. The fit stops "
+             "when the job finds none. A fit on this computer asks for none.",
         control=Control("number", "GPUs", minimum=0, maximum=8,
                         help="Fitting is faster on a GPU; a cluster job can ask for one.",
                         show_if=("cluster_type", "slurm")))

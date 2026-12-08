@@ -140,6 +140,26 @@ def test_every_number_flag_takes_exactly_its_controls_range(cls, name):
             assert "Invalid value for" in result.output and f"'{flag}'" in result.output
 
 
+def test_the_target_syllable_length_takes_its_controls_range_or_median():
+    """The target syllable length's control chooses the changepoints' median or a length in its range, so its flag
+    takes ``median`` (no target, the default) or seconds from the control's minimum to its maximum."""
+    from moseq2_model.options import FitOptions
+
+    control = _spec(FitOptions.__dataclass_fields__["target_duration"])["control"]
+    command = _command(FitOptions, "target_duration")
+    assert control.kind == "target"
+
+    for typed, accepted in (([], True), (["median"], True), ([str(control.minimum)], True),
+                            ([str(control.maximum)], True), ([f"{control.minimum - control.step:g}"], False),
+                            ([f"{control.maximum + control.step:g}"], False)):
+        result = _invoke(command, [*(["--target-duration"] if typed else []), *typed])
+        if accepted:
+            assert result.exit_code == 0, f"--target-duration {' '.join(typed)}: {result.output}"
+        else:
+            assert result.exit_code == 2, f"--target-duration {' '.join(typed)} was accepted"
+            assert "Invalid value for '--target-duration'" in result.output
+
+
 def test_the_settings_whose_flags_have_a_range():
     """The number settings, by the class that declares them: each flag here accepts only its control's range."""
     assert {f"{cls.__name__}.{name}" for cls, name in NUMBER_SETTINGS} >= {

@@ -3,16 +3,21 @@
 ``moseq2 fit-model`` runs Fit model in the project in the working folder: it
 fits the included recordings' PC scores into ``models/model.p``, makes it the
 project's model and saves its figures beside it. Settings typed as options are
-saved to the project first. On a cluster it submits one job and says how to
-follow it (W34); run again while the job is queued or running it says where
-the fit stands (W35), and ``--stop`` cancels it (W45). ``moseq2 run-job`` runs
-a fit's job file, as the cluster job does.
+saved to the project first; ``--target-duration`` takes seconds or ``median``,
+the changepoints' median, and ``--no-robust`` fits the model that is not
+robust, as ``robust: false`` in ``config.yaml`` does. On a cluster it submits
+one job and says how to follow it, pointing at ``moseq2 show-status`` (W34);
+run again while the job is queued or running it says where the fit stands
+(W35), and ``--stop`` cancels it (W45). Ctrl-C while ``--wait`` follows a job
+leaves the job running and says so. ``moseq2 run-job`` runs a fit's job file,
+as the cluster job does.
 
 ``moseq2 standalone fit-model`` fits a scores file named, aiming for
 ``--target-duration`` seconds or the median time between the changepoints of
-``--changepoints`` (W29 when given neither), ``standalone apply-model`` labels
-a scores file with a model, and ``standalone count-frames`` counts the frames a
-fit would fit. The ``moseq2-model`` program is gone.
+``--changepoints`` (W29 when given neither, or ``median`` without the
+changepoints), ``standalone apply-model`` labels a scores file with a model,
+and ``standalone count-frames`` counts the frames a fit would fit. The
+``moseq2-model`` program is gone.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from model_projects import FPS, changepoints_median, model_project, write_changepoints, write_scores
+from model_projects import FPS, changepoints_median, model_project, set_section, write_changepoints, write_scores
 from pca_projects import set_computing
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -99,7 +104,7 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
 
     assert submitted.exit_code == 0, submitted.output
     assert submitted.output.strip().splitlines()[-1] == (
-        f"Submitted the fit as job {job_id}. Run `moseq2 fit-model` again to see where it stands, `moseq2 fit-model "
+        f"Submitted the fit as job {job_id}. Run `moseq2 show-status` to see where it stands, `moseq2 fit-model "
         "--wait` to follow it, or `moseq2 fit-model --stop` to cancel it.")
     assert again.exit_code == 1
     assert re.search(rf"Error: A fit is already running in this project: it was started at \d\d:\d\d on the "
@@ -108,6 +113,76 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
     assert stopped.exit_code == 0, stopped.output
     assert stopped.output.strip() == f"Stopped the fit (job {job_id}) at round 0 of 3; the model from before is kept."
     assert nothing.output.strip() == "No fit is queued or running in this project."
+
+
+def test_ctrl_c_while_waiting_leaves_the_job_running(project, fake_slurm, monkeypatch):
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(model, "follow", interrupted)
+
+    result = _run(["fit-model", "--wait"], project.folder)
+
+    job_id = next(iter(fake_slurm.jobs()))
+    assert result.exit_code == 1
+    assert result.output.strip().splitlines()[-2:] == [
+        f"Submitted the fit as job {job_id}.",
+        "Stopped following; the fit keeps running. Run `moseq2 show-status` to see where it stands."]
+    assert fake_slurm.calls("scancel") == []
+
+
+def test_target_duration_median_aims_for_the_changepoints(project, monkeypatch):
+    from moseq2_model import project as model
+
+    ran = []
+    monkeypatch.setattr(model, "run_job", lambda job_file, **kwargs: ran.append(job_file))
+    set_section(project, "model", {"target_duration": 0.6})
+
+    result = _run(["fit-model", "--target-duration", "median"], project.folder)
+
+    assert result.exit_code == 0, result.output
+    assert read_yaml(str(project.config_file))["model"]["target_duration"] is None
+    job = read_yaml(str(ran[0]))
+    assert job["model"]["target_duration"] is None
+    uuids = [session.uuid for session in load(project).sessions.values()]
+    assert job["job"]["target_duration"] == pytest.approx(changepoints_median(uuids))
+
+
+@pytest.mark.parametrize("value, error", [
+    ("5", "Error: Invalid value for '--target-duration': 5.0 is not in the range 0.1<=x<=2."),
+    ("soon", "Error: Invalid value for '--target-duration': 'soon' is neither a number of seconds nor `median` "
+             "(the median time between the changepoints)."),
+], ids=["out of range", "not a number"])
+def test_target_duration_takes_seconds_in_range_or_median(project, value, error):
+    before = read_yaml(str(project.config_file)).get("model")
+    result = _run(["fit-model", "--target-duration", value], project.folder)
+
+    assert result.exit_code == 2
+    assert result.output.strip().splitlines()[-1] == error
+    assert read_yaml(str(project.config_file)).get("model") == before
+
+
+@pytest.mark.parametrize("how", ["config", "option"])
+def test_turning_robust_off_fits_the_model_that_is_not_robust(project, how):
+    import numpy as np
+
+    from moseq2_model.util import load_dict
+
+    if how == "config":
+        set_section(project, "model", {"robust": False})
+    result = _run(["fit-model", *(["--no-robust"] if how == "option" else [])], project.folder)
+
+    assert result.exit_code == 0, result.output
+    fitted = load_dict(str(Path(project.folder) / "models" / "model.p"))
+    parameters = fitted["model_parameters"]
+    assert parameters["model_class"] == "CorrectedFastARHMM"
+    assert np.isscalar(parameters["nu"]) and np.isnan(parameters["nu"])
+    assert read_yaml(str(project.config_file))["model"]["robust"] is False
 
 
 def test_standalone_fit_model_needs_a_target(tmp_path):
@@ -136,6 +211,15 @@ def test_standalone_fit_model_needs_a_target(tmp_path):
     assert fitted["run_parameters"]["target_frames"] == pytest.approx(changepoints_median(UUIDS) * FPS)
     assert (tmp_path / "model.yaml").is_file()
     assert list(tmp_path.glob("config.yaml")) == []
+
+    result = _run(["standalone", "fit-model", scores, "-o", "other.p", "--num-iter", "10", "--max-states", "10",
+                   "--target-duration", "median"], tmp_path)
+
+    assert result.exit_code == 1
+    assert result.output.strip().splitlines()[0] == (
+        "Error: `--target-duration median` aims for the median time between the changepoints, and no "
+        "`--changepoints` file was given.")
+    assert not (tmp_path / "other.p").exists()
 
 
 def test_standalone_apply_model_and_count_frames(tmp_path):

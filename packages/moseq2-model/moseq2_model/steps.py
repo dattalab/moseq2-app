@@ -10,11 +10,16 @@ script::
     fit_model("_pca/pca_scores.h5", "models/model.p", FitOptions(), target_frames=12)
 
 - ``fit_model`` fits the AR-HMM to the PC scores in a scores file (each
-  recording's ``scores/<uuid>``), the recordings ``sessions`` names or every
-  one, each in its group (``groups``). Kappa starts at the number of frames and,
-  after every round, is multiplied by ``target_frames`` over the labels' median
-  syllable length, so the syllables move toward that length; a ``kappa`` set in
-  the options holds it there instead. It writes the model file and its record.
+  recording's ``scores/<uuid>``), the recordings ``sessions`` names, in that
+  order, or every one, in the order they were recorded (``recording_order``,
+  from the acquisition metadata the scores file holds for each), as a project's
+  fit takes them, and recordings that tie there by their scores; so the same
+  scores and seed give the same model whatever uuids extraction gave the
+  recordings. Each is in its group (``groups``).
+  Kappa starts at the number of frames and, after every round, is multiplied by
+  ``target_frames`` over the labels' median syllable length, so the syllables
+  move toward that length; a ``kappa`` set in the options holds it there
+  instead. It writes the model file and its record.
 - ``apply_model`` labels the recordings of a scores file with a model fitted
   before, one recording at a time on the bar ``APPLY_BAR``, writing the labels
   with what Analysis reads of the model.
@@ -36,16 +41,20 @@ empty or cannot be read (``moseq2_common.records.check_inputs``).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import h5py
 import numpy as np
 
-from moseq2_common.bookkeeping import DEFAULT_GROUP
+from moseq2_common.bookkeeping import DEFAULT_GROUP, recording_order
 from moseq2_common.errors import ExpectedError
+from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, checkpoint, progress, reporting
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
@@ -97,6 +106,36 @@ def _selected(data_dict, sessions, scores_file):
     return OrderedDict((uuid, data_dict[uuid]) for uuid in sessions)
 
 
+def _text(value):
+    """A metadata value as metadata.json held it: text as ``str``, a number as a Python number."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def _digest(scores) -> str:
+    """A recording's scores, as a name for ordering it that its uuid can't change."""
+    return hashlib.sha256(np.ascontiguousarray(scores).tobytes()).hexdigest()
+
+
+def _in_recording_order(scores_file, data_dict) -> OrderedDict:
+    """``data_dict``'s recordings in the order they were recorded (``recording_order``): by the acquisition
+    metadata the scores file holds for each (``metadata/<uuid>``: its ``StartTime``, then its ``SessionName``),
+    then by their scores (``_digest``), never by the uuids extraction drew at random. A scores file holding no
+    metadata is ordered by the scores alone."""
+    metadata: dict = {}
+    if str(scores_file).endswith(".h5"):
+        with contextlib.suppress(OSError), h5py.File(scores_file, "r") as f:
+            for uuid in data_dict:
+                if isinstance(f.get(f"metadata/{uuid}"), h5py.Group):
+                    found = h5_to_dict(f, f"metadata/{uuid}")
+                    metadata[uuid] = {name: _text(value) for name, value in found.items()}
+    keys = {uuid: recording_order(metadata.get(uuid), _digest(scores)) for uuid, scores in data_dict.items()}
+    return OrderedDict(sorted(data_dict.items(), key=lambda item: keys[item[0]]))
+
+
 def _write(output_file, contents, record: Record) -> Path:
     """Write ``contents`` to ``output_file`` with ``record``, both under temporary names renamed into place."""
     output = Path(os.path.abspath(output_file))
@@ -131,8 +170,9 @@ def fit_model(scores_file: str | os.PathLike, output_file: str | os.PathLike, op
               reporter: Reporter | None = None, fps: float = 30.0) -> FitResult:
     """Fit the AR-HMM to the PC scores in ``scores_file``; write the model to ``output_file`` (module docstring).
 
-    ``sessions`` are the uuids of the recordings to fit, in that order (every recording in the file when None);
-    ``groups`` each one's group (``default`` for one it does not name). ``target_frames`` is the median syllable
+    ``sessions`` are the uuids of the recordings to fit, in that order; every recording in the file when None,
+    in the order they were recorded (``_in_recording_order``). ``groups`` is each one's group (``default`` for one
+    it does not name). ``target_frames`` is the median syllable
     length to aim for, in frames; it may be None only when ``opts.kappa`` holds kappa fixed. ``fps`` is the
     recordings' frame rate, for the seconds the status lines give. ``record`` is the run's record when the caller
     started it (the project layer, with the project's inputs); else one is started here.
@@ -146,7 +186,8 @@ def fit_model(scores_file: str | os.PathLike, output_file: str | os.PathLike, op
                                     "kappa in the options to hold it fixed.")
         prepare_output_file(output_file)
         data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name, npcs=opts.npcs)
-        data_dict = _selected(data_dict, sessions, scores_file)
+        data_dict = _selected(data_dict, sessions, scores_file) if sessions is not None else \
+            _in_recording_order(scores_file, data_dict)
         groups = {uuid: str((groups or {}).get(uuid, DEFAULT_GROUP)) for uuid in data_dict}
         if opts.separate_trans and len(set(groups.values())) < 2:
             raise ExpectedError(ONE_GROUP.format(group=next(iter(groups.values()), DEFAULT_GROUP)), fix=ONE_GROUP_FIX)

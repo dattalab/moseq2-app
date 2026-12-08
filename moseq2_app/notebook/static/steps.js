@@ -92,7 +92,8 @@ function tracesWithChanges(series, seconds, changes, names, colors) {
   return h("div", {}, svg, legend);
 }
 
-// Bars, one per item, sorted as given; `highlight` items in the phase colour.
+// Bars, one per item, sorted as given, every fifth named beneath by `labelOf`; `highlight` items in the phase
+// colour.
 function rankedBars(items, valueOf, labelOf, highlight, label) {
   const W = 640, H = 170, L = 40, R = 8, T = 10, B = 28;
   const max = Math.max(...items.map(valueOf)) || 1;
@@ -106,8 +107,8 @@ function rankedBars(items, valueOf, labelOf, highlight, label) {
   items.forEach((it, i) => {
     const r = svgNode(svg, "rect", { x: L + i * bw + 1, y: y(valueOf(it)), width: bw - 2, height: H - B - y(valueOf(it)), rx: 2,
       class: highlight.has(labelOf(it)) ? "m2-bar-fill on" : "m2-bar-fill" });
-    svgNode(r, "title", {}, `Syllable ${labelOf(it)}: ${(valueOf(it) * 100).toFixed(1)}% of frames`);
-    if (i % 5 === 0) svgNode(svg, "text", { x: L + i * bw + bw / 2, y: H - 10, class: "m2-tick", "text-anchor": "middle" }, String(i + 1));
+    svgNode(r, "title", {}, `Syllable ${labelOf(it)}: ${(valueOf(it) * 100).toFixed(1)}% of occurrences`);
+    if (i % 5 === 0) svgNode(svg, "text", { x: L + i * bw + bw / 2, y: H - 10, class: "m2-tick", "text-anchor": "middle" }, String(labelOf(it)));
   });
   return svg;
 }
