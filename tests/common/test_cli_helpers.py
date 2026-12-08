@@ -1,19 +1,21 @@
-"""The command lines share one copy of their option helpers, in moseq2-common.
+"""The command line shares one copy of its option helpers, in moseq2-common.
 
 Reading a command's settings from its project's ``config.yaml`` and turning a
-bad file into a command-line error are the same few lines in every package's
-``cli.py``. They are kept once in ``moseq2_common.options``
-(``command_settings``), so a fix lands once.
+bad file into a command-line error are kept once in ``moseq2_common.options``
+(``command_settings``), so a fix lands once, and no command-line module defines
+its own copy.
 
-Each ``cli.py``, and each module of ``moseq2_app.commands`` (where the
-``moseq2`` command's steps live), is read from its installed source with
-``ast``.
+Every ``cli.py`` the six packages hold, and each module of
+``moseq2_app.commands`` (where the ``moseq2`` command's steps live), is read
+from its installed source with ``ast``. Each package is looked up without being
+imported, and only the ``cli.py`` files that exist are read.
 """
 
 from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 from pathlib import Path
 
 import click
@@ -23,12 +25,13 @@ from moseq2_common import options
 
 HELPERS = ["command_settings"]
 COPIED_NAMES = ["_read_config_file", "read_config_option", *HELPERS]
-PACKAGES = ["moseq2_app", "moseq2_viz"]
+PACKAGES = ["moseq2_app", "moseq2_common", "moseq2_extract", "moseq2_pca", "moseq2_model", "moseq2_viz"]
 
 
 def command_sources():
-    """Each package's ``cli.py``, then each module of ``moseq2_app.commands``."""
-    sources = [Path(importlib.import_module(pkg).__file__).parent / "cli.py" for pkg in PACKAGES]
+    """Every ``cli.py`` the six packages hold, then each module of ``moseq2_app.commands``."""
+    folders = [Path(importlib.util.find_spec(pkg).origin).parent for pkg in PACKAGES]
+    sources = [folder / "cli.py" for folder in folders if (folder / "cli.py").is_file()]
     commands = Path(importlib.import_module("moseq2_app.commands").__file__).parent
     return sources + sorted(commands.glob("*.py"))
 
@@ -41,7 +44,8 @@ def test_helper_lives_in_moseq2_common_options(name):
 def test_the_command_modules_are_read():
     names = {f"{path.parent.name}/{path.name}" for path in command_sources()}
     assert {"moseq2_app/cli.py", "commands/extract.py", "commands/pca.py", "commands/arena.py",
-            "commands/setup.py", "commands/diagnostics.py", "commands/model.py"} <= names
+            "commands/setup.py", "commands/diagnostics.py", "commands/model.py", "commands/groups.py",
+            "commands/analysis.py", "commands/status.py", "commands/records.py"} <= names
 
 
 @pytest.mark.parametrize("path", command_sources(), ids=lambda p: f"{p.parent.name}/{p.name}")
