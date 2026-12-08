@@ -12,6 +12,9 @@ take turns and the second finds the first running, and:
    left on another computer (``LOCK_FILE``), since a cluster job SLURM ends
    outright (out of memory, a failed node) never removes its own and
    ``step_lock`` takes over a leftover lock only on the computer that wrote it;
+   while Scores and changepoints is out of date, ask whether to go ahead with
+   the scores as they are (``moseq2_common.project.EarlierOutOfDate``, answered
+   by ``even_if_out_of_date``, decision 9), and do nothing when told not to;
 2. save the settings typed: the fit's into ``config.yaml``'s ``model`` section,
    where it runs into its ``computing.fit-model`` block;
 3. stop when the project has no PC scores, or no changepoints when the fit aims
@@ -113,8 +116,8 @@ from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
     setting_fields
-from moseq2_common.project import LOCK_FOLDER, Project, StepStatus, check_not_old, process_running, read_exclude, \
-    settings_files, started_from, step_lock
+from moseq2_common.project import LOCK_FOLDER, Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, \
+    process_running, read_exclude, settings_files, started_from, step_lock
 from moseq2_common.records import read_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
@@ -592,12 +595,16 @@ def _where_it_runs(computing: FitComputing, where: str) -> dict:
             "cores": None if on_cluster else computing.cores, "gpus": computing.gpus if on_cluster else None}
 
 
-def _prepare(project: Project, typed: Mapping, where: str) -> _Prepared:
-    """Steps 1 to 5 of the module docstring: the checks, the settings saved, the target and the job file. A check
-    that stops after the settings were saved puts them back (``_put_back``)."""
+def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: bool | None) -> _Prepared | None:
+    """Steps 1 to 5 of the module docstring: the checks, the settings saved, the target and the job file; None when
+    told not to go ahead while Scores and changepoints is out of date. A check that stops after the settings were
+    saved puts them back (``_put_back``)."""
     _check_typed(typed)
     check_not_old(project.folder)
-    _take_over_lock(project, _check_not_running(project))
+    last = _check_not_running(project)
+    if not going_ahead(earlier_out_of_date(project, "fit-model"), even_if_out_of_date):
+        return None
+    _take_over_lock(project, last)
     named = trained(project)
     if named is not None:
         return _prepare_labelling(project, named, typed, where)
@@ -788,18 +795,23 @@ def _submit(project: Project, prepared: _Prepared) -> FitRun:
     return fit_run(project)
 
 
-def fit_model(project: Project, *, settings: Mapping | None = None, reporter: Reporter | None = None) -> FitRun:
+def fit_model(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,
+              reporter: Reporter | None = None) -> FitRun | None:
     """Fit model in ``project`` (module docstring): on this computer, in this process, returning once the fit has
     ended; on a cluster, submitting the job and returning at once. Where the fit stands, as a ``FitRun``.
 
-    Ctrl-C, or a stop the reporter asks for, stops the fit and the model from before is kept, with the fit
-    settings it was fitted with; the submission record notes it as stopped.
+    While Scores and changepoints is out of date, ``even_if_out_of_date`` decides whether to go ahead with the
+    scores as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is done, and None
+    is returned). Ctrl-C, or a stop the reporter asks for, stops the fit and the model from before is kept, with
+    the fit settings it was fitted with; the submission record notes it as stopped.
     """
     typed = dict(settings or {})
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
     with reporting(reporter):
         with _starting(project):
-            prepared = _prepare(project, typed, started_from())
+            prepared = _prepare(project, typed, started_from(), even_if_out_of_date)
+            if prepared is None:
+                return None
             if prepared.computing.cluster_type == "slurm":
                 return _submit(project, prepared)
             try:
@@ -825,16 +837,20 @@ def _wait_for(child: subprocess.Popen, project: Project) -> None:
         _mark(project, exit_code=code)
 
 
-def start(project: Project, *, settings: Mapping | None = None, reporter: Reporter | None = None) -> FitRun:
+def start(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,
+          reporter: Reporter | None = None) -> FitRun | None:
     """Start Fit model in ``project`` for the notebook's step and return at once: on this computer as a child
     process of its own (``python -m moseq2_app run-job models/fit-job.yaml``, its output in ``JOB_LOG``), in a
     session of its own so it outlives the kernel that started it; on a cluster as the job (module docstring).
-    What it says before the fit starts goes to ``reporter``. Where the fit stands, as a ``FitRun``."""
+    What it says before the fit starts goes to ``reporter``. Where the fit stands, as a ``FitRun``;
+    ``even_if_out_of_date`` as for ``fit_model``, None when told not to go ahead."""
     typed = dict(settings or {})
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
     with _starting(project):
         with reporting(reporter):
-            prepared = _prepare(project, typed, started_from())
+            prepared = _prepare(project, typed, started_from(), even_if_out_of_date)
+        if prepared is None:
+            return None
         if prepared.computing.cluster_type == "slurm":
             return _submit(project, prepared)
         log = _path(project, JOB_LOG)

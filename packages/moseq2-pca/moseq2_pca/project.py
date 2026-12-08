@@ -45,10 +45,14 @@ Each step first runs the checks that only stop it: that the project was not made
 by MoSeq2 1.5.0 or earlier (``check_not_old``), that ``moseq2-project.yaml``
 lists sessions and can be read (``NoSessionsError``), and, for scores and
 changepoints, that the components were trained with the settings
-``config.yaml`` sets (``check_trained_settings``). When a step would then write
-over an output that already exists and its ``overwrite_pca_*`` setting is off, it
-raises ``moseq2_common.project.OverwriteNeeded`` before saving anything; the
-caller answers by calling again with ``replace_existing``.
+``config.yaml`` sets (``check_trained_settings``). Scores and changepoints on the
+project's own components then asks, while Train PCA is out of date, whether to go
+ahead with the components as they are: it raises
+``moseq2_common.project.EarlierOutOfDate`` before saving anything, and the caller
+answers by calling again with ``even_if_out_of_date`` (decision 9). When a step
+would then write over an output that already exists and its ``overwrite_pca_*``
+setting is off, it raises ``moseq2_common.project.OverwriteNeeded`` before saving
+anything; the caller answers by calling again with ``replace_existing``.
 
 ``adopt_pca`` copies the PCA of a model fitted before to ``_pca/pca.h5`` with
 its figures, under a record of its own (step ``adopt-pca``) that names the
@@ -85,7 +89,8 @@ from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, res
     sessions_folder, update
 from moseq2_common.errors import StepStopped
 from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
-from moseq2_common.project import Project, StepStatus, check_not_old, settings_files, step_lock
+from moseq2_common.project import (OutOfDateEarlier, Project, StepStatus, check_not_old, earlier_out_of_date,
+                                   going_ahead, settings_files, step_lock)
 from moseq2_common.records import Record, read_record, unchanged
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.trained import (ADOPT_STEP, SETTINGS_BEFORE, TrainedModel, missing_pca, own_file, project_of,
@@ -570,13 +575,16 @@ def _adopt(project, named, source, output, typed, trained_settings) -> steps.Tra
 
 
 def scores_and_changepoints(project: Project, *, settings: Mapping | None = None, components_file: str | None = None,
-                            replace_existing: bool | None = None, reporter: Reporter | None = None) -> ScoresResult:
+                            replace_existing: bool | None = None, even_if_out_of_date: bool | None = None,
+                            reporter: Reporter | None = None) -> ScoresResult:
     """Compute the PC scores of ``project``'s sessions, then their changepoints, in one run; write
     ``_pca/pca_scores.h5``, ``_pca/changepoints.h5`` and their figures, and record both in the project (module
     docstring).
 
     The components are ``components_file`` when given (such as another project's), else the project's
-    (``components_path``). ``settings`` typed for the run are saved first. When ``_pca/pca_scores.h5`` exists and
+    (``components_path``). With the project's, while Train PCA is out of date, ``even_if_out_of_date`` decides
+    whether to go ahead with them as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False:
+    nothing is computed). ``settings`` typed for the run are saved first. When ``_pca/pca_scores.h5`` exists and
     ``overwrite_pca_apply`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything
     is saved); kept, nothing is computed.
     """
@@ -590,6 +598,9 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
         _check_sessions(project)
         components = str(components_file or components_path(project))
         check_trained_settings(components, project)
+        if components_file is None and not going_ahead(earlier_out_of_date(project, "scores-and-changepoints"),
+                                                       even_if_out_of_date):
+            return ScoresResult(scores_file=None, changepoints_file=None)
         scores_output = _output(project, SCORES)
         if steps.keep_existing(scores_output, apply_opts.overwrite_pca_apply, replace_existing, step="apply_pca",
                                option="overwrite_pca_apply"):
@@ -754,8 +765,10 @@ def _adopted_status(project: Project, named: TrainedModel, record: Mapping, trai
 
 def _scores_status(project: Project, label) -> StepStatus:
     train = _train_status(project, label)
+    if train.state == "stale":
+        return StepStatus("blocked", WAITING_STALE, _going_ahead_on(project, train))
     if train.state != "current":
-        return StepStatus("blocked", WAITING_STALE if train.state == "stale" else WAITING_NONE)
+        return StepStatus("blocked", WAITING_NONE)
     outputs = (scores_path(project), changepoints_path(project))
     if not all(path.is_file() for path in outputs):
         return StepStatus("none", NOT_RUN)
@@ -776,6 +789,20 @@ def _scores_status(project: Project, label) -> StepStatus:
                                                        when=time_of_day(made[-1]["ended"])))
 
 
+def _going_ahead_on(project: Project, train: StepStatus) -> OutOfDateEarlier | None:
+    """Train PCA, out of date as ``train`` says, as the step Scores and changepoints can go ahead on with the
+    components as they are; None when it can't, since they cannot be opened (the step's input check says what is
+    wrong with them) or were trained with other settings than ``config.yaml`` sets (``check_trained_settings``)."""
+    components = components_path(project)
+    if not components.is_file() or not h5py.is_hdf5(components):
+        return None
+    try:
+        check_trained_settings(str(components), project)
+    except TrainedSettingsError:
+        return None
+    return OutOfDateEarlier.of("scores-and-changepoints", "train-pca", train)
+
+
 def status(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> StepStatus:
     """Whether ``step``'s output (``train-pca``, ``scores-and-changepoints``) is up to date with ``project``, and
     why not (Claude's drafts, for John).
@@ -784,9 +811,11 @@ def status(project: Project, step: str, *, label: Callable[[str], str] | None = 
     is not the one it read (``moseq2_common.records.unchanged``), or when ``config.yaml`` sets one of
     ``TRAINED_SETTINGS`` to another value. When Setup names a model fitted before, it is up to date when the
     components are a copy of that model's PCA (``adopt_pca``) as the PCA is now, with the settings it was trained
-    with; components copied while Setup names none are out of date. Scores and changepoints waits while Train PCA is not up to date, and is
-    out of date when the components it read are not the project's components now, or when its sessions changed as
-    Train PCA's can. ``label`` names each session in the text (its key when None).
+    with; components copied while Setup names none are out of date. Scores and changepoints waits while Train PCA
+    is not up to date, and can go ahead anyway on components out of date unless they were trained with other
+    settings than ``config.yaml`` sets (``StepStatus.earlier``); it is out of date when the components it read are
+    not the project's components now, or when its sessions changed as Train PCA's can. ``label`` names each session
+    in the text (its key when None).
     """
     label = label or (lambda key: key)
     if step == "train-pca":

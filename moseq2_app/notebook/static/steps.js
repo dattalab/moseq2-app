@@ -41,10 +41,29 @@ function progressLine(run, verb) {
     `${verb} on ${run.where}, ${run.progress}%. You can keep using the notebook.`);
 }
 
-function runFooter(status, run, labels, onStart) {
+// The run footer: what starting saves, and the button. While the step before is out of date or running, a
+// note beside the button says so (`status.behind`), and the button stays live; pressing it asks first
+// (`status.question`), and the footer holds the question with Cancel and Go ahead anyway, each sent to
+// `onAnswer` ("cancel", "go_ahead").
+function runFooter(status, run, labels, onStart, onAnswer) {
+  if (status.question && onAnswer) {
+    return h("div", { class: "m2-footer dirty" },
+      h("div", { class: "m2-footer-text" },
+        h("div", { class: "m2-footer-title" }, status.question.title),
+        status.question.text),
+      h("div", { class: "m2-buttons" },
+        h("button", { class: "m2-button", type: "button", onclick: () => onAnswer("cancel") }, "Cancel"),
+        h("button", { class: "m2-button primary", type: "button", onclick: () => onAnswer("go_ahead") },
+          "Go ahead anyway")));
+  }
   const label = status.state === "none" ? labels.first : status.state === "current" ? labels.again : labels.stale;
+  const saved = labels.note || "The settings above are saved when it starts.";
   return h("div", { class: "m2-footer" },
-    h("div", { class: "m2-footer-text m2-saved" }, labels.note || "The settings above are saved when it starts."),
+    status.behind
+      ? h("div", { class: "m2-footer-text" },
+        h("div", { class: "m2-note warn", style: "margin: 0 0 6px 0" }, status.behind),
+        h("div", { class: "m2-saved" }, saved))
+      : h("div", { class: "m2-footer-text m2-saved" }, saved),
     h("div", { class: "m2-buttons" },
       h("button", { class: status.state === "current" ? "m2-button" : "m2-button primary", type: "button",
         disabled: run.state === "running" || !!status.blocked, onclick: onStart }, label)));

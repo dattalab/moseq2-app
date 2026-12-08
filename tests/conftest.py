@@ -71,7 +71,10 @@ def analysis_project_1_6(tmp_path_factory, analysis_bundle):
 
     Shared and read-only: a test that writes into it takes its own copy
     (``analysis_projects.light_copy``), and a step run on its files writes
-    elsewhere.
+    elsewhere. Its model was fitted by 1.5.0, before records, so Fit model is
+    out of date there, and Analysis asks whether to go ahead with the model as
+    it is (``moseq2_common.project.EarlierOutOfDate``); a test that runs it
+    answers yes (``even_if_out_of_date``, ``--even-if-out-of-date``).
     """
     from fixtures import project_1_6_from_bundle
 
@@ -129,7 +132,9 @@ def sorted_index(analysis):
 def analyzed(tmp_path_factory, analysis_project_1_6):
     """``moseq2 analyze`` in a copy of the finished project: everything the analysis notebook computes, written once.
 
-    Run in the project folder, as a person types it, the command writes the
+    Run in the project folder, as a person types it, with
+    ``--even-if-out-of-date`` since the bundle's model is out of date
+    (``analysis_project_1_6``), the command writes the
     syllable statistics, the transition matrices, the figures and a crowd
     movie of each syllable into the model's analysis folder, each with its
     record. The copy (``analysis_projects.light_copy``) keeps what it wrote
@@ -147,7 +152,7 @@ def analyzed(tmp_path_factory, analysis_project_1_6):
     before = os.getcwd()
     os.chdir(project.folder)
     try:
-        result = CliRunner().invoke(cli, ["analyze"], prog_name="moseq2")
+        result = CliRunner().invoke(cli, ["analyze", "--even-if-out-of-date"], prog_name="moseq2")
     finally:
         os.chdir(before)
     assert result.exit_code == 0, result.output

@@ -19,6 +19,18 @@ stays usable while it runs. ``stop`` asks the work to stop at its next chunk;
 ``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
 ``{"state", "where", "items", "finished_at"}``, ``state`` one of ``idle``,
 ``running``, ``finished``, ``failed``, ``stopped``.
+
+A step that runs on an earlier step (``moseq2_app.status.EARLIER``) keeps its
+button live while that step is out of date or running, rather than one that has
+never run, and its status (``_status_of``) carries ``behind``, the note naming
+it, which the page shows beside the button. Pressing the button starts the run,
+whose step stops first on what it cannot go ahead with, as on the command line,
+then asks before any work (``moseq2_common.project.EarlierOutOfDate``, decision
+9): the run ends without doing anything, and the status carries ``question``,
+``{"title", "text"}``, which the page shows with "Go ahead anyway", sending
+``{"action": "go_ahead"}``, and "Cancel", sending ``{"action": "cancel"}``.
+Going ahead starts the run again with the settings the button sent, told to go
+ahead (``even_if_out_of_date``); Cancel closes the question.
 """
 
 from __future__ import annotations
@@ -37,7 +49,7 @@ import traitlets
 from moseq2_common import capture
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
-from moseq2_common.project import Project
+from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, Project, StepStatus
 from moseq2_common.report import reporting
 
 __all__ = ["GuiReporter", "RunningStep", "StepWidget", "problem_of", "session_labels", "static_text"]
@@ -86,6 +98,11 @@ def no_project(folder: Path) -> ExpectedError:
     return ExpectedError(f"This notebook isn't in a MoSeq2 project folder yet: there's no config.yaml in {folder}.",
                          fix="run Setup (step 1) and press Save, or move this notebook into your project folder "
                              "and open it from there.")
+
+
+def _question(found: OutOfDateEarlier) -> dict:
+    """"Go ahead anyway?" as the page shows it: what is out of date, and what going ahead means."""
+    return {"title": found.note, "text": found.means}
 
 
 class StepWidget(anywidget.AnyWidget):
@@ -251,6 +268,12 @@ class RunningStep(StepWidget):
         self._finished = threading.Event()
         self._finished.set()
         self._thread = None
+        #: The settings the button sent while "go ahead anyway?" is open; None while it is not.
+        self._asking: dict | None = None
+        #: Whether the run going on, or the last, was told to go ahead while the step before was out of date.
+        self._going_ahead = False
+        #: The settings the run going on, or the last, started with.
+        self._started_with: dict = {}
         super().__init__(project, run={"state": "idle", "items": {}}, **kwargs)
 
     # ---- what a step gives
@@ -266,10 +289,14 @@ class RunningStep(StepWidget):
         return "this computer"
 
     def _finish(self, outcome: capture.Outcome) -> dict:
-        """The final ``run`` dict for ``outcome``."""
+        """The final ``run`` dict for ``outcome``: a run whose step found the step before out of date did nothing,
+        and asks whether to go ahead (module docstring)."""
         with self._lock:
             run = dict(self.run)
         error = outcome.error
+        if isinstance(error, EarlierOutOfDate):
+            self._ask(error.found, self._started_with)
+            return {"state": "idle", "items": {}}
         if error is None:
             run["state"] = "finished"
         elif isinstance(error, StepStopped):
@@ -280,21 +307,68 @@ class RunningStep(StepWidget):
         run["finished_at"] = time_of_day(datetime.now())
         return run
 
+    # ---- going ahead while the step before is out of date (module docstring)
+    def _status_of(self, found: StepStatus) -> dict:
+        """The ``status`` trait for the step's status ``found``: its state and text; ``blocked``, which keeps the
+        button from being pressed, only while it waits for a step that has never run; ``behind`` while the step
+        before is out of date or running; ``question`` while "go ahead anyway?" is open, which closes once the
+        step before no longer is."""
+        waits = found.state == "blocked" and found.earlier is None
+        shown = {"state": found.state, "text": found.text, "blocked": waits}
+        if found.earlier is None:
+            self._asking = None
+            return shown
+        shown["behind"] = found.earlier.note
+        if self._asking is not None:
+            shown["question"] = _question(found.earlier)
+        return shown
+
+    def _ask(self, found: OutOfDateEarlier, settings: Mapping) -> None:
+        """Open "go ahead anyway?" for the step before, ``found``, to start with ``settings`` once answered."""
+        self._asking = dict(settings)
+        self.status = {**self.status, "blocked": False, "behind": found.note, "question": _question(found)}
+
+    def _close_question(self) -> dict | None:
+        """Close "go ahead anyway?"; the settings it would have started with, None when it was not open."""
+        settings, self._asking = self._asking, None
+        self.status = {key: value for key, value in self.status.items() if key != "question"}
+        return settings
+
+    def _on_go_ahead(self, _content: Mapping) -> None:
+        settings = self._close_question()
+        if settings is not None:
+            self.start(settings, even_if_out_of_date=True)
+
+    def _on_cancel(self, _content: Mapping) -> None:
+        self._close_question()
+
+    def _answer(self) -> bool | None:
+        """What the run passes as ``even_if_out_of_date``: True when told to go ahead, else None, so a step before
+        that is out of date by the time the run starts is asked about again."""
+        return True if self._going_ahead else None
+
     # ---- running
-    def start(self, settings: Mapping | None = None) -> None:
+    def start(self, settings: Mapping | None = None, *, even_if_out_of_date: bool | None = None) -> None:
         """Start the step's work in the background with ``settings`` (as the run button sends them); returns at
-        once. A start while a run is going is ignored."""
+        once. A start while a run is going is ignored. While the step before is out of date or running, the step
+        asks before any work (module docstring), unless ``even_if_out_of_date`` says to go ahead."""
+        if not self._finished.is_set() or not self.has_project():
+            return
+        settings = dict(settings or {})
         with self._lock:
             if not self._finished.is_set():
                 return
             if not self.has_project():
                 return
+            if "question" in self.status:
+                self._close_question()
+            self._going_ahead = bool(even_if_out_of_date)
+            self._started_with = settings
             self.problem = {}
             self.lines = []
             self._stopping.clear()
             self._finished.clear()
             keys = self._items()
-            settings = dict(settings or {})
             self.run = {"state": "running", "where": self._where(settings),
                         "items": {key: {"state": "waiting", "done": 0, "total": None, "problem": {}} for key in keys}}
         reporter = GuiReporter(self, keys)

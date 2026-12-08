@@ -110,8 +110,8 @@ def test_a_job_cancelled_in_the_queue_puts_the_settings_back_once(project, fake_
     kept = _kept_model(project)
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    model.fit_model(project, settings={"num_iter": 70, "target_duration": 0.5, "memory": "32GB"},
-                    reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True,
+                    settings={"num_iter": 70, "target_duration": 0.5, "memory": "32GB"}, reporter=CollectingReporter())
     assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
     assert _record(project)["settings_before"] == {"num_iter": FAST["num_iter"], "target_duration": None}
 
@@ -135,7 +135,7 @@ def test_with_no_model_from_before_the_settings_stay_as_typed(project, fake_slur
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    model.fit_model(project, settings={"num_iter": 70}, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 70}, reporter=CollectingReporter())
 
     model.stop(project)
 
@@ -161,7 +161,8 @@ def test_a_fit_that_goes_nan_puts_the_settings_back(project, monkeypatch):
     monkeypatch.setattr(util, "check_for_nans", check_for_nans)
 
     with pytest.raises(FitNaNError):
-        model.fit_model(project, settings={"target_duration": 0.5}, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, settings={"target_duration": 0.5},
+                        reporter=CollectingReporter())
 
     assert _section(project).get("target_duration") is None
     assert _record(project)["settings_put_back"] is True
@@ -179,7 +180,8 @@ def test_one_group_refused_after_the_save_puts_the_settings_back(project, kept):
     before = _section(project)
 
     with pytest.raises(ExpectedError, match="every included recording is in group default"):
-        model.fit_model(project, settings={"separate_trans": True, "num_iter": 5}, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, settings={"separate_trans": True, "num_iter": 5},
+                        reporter=CollectingReporter())
 
     section = _section(project)
     if kept:
@@ -197,7 +199,7 @@ def test_no_changepoints_refused_after_the_save_puts_the_settings_back(tmp_path)
     _kept_model(project)
 
     with pytest.raises(ExpectedError, match="PC scores but no changepoints"):
-        model.fit_model(project, settings={"num_iter": 5}, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 5}, reporter=CollectingReporter())
 
     assert _section(project)["num_iter"] == FAST["num_iter"]
 
@@ -211,7 +213,8 @@ def test_a_refused_job_puts_the_settings_back_and_names_the_gpus(project, fake_s
     set_computing(project, "fit-model", cluster_type="slurm")
 
     with pytest.raises(SubmitError) as raised:
-        model.fit_model(project, settings={"num_iter": 5, "gpus": 1}, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 5, "gpus": 1},
+                        reporter=CollectingReporter())
 
     assert str(raised.value).startswith("The cluster refused the fit's job. sbatch said: ")
     assert raised.value.fix == ("check that the partition short exists and has GPUs and that this computer can "
@@ -284,7 +287,7 @@ def test_a_lock_left_by_a_failed_cluster_job_is_taken_over(project, fake_slurm):
     lock = _left_lock(project)
     assert model.fit_run(project).state == "failed"
 
-    run = model.fit_model(project, reporter=CollectingReporter())
+    run = model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert not lock.exists()
     assert run.state == "queued"
@@ -298,7 +301,7 @@ def test_a_lock_on_another_computer_stays_while_nothing_says_the_last_fit_ended(
     set_computing(project, "fit-model", cluster_type="slurm")
     lock = _left_lock(project)
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert json.loads(lock.read_text())["host"] == "another-node"
 
@@ -310,7 +313,7 @@ def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
     job = _job(project)["job"]
     assert (job["where"], job["cores"], job["gpus"]) == ("cluster", None, 0)
 
@@ -335,7 +338,7 @@ def test_a_fit_on_this_computer_asks_for_no_gpus(project, monkeypatch):
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
     set_computing(project, "fit-model", gpus=1)
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     (job,) = jobs
     assert (job["cluster_type"], job["gpus"]) == ("local", None)
@@ -348,7 +351,7 @@ def test_a_job_finding_no_gpu_says_so_with_its_help_page(project, fake_slurm, mo
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    run = model.fit_model(project, settings={"gpus": 1}, reporter=CollectingReporter())
+    run = model.fit_model(project, even_if_out_of_date=True, settings={"gpus": 1}, reporter=CollectingReporter())
     assert _job(project)["job"]["gpus"] == 1
     monkeypatch.setattr(model, "gpu_devices", lambda: [])
     monkeypatch.setenv("SLURM_JOB_ID", run.job_id)
@@ -386,7 +389,7 @@ def test_two_fits_started_at_once_take_turns(project, fake_slurm, monkeypatch):
 
     def start():
         try:
-            outcomes.append(model.fit_model(project, reporter=CollectingReporter()))
+            outcomes.append(model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter()))
         except StepRunning as error:
             outcomes.append(error)
 
@@ -414,7 +417,7 @@ def test_a_start_left_by_an_ended_process_is_taken_over(project, fake_slurm):
     claim.write_text(json.dumps({"pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
                                  "where": "notebook"}))
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert len(fake_slurm.calls("sbatch")) == 1
     assert not claim.exists()
@@ -433,7 +436,7 @@ def test_a_start_that_never_finishes_starting_is_named(project, monkeypatch):
                                  "where": "notebook"}))
 
     with pytest.raises(StepRunning) as raised:
-        model.fit_model(project, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert str(raised.value) == (f"Another fit is being started in this project in a notebook (process {os.getpid()} "
                                  f"on {socket.gethostname()}), and it hasn't finished starting after a minute.")

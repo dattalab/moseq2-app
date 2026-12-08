@@ -60,7 +60,7 @@ def project(tmp_path):
 
 
 def test_fit_model_writes_the_model_makes_it_current_and_saves_its_figures(project):
-    result = _run(["fit-model"], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date"], project.folder)
 
     assert result.exit_code == 0, result.output
     models = Path(project.folder) / "models"
@@ -85,7 +85,8 @@ def test_typed_settings_are_saved(project, monkeypatch):
     ran = []
     monkeypatch.setattr(model, "run_job", lambda job_file, **kwargs: ran.append(job_file))
 
-    result = _run(["fit-model", "--target-duration", "0.5", "--num-iter", "70", "--cores", "1"], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date", "--target-duration", "0.5", "--num-iter", "70",
+                   "--cores", "1"], project.folder)
 
     assert result.exit_code == 0, result.output
     config = read_yaml(str(project.config_file))
@@ -99,9 +100,9 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
 
-    submitted = _run(["fit-model"], project.folder)
+    submitted = _run(["fit-model", "--even-if-out-of-date"], project.folder)
     job_id = next(iter(fake_slurm.jobs()))
-    again = _run(["fit-model"], project.folder)
+    again = _run(["fit-model", "--even-if-out-of-date"], project.folder)
     stopped = _run(["fit-model", "--stop"], project.folder)
     nothing = _run(["fit-model", "--stop"], project.folder)
 
@@ -129,7 +130,7 @@ def test_ctrl_c_while_waiting_leaves_the_job_running(project, fake_slurm, monkey
 
     monkeypatch.setattr(model, "follow", interrupted)
 
-    result = _run(["fit-model", "--wait"], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date", "--wait"], project.folder)
 
     job_id = next(iter(fake_slurm.jobs()))
     assert result.exit_code == 1
@@ -146,7 +147,7 @@ def test_target_duration_median_aims_for_the_changepoints(project, monkeypatch):
     monkeypatch.setattr(model, "run_job", lambda job_file, **kwargs: ran.append(job_file))
     set_section(project, "model", {"target_duration": 0.6})
 
-    result = _run(["fit-model", "--target-duration", "median"], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date", "--target-duration", "median"], project.folder)
 
     assert result.exit_code == 0, result.output
     assert read_yaml(str(project.config_file))["model"]["target_duration"] is None
@@ -163,7 +164,7 @@ def test_target_duration_median_aims_for_the_changepoints(project, monkeypatch):
 ], ids=["out of range", "not a number"])
 def test_target_duration_takes_seconds_in_range_or_median(project, value, error):
     before = read_yaml(str(project.config_file)).get("model")
-    result = _run(["fit-model", "--target-duration", value], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date", "--target-duration", value], project.folder)
 
     assert result.exit_code == 2
     assert result.output.strip().splitlines()[-1] == error
@@ -178,7 +179,7 @@ def test_turning_robust_off_fits_the_model_that_is_not_robust(project, how):
 
     if how == "config":
         set_section(project, "model", {"robust": False})
-    result = _run(["fit-model", *(["--no-robust"] if how == "option" else [])], project.folder)
+    result = _run(["fit-model", "--even-if-out-of-date", *(["--no-robust"] if how == "option" else [])], project.folder)
 
     assert result.exit_code == 0, result.output
     fitted = load_dict(str(Path(project.folder) / "models" / "model.p"))
@@ -251,7 +252,7 @@ def test_run_job_runs_a_fit_job_file(project, fake_slurm):
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    _run(["fit-model"], project.folder)
+    _run(["fit-model", "--even-if-out-of-date"], project.folder)
     job_file = Path(project.folder) / "models" / "fit-job.yaml"
 
     result = _run(["run-job", job_file], project.folder)

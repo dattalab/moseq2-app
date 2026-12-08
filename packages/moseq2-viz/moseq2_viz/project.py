@@ -39,10 +39,13 @@ skipped. Changing a recording's group redoes every part but the dendrogram and
 the crowd movies (unless those are rendered per group); fitting the model again
 redoes them all.
 
-Before any work it saves the crowd-movie settings typed for the run to
-``config.yaml``'s ``crowd_movies`` section, stops when the project has no model
-(W47), when it leaves out every recording, or when the model labels none of
-those it includes, and holds the step's lock (``step_lock``). The recordings
+Before any work it asks, while Fit model is out of date or running, whether to
+go ahead with the model as it is (``moseq2_common.project.EarlierOutOfDate``,
+answered by ``even_if_out_of_date``, decision 9), and does nothing when told
+not to; saves the crowd-movie settings typed for the run to ``config.yaml``'s
+``crowd_movies`` section; stops when the project has no model (W47), when it
+leaves out every recording, or when the model labels none of those it includes;
+and holds the step's lock (``step_lock``). The recordings
 ``config.yaml``'s ``exclude`` lists are left out of every part. With every
 recording in one group it warns and leaves out the share of frames by group
 (W48); it names the recordings whose group changed since the model was fitted,
@@ -82,7 +85,7 @@ from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, sess
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import read_settings, save_settings, setting_fields
-from moseq2_common.project import Project, StepStatus, check_not_old, step_lock
+from moseq2_common.project import Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, step_lock
 from moseq2_common.records import Record, check_inputs, fingerprint, record_text, run_of, start_record
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.yaml import read_yaml
@@ -179,10 +182,6 @@ ONE_GROUP = ("Every recording is in group {group}, so there are no groups to com
              "left out.")
 ONE_GROUP_FIX = ("give the recordings their groups with `moseq2 assign-groups` (or the notebook's Assign groups "
                  "step), then run `moseq2 analyze` again.")
-#: W48: Fit model out of date (said by ``moseq2 analyze``; the notebook's step waits instead).
-MODEL_OUT_OF_DATE = ("The model is out of date ({reason}), so these results describe the recordings as they were when "
-                     "it was fitted.")
-MODEL_OUT_OF_DATE_FIX = "run `moseq2 fit-model`, then `moseq2 analyze` again."
 #: W49: the closing line.
 CLOSING = ("Analyzed {recordings} in {groups} ({syllables} syllables) in {duration}: {written} written, {skipped} "
            "already up to date. They are in {folder}.")
@@ -731,14 +730,22 @@ def _group_changes_line(ctx: _Context) -> str | None:
     return GROUPS_CHANGED.format(n=len(moved), model=ctx.model, listed=listed)
 
 
-def analyze(project: Project, *, settings: Mapping | None = None, reporter: Reporter | None = None) -> AnalysisRun:
+def analyze(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,
+            reporter: Reporter | None = None) -> AnalysisRun | None:
     """Analysis in ``project`` (module docstring): every part not up to date written into the analysis folder, in
     order. A stop asked for between parts or crowd movies (``checkpoint``) ends the run; the parts written are
-    kept, each with its record."""
+    kept, each with its record.
+
+    While Fit model is out of date or running, ``even_if_out_of_date`` decides whether to go ahead with the model
+    as it is (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is done, and None is
+    returned).
+    """
     typed = dict(settings or {})
     _check_typed(typed)
     with reporting(reporter):
         check_not_old(project.folder)
+        if not going_ahead(earlier_out_of_date(project, "analyze"), even_if_out_of_date):
+            return None
         if typed:
             save_settings(project, CrowdMovieOptions, typed)
         if model_file(project) is None:

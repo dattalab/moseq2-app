@@ -94,7 +94,7 @@ def test_start_runs_the_fit_in_a_child_that_outlives_its_caller(project, started
          "import sys\n"
          "from moseq2_common.project import Project\n"
          "from moseq2_model.project import start\n"
-         f"run = start(Project.at(sys.argv[1]), settings={LONG!r})\n"
+         f"run = start(Project.at(sys.argv[1]), settings={LONG!r}, even_if_out_of_date=True)\n"
          "print(run.pid, run.state)", str(project.folder)],
         capture_output=True, text=True, check=True, cwd=project.folder)
     pid, state = caller.stdout.split()
@@ -115,14 +115,14 @@ def test_a_started_fit_is_found_again(project, started, monkeypatch):
 
     # started from a script, whatever IPython shell an earlier test in this process left behind
     monkeypatch.setattr(model, "started_from", lambda: "script")
-    run = model.start(project, settings=LONG)
+    run = model.start(project, even_if_out_of_date=True, settings=LONG)
     started.append(run)
     found = model.fit_run(project)
 
     assert (found.state, found.pid, found.host, found.total) == ("running", run.pid, socket.gethostname(), 1000)
     assert found.log == Path(project.folder) / "models" / "fit-job.log"
     with pytest.raises(StepRunning) as raised:
-        model.start(project, settings=LONG)
+        model.start(project, even_if_out_of_date=True, settings=LONG)
     assert re.fullmatch(
         rf"A fit is already running in this project: {STARTED} in a Python script "
         rf"\(process {run.pid} on {re.escape(socket.gethostname())}\) and is at round \d+ of 1000\.",
@@ -136,7 +136,7 @@ def test_stop_ends_it_and_keeps_the_previous_model(project, started):
     previous = Path(project.folder) / "models" / "model.p"
     previous.parent.mkdir()
     previous.write_bytes(b"the model from before")
-    run = model.start(project, settings=LONG)
+    run = model.start(project, even_if_out_of_date=True, settings=LONG)
     started.append(run)
     _until(lambda: _lock(project).is_file(), what="the fit taking its lock")
 
@@ -165,7 +165,7 @@ def test_on_slurm_one_job_is_submitted_with_the_fit_block(project, fake_slurm):
     set_computing(project, "fit-model", cluster_type="slurm")
     reporter = CollectingReporter()
 
-    run = model.fit_model(project, reporter=reporter)
+    run = model.fit_model(project, even_if_out_of_date=True, reporter=reporter)
 
     calls = fake_slurm.calls("sbatch")
     assert len(calls) == 1
@@ -200,10 +200,10 @@ def test_a_rerun_while_the_job_runs_submits_nothing(project, fake_slurm):
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
-    run = model.fit_model(project, reporter=CollectingReporter())
+    run = model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     with pytest.raises(StepRunning) as raised:
-        model.fit_model(project, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert len(fake_slurm.calls("sbatch")) == 1
     assert re.fullmatch(rf"A fit is already running in this project: {STARTED} on the cluster "
@@ -222,7 +222,8 @@ def test_gpus_add_a_gres_request(project, fake_slurm):
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
 
-    model.fit_model(project, settings={"gpus": 1, "memory": "32GB"}, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, settings={"gpus": 1, "memory": "32GB"},
+                    reporter=CollectingReporter())
 
     words = fake_slurm.calls("sbatch")[0]
     assert words[words.index("-t") + 2:words.index("--wrap")] == ["--gres=gpu:1"]
@@ -250,7 +251,7 @@ def test_a_fit_that_goes_nan_stops_and_keeps_the_previous_model(project, monkeyp
     monkeypatch.setattr(util, "check_for_nans", check_for_nans)
 
     with pytest.raises(FitNaNError) as raised:
-        model.fit_model(project, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert str(raised.value) == ("The fit stopped at round 2 of 3: the model's movement dynamics (Ab) stopped being "
                                  "numbers (NaN). The model from before is kept.")
@@ -277,8 +278,8 @@ def test_cores_limit_the_cores_a_local_fit_uses(project, monkeypatch):
         monkeypatch.setattr(model, name, lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
 
-    model.fit_model(project, settings={"cores": 1}, reporter=CollectingReporter())
-    model.fit_model(project, settings={"cores": None}, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, settings={"cores": 1}, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, settings={"cores": None}, reporter=CollectingReporter())
 
     assert seen == [1, len(before)]
     assert os.sched_getaffinity(0) == before

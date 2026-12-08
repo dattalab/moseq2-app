@@ -78,7 +78,8 @@ def _analyze_crowd_movies(project, *args):
         patch.setattr(analysis, "_parts", lambda ctx, crowd: [part for part in real(ctx, crowd)
                                                                 if part.key == "crowd_movies"])
         patch.chdir(project)
-        result = CliRunner().invoke(cli, ["analyze", *args], prog_name="moseq2", catch_exceptions=False)
+        result = CliRunner().invoke(cli, ["analyze", "--even-if-out-of-date", *args], prog_name="moseq2",
+                                    catch_exceptions=False)
     assert result.exit_code == 0, result.output
     return result
 

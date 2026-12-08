@@ -173,7 +173,7 @@ def test_start_saves_the_settings_and_fits_outside_the_kernel(tmp_path, in_folde
     fits.append(project)
     widget = _open(project, in_folder)
 
-    widget.start({**widget.saved, "num_iter": LONG, "target_duration": 0.5, "memory": 32})
+    widget.start({**widget.saved, "num_iter": LONG, "target_duration": 0.5, "memory": 32}, even_if_out_of_date=True)
     run = _started(widget)
 
     saved = _config(project)
@@ -245,7 +245,7 @@ def test_reopening_picks_up_a_running_fit(tmp_path, in_folder, fits):
     project = model_project(tmp_path / "project")
     fits.append(project)
     first = _open(project, in_folder)
-    first.start({**first.saved, "num_iter": LONG})
+    first.start({**first.saved, "num_iter": LONG}, even_if_out_of_date=True)
     _started(first)
 
     # the cell run again, as after closing the notebook or restarting its kernel
@@ -275,14 +275,14 @@ def test_stop_keeps_the_previous_model(tmp_path, in_folder, fits):
 
     project = model_project(tmp_path / "project")
     fits.append(project)
-    model.fit_model(project, reporter=CollectingReporter())  # the model from before, fitted in this process
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())  # the model from before
     previous = _models(project) / "model.p"
     before = _digest(previous)
     widget = _open(project, in_folder)
     shown_before = widget.results
     assert shown_before["used"] >= 1
 
-    widget.start({**widget.saved, "num_iter": LONG})
+    widget.start({**widget.saved, "num_iter": LONG}, even_if_out_of_date=True)
     _started(widget)
     fit = model.fit_run(project)
     _until(lambda: _lock(project).is_file(), what="the fit taking its lock")
@@ -299,9 +299,11 @@ def test_stop_keeps_the_previous_model(tmp_path, in_folder, fits):
     assert model.fit_run(project).state == "stopped"
 
 
-def test_waits_for_scores_and_changepoints_when_out_of_date(tmp_path, in_folder):
+def test_waits_for_scores_and_changepoints_until_there_are_some(tmp_path, in_folder):
+    """Fit model waits while there are no scores, its button off; once the scores are out of date, it still says it
+    waits, and its button stays on with a note naming what is out of date (decision 9)."""
     from moseq2_app.status import step_status
-    from moseq2_common.project import StepStatus
+    from moseq2_common.project import OutOfDateEarlier
     from moseq2_pca.project import scores_and_changepoints, train_pca
 
     project = pca_project(tmp_path / "project")
@@ -319,8 +321,13 @@ def test_waits_for_scores_and_changepoints_when_out_of_date(tmp_path, in_folder)
     # a recording left out makes Train PCA out of date, and Scores and changepoints waits for it
     set_exclude(project, [SESSIONS[0][0]])
     widget.refresh()
-    assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": True}
-    assert step_status(project, "fit-model") == StepStatus("blocked", WAITING_STALE)
+    behind = "Scores and changepoints is out of date (waiting for Train PCA, which is out of date)."
+    assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": False, "behind": behind}
+    found = step_status(project, "fit-model")
+    assert (found.state, found.text) == ("blocked", WAITING_STALE)
+    assert found.earlier == OutOfDateEarlier("fit-model", "scores-and-changepoints",
+                                             why="waiting for Train PCA, which is out of date",
+                                             run_first=("train-pca", "scores-and-changepoints"))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sessions and process groups are POSIX's")
@@ -342,7 +349,7 @@ def test_the_target_starts_at_the_changepoints_median(tmp_path, in_folder, fits)
                     {"value": "own", "label": "A length you set"}]}
 
     # left at the median, the target is not saved: the fit aims for the changepoints' median itself
-    widget.start({**widget.saved, "num_iter": LONG})
+    widget.start({**widget.saved, "num_iter": LONG}, even_if_out_of_date=True)
     _started(widget)
     assert _config(project)["model"].get("target_duration") is None
     job = read_yaml(str(_models(project) / "fit-job.yaml"))["job"]
@@ -413,7 +420,7 @@ def test_a_killed_fit_is_a_problem_panel_about_memory(tmp_path, in_folder, fits)
     project = model_project(tmp_path / "project")
     fits.append(project)
     widget = _open(project, in_folder)
-    widget.start({**widget.saved, "num_iter": LONG})
+    widget.start({**widget.saved, "num_iter": LONG}, even_if_out_of_date=True)
     _started(widget)
     _until(lambda: _lock(project).is_file(), what="the fit taking its lock")
     pid = model.fit_run(project).pid
@@ -445,7 +452,7 @@ def test_the_gpu_switch_reaches_the_job(tmp_path, in_folder, fake_slurm):  # noq
     assert widget.saved["gpus"] == 0
 
     # the time per job's dropdown sends its choice as text, as the page does
-    widget.start({**widget.saved, "gpus": 1, "wall_time": "6"})
+    widget.start({**widget.saved, "gpus": 1, "wall_time": "6"}, even_if_out_of_date=True)
     run = _started(widget)
 
     assert (run["where"], run["queued"]) == ("the cluster", True)
@@ -491,7 +498,7 @@ def test_a_stop_while_the_start_is_finishing_cancels_the_job(tmp_path, in_folder
         changed(changed_project)
 
     monkeypatch.setattr(_state, "changed", slow_to_tell_the_other_guis)
-    widget.start(widget.saved)
+    widget.start(widget.saved, even_if_out_of_date=True)
     assert shown.wait(120), "the start never showed the fit"
     assert (widget.run["state"], widget.run["queued"]) == ("running", True)
 
@@ -537,9 +544,9 @@ def test_the_page_and_the_command_give_the_fit_the_same_settings(tmp_path, in_fo
         projects[name] = project
 
     widget = _open(projects["page"], in_folder)
-    widget.start({**widget.saved, **page})
+    widget.start({**widget.saved, **page}, even_if_out_of_date=True)
     _started(widget)
-    typed = _command(["fit-model", *options], projects["command"].folder)
+    typed = _command(["fit-model", "--even-if-out-of-date", *options], projects["command"].folder)
 
     assert typed.exit_code == 0, typed.output
     configs = {name: _config(project) for name, project in projects.items()}

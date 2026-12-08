@@ -11,7 +11,11 @@ recording's first three components with the switches found; "Where it runs" and
 ``moseq2_pca.project.scores_and_changepoints`` in the background, the scores
 then the changepoints, with the settings changed on the page, which it saves
 first, as ``moseq2 scores-and-changepoints`` saves the options typed; the button
-is the answer to replacing the scores computed before. While it runs, "Status"
+is the answer to replacing the scores computed before. While Train PCA is out of
+date, the button stays live with a note saying so, and asks first whether to go
+ahead with the components as they are (``moseq2_app.notebook._widget``,
+decision 9); it waits while Train PCA has never run or was trained with other
+settings than ``config.yaml`` sets. While it runs, "Status"
 says so, with how far along it is through both and when it started, and Stop
 ends it at the step's next checkpoint: an output it hasn't finished keeps what
 was there before, and the problem panel says when it stopped and which were
@@ -65,7 +69,8 @@ class ScoresWidget(PCAStep):
     def _run_step(self, typed: dict, reporter):
         from moseq2_pca import project as pca
 
-        return pca.scores_and_changepoints(self.project, settings=typed, replace_existing=True, reporter=reporter)
+        return pca.scores_and_changepoints(self.project, settings=typed, replace_existing=True,
+                                           even_if_out_of_date=self._answer(), reporter=reporter)
 
     def _kept(self) -> tuple:
         """The run that wrote the project's scores (``run_of``; None when there are none), and whether the project

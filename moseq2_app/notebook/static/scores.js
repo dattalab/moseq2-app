@@ -74,7 +74,7 @@ function render({ model, el }) {
     const r = model.get("results");
     const run = model.get("run");
     // waiting for Train PCA with nothing computed yet: the button still names the first run
-    const shownStatus = status.blocked && r.median === undefined ? { ...status, state: "none" } : status;
+    const shownStatus = status.state === "blocked" && r.median === undefined ? { ...status, state: "none" } : status;
     root.replaceChildren(...[
       problemPanel(model.get("problem")),
       runStatus(status),
@@ -86,7 +86,8 @@ function render({ model, el }) {
           "You can keep using the notebook. Stop ends the run, and whatever it hasn't finished stays as it was.",
           () => model.send({ action: "stop" }))
         : runFooter(shownStatus, run, { first: "Compute", again: "Compute again", stale: "Compute again",
-          note: "The settings above are saved when it starts." }, () => model.send({ action: "start", settings: draft })),
+          note: "The settings above are saved when it starts." }, () => model.send({ action: "start", settings: draft }),
+        (action) => model.send({ action })),
     ].filter(Boolean));
   }
 

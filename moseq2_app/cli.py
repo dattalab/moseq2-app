@@ -22,7 +22,11 @@ expected errors too, and what the step prints as it prints it; ``--quiet``
 keeps warnings and errors only. Both are options of every command
 (``common_options``). A step that would replace an output it wrote before asks
 first when the command runs on a terminal; without one (a script, a job) it
-stops saying which option replaces the output (``decided``, W21). Status
+stops saying which option replaces the output (``decided``, W21). A step whose
+earlier step is out of date or running (Scores and changepoints, Fit model,
+Analysis) asks the same way whether to go ahead anyway, and without a terminal
+stops naming ``--even-if-out-of-date``, which answers in advance
+(``even_if_out_of_date_option``, decision 9). Status
 lines, warnings and progress bars go to standard error through a
 ``moseq2_common.report.TerminalReporter``; everything else the step and its
 libraries print is captured (``moseq2_common.capture``) and shown only with
@@ -46,13 +50,13 @@ from click.core import ParameterSource
 
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
-from moseq2_common.interface import ask_overwrite
+from moseq2_common.interface import ask_go_ahead, ask_overwrite
 from moseq2_common.options import Options, _spec
-from moseq2_common.project import OverwriteNeeded, Project
+from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, OverwriteNeeded, Project
 from moseq2_common.report import Reporter, TerminalReporter, reporting
 
-__all__ = ["EXIT_BUG", "EXIT_EXPECTED", "EXIT_USAGE", "cli", "common_options", "decided", "on_a_terminal",
-           "project_here", "run_step", "settings_flags", "standalone", "typed_settings"]
+__all__ = ["EXIT_BUG", "EXIT_EXPECTED", "EXIT_USAGE", "cli", "common_options", "decided", "even_if_out_of_date_option",
+           "on_a_terminal", "project_here", "run_step", "settings_flags", "standalone", "typed_settings"]
 
 T = TypeVar("T")
 
@@ -66,6 +70,19 @@ BUG_LINE = ("This looks like a bug in MoSeq2; please report it at https://github
 STEPS_HEADING = "Steps, in your project"
 STANDALONE_HEADING = "Standalone: any step on files you name, for scripts"
 RECORDS_HEADING = "Records"
+
+#: The option that answers "go ahead anyway?" in advance, on every step that asks it, and its help (Claude's
+#: drafts, for John).
+EVEN_IF_OUT_OF_DATE = "--even-if-out-of-date"
+EVEN_IF_OUT_OF_DATE_HELP = ("Go ahead even when the step before this one is out of date or running, with what it made "
+                            "before, instead of asking (or, without a terminal, stopping).")
+#: What a step says without a terminal when its earlier step is out of date or running, and how to answer it
+#: (Claude's drafts, for John).
+GOES_AHEAD_WHEN_TOLD = "{note} `moseq2 {command}` goes ahead only when told to."
+RUN_FIRST_FIX = ("run {commands} first to bring {earlier} up to date, or run `moseq2 {command}` again with "
+                 "`--even-if-out-of-date` to go ahead with what {earlier} made before.")
+WAIT_FIX = ("wait for {earlier} to finish (`moseq2 show-status` says where it stands), or run `moseq2 {command}` "
+            "again with `--even-if-out-of-date` to go ahead with what {earlier} made before.")
 
 
 # ------------------------------------------------------------------------------- running a step
@@ -128,20 +145,55 @@ def on_a_terminal() -> bool:
     return sys.stdin.isatty()
 
 
-def decided(run: Callable[..., T], *, command: str, flag: str) -> T:
-    """``run()``; when it needs to know whether to replace an output (``OverwriteNeeded``), the person is asked
-    on a terminal and ``run(replace_existing=<answer>)`` is called. Without a terminal, ``ExpectedError`` (W21)
-    says how to answer: run ``moseq2 <command>`` again with ``<flag>`` (the option as typed, with its value)."""
-    try:
-        return run()
-    except OverwriteNeeded as decision:
-        if not on_a_terminal():
-            raise ExpectedError(
-                f"{decision.output} already exists, and `moseq2 {command}` replaces it only when told to.",
-                fix=f"run it again with `{flag}` to replace it, or move the file aside to keep it.") from None
-        with contextlib.redirect_stdout(capture.terminal()):
-            answer = ask_overwrite(decision)
-        return run(replace_existing=answer)
+def _go_ahead_error(found: OutOfDateEarlier, command: str) -> ExpectedError:
+    """What ``moseq2 <command>`` says without a terminal when the step it runs on is out of date or running: how to
+    bring it up to date, or wait for it, and ``--even-if-out-of-date``."""
+    earlier = found.earlier_name
+    if found.running:
+        fix = WAIT_FIX.format(earlier=earlier, command=command)
+    else:
+        commands = ", then ".join(f"`moseq2 {step}`" for step in found.run_first)
+        fix = RUN_FIRST_FIX.format(commands=commands, earlier=earlier, command=command)
+    return ExpectedError(GOES_AHEAD_WHEN_TOLD.format(note=found.note, command=command), fix=fix)
+
+
+def decided(run: Callable[..., T], *, command: str, flag: str | None = None, even_if_out_of_date: bool = False) -> T:
+    """``run()``, asking the person what the step needs to know before it starts (``DecisionNeeded``) and calling
+    ``run`` again with every answer so far as keywords.
+
+    Whether to replace an output (``OverwriteNeeded``): asked on a terminal, answered as ``replace_existing``.
+    Without a terminal, ``ExpectedError`` (W21) says how to answer: run ``moseq2 <command>`` again with ``<flag>``
+    (the option as typed, with its value). Whether to go ahead while the step before is out of date or running
+    (``EarlierOutOfDate``): asked on a terminal, answered as ``even_if_out_of_date``; without one,
+    ``ExpectedError`` says how to bring that step up to date, or to run again with ``--even-if-out-of-date``.
+    ``even_if_out_of_date`` True is that option typed: the answer given in advance."""
+    answers: dict = {"even_if_out_of_date": True} if even_if_out_of_date else {}
+    while True:
+        try:
+            return run(**answers)
+        except OverwriteNeeded as decision:
+            if flag is None or decision.keyword in answers:
+                raise
+            if not on_a_terminal():
+                raise ExpectedError(
+                    f"{decision.output} already exists, and `moseq2 {command}` replaces it only when told to.",
+                    fix=f"run it again with `{flag}` to replace it, or move the file aside to keep it.") from None
+            with contextlib.redirect_stdout(capture.terminal()):
+                answers[decision.keyword] = ask_overwrite(decision)
+        except EarlierOutOfDate as decision:
+            if decision.keyword in answers:
+                raise
+            if not on_a_terminal():
+                raise _go_ahead_error(decision.found, command) from None
+            with contextlib.redirect_stdout(capture.terminal()):
+                answers[decision.keyword] = ask_go_ahead(decision)
+
+
+def even_if_out_of_date_option(command):
+    """``--even-if-out-of-date``, for a step that asks whether to go ahead while the step before is out of date or
+    running; the command takes ``even_if_out_of_date`` and passes it to ``decided``."""
+    return click.option(EVEN_IF_OUT_OF_DATE, "even_if_out_of_date", is_flag=True, default=False,
+                        help=EVEN_IF_OUT_OF_DATE_HELP)(command)
 
 
 def common_options(command):

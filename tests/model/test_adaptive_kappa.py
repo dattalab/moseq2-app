@@ -81,7 +81,7 @@ def test_a_typed_kappa_stays_fixed(project):
     assert reporter.statuses[-1] == "Round 2 of 2: syllables last 0.17 s at the median."
 
     reporter = CollectingReporter()
-    model.fit_model(project, settings={"kappa": 100}, reporter=reporter)
+    model.fit_model(project, even_if_out_of_date=True, settings={"kappa": 100}, reporter=reporter)
 
     assert reporter.statuses[0] == (
         f"Kappa stays at 100 for the whole fit, as set in {project.config_file}, so syllable length follows from it "
@@ -101,14 +101,14 @@ def test_the_default_target_is_the_changepoints_median_in_frames(project):
     median = changepoints_median([uuid for _, _, uuid, _ in SESSIONS])
     assert model.target_duration(project) == pytest.approx(median)
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     fitted = load_dict(str(project.folder / "models" / "model.p"))
     assert fitted["run_parameters"]["target_frames"] == pytest.approx(median * FPS)
     assert fitted["run_parameters"]["fps"] == FPS
     assert read_record(project.folder / "models" / "model.p")["notes"]["target_duration"] == pytest.approx(median)
 
-    model.fit_model(project, settings={"target_duration": 0.5}, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, settings={"target_duration": 0.5}, reporter=CollectingReporter())
 
     assert model.target_duration(project) == 0.5
     assert load_dict(str(project.folder / "models" / "model.p"))["run_parameters"]["target_frames"] == 15
@@ -119,7 +119,7 @@ def test_kappa_and_median_history_are_saved(project):
     from moseq2_model import project as model
     from moseq2_model.util import load_dict
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     fitted = load_dict(str(project.folder / "models" / "model.p"))
     notes = read_record(project.folder / "models" / "model.p")["notes"]

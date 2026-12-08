@@ -180,7 +180,8 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
     h5py.File(tmp_path / "_pca" / "pca.h5", "w").close()  # the components the scores read; they are stood in
     monkeypatch.chdir(tmp_path)
 
-    result = CliRunner().invoke(cli, ["scores-and-changepoints"])
+    # nothing records the making of the components, so Train PCA counts as out of date: told to go ahead
+    result = CliRunner().invoke(cli, ["scores-and-changepoints", "--even-if-out-of-date"])
 
     assert result.exit_code == 0, result.output
     (opts,) = calls

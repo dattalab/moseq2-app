@@ -109,7 +109,7 @@ def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
     records = {name: (folder / name).stat().st_mtime_ns for name in RECORDS.values()}
     reporter = CollectingReporter()
 
-    run = analyze(analyzed.project, reporter=reporter)
+    run = analyze(analyzed.project, even_if_out_of_date=True, reporter=reporter)
 
     assert run.written == [] and run.skipped == list(PARTS)
     for title in PARTS.values():
@@ -131,7 +131,7 @@ def test_changing_groups_redoes_only_what_compares_groups(analyzed, tmp_path, mo
     assert status(project).text == GROUPS_AGAIN.format(keys=moved)
     ran = only_parts(monkeypatch)
     reporter = CollectingReporter()
-    analyze(project, reporter=reporter)
+    analyze(project, even_if_out_of_date=True, reporter=reporter)
 
     assert ran == list(BY_GROUP)
     changed = [line for line in reporter.statuses if "in a different group now" in line]
@@ -269,7 +269,7 @@ def test_one_group_is_a_warning(analysis_project_1_6, tmp_path, monkeypatch):
     ran = only_parts(monkeypatch)
     reporter = CollectingReporter()
 
-    run = analyze(project, reporter=reporter)
+    run = analyze(project, even_if_out_of_date=True, reporter=reporter)
 
     assert reporter.warnings == [f"{ONE_GROUP.format(group='saline')} To fix it: {ONE_GROUP_FIX}"]
     assert run.groups == ["saline"]

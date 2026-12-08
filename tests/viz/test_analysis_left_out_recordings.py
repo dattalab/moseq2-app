@@ -51,7 +51,7 @@ def test_a_left_out_recording_stays_out(analyzed, tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, "_parts",
                         lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key == "statistics"])
 
-    run = analysis.analyze(project)
+    run = analysis.analyze(project, even_if_out_of_date=True)
 
     assert key not in run.recordings and len(run.recordings) == 19
     folder = analysis.analysis_folder(project)
@@ -72,7 +72,7 @@ def test_every_recording_left_out_says_to_include_them_in_setup(analysis_project
     _exclude(project, _keys(project))
 
     with pytest.raises(ExpectedError) as error:
-        analysis.analyze(project)
+        analysis.analyze(project, even_if_out_of_date=True)
 
     assert str(error.value) == analysis.NOTHING_INCLUDED.format(n=20)
     assert error.value.fix == analysis.NOTHING_INCLUDED_FIX
@@ -88,7 +88,7 @@ def test_every_recording_left_out_says_to_include_them_in_setup(analysis_project
     before = os.getcwd()
     os.chdir(project.folder)
     try:
-        result = CliRunner().invoke(cli, ["analyze"], prog_name="moseq2")
+        result = CliRunner().invoke(cli, ["analyze", "--even-if-out-of-date"], prog_name="moseq2")
     finally:
         os.chdir(before)
     assert result.exit_code == 1, result.output
@@ -106,7 +106,7 @@ def test_the_only_recording_left_out_says_so(analysis_project_1_6, tmp_path, mon
     monkeypatch.setattr(analysis, "_index", lambda project, quiet: {"files": [], "excluded": {keys[0]: "uuid"}})
 
     with pytest.raises(ExpectedError) as error:
-        analysis.analyze(project)
+        analysis.analyze(project, even_if_out_of_date=True)
 
     assert str(error.value) == analysis.NOTHING_INCLUDED_ONE
     assert str(error.value) == "This project leaves out its only recording, so there is nothing to analyze."

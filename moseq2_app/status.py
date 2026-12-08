@@ -15,10 +15,21 @@ while Scores and changepoints is not up to date (W43), since a model fitted to
 scores that are about to change describes nothing the later steps can use, and
 Analysis waits while Fit model is not up to date (W51), for the same reason one
 step on. While a fit is queued or running, Fit model's status says how far it
-has got instead (W43's running line; for labelling with a model fitted before,
-W56's progress), whatever the steps before it say, and Analysis waits for it.
-``analysis_status`` gives Analysis's status with each of its parts' own, which
-its GUI lists.
+has got instead (W43's running line, "Getting ready…" until its first round
+ends; for labelling with a model fitted before, W56's progress), whatever the
+steps before it say, and Analysis waits for it. ``analysis_status`` gives
+Analysis's status with each of its parts' own, which its GUI lists.
+
+A step waiting for an earlier step that has run, and is out of date or running,
+can go ahead anyway (decision 9): its status carries that earlier step
+(``StepStatus.earlier``, a ``moseq2_common.project.OutOfDateEarlier``), which the
+step's GUI names beside its button, and ``earlier_out_of_date`` is what each
+step's project layer asks before it starts (``moseq2_common.project.going_ahead``).
+Scores and changepoints judges its own wait for Train PCA in ``moseq2_pca``; it
+waits without a choice while Train PCA has never run or was trained with other
+settings than ``config.yaml`` sets, since the scores must use the trained ones. A
+step whose earlier step has never run waits, with nothing to go ahead with.
+Analysis waiting for Fit model lists its parts and shows its results from before.
 
 The other five steps' GUIs show no status line of their own, so their status
 says what the GUI shows, in a line (W57): Setup the camera, the animals and how
@@ -32,7 +43,10 @@ to date with the extractions: how many recordings it flagged. Reading it compare
 nothing and writes nothing; opening the step's GUI compares the recordings again
 when what was saved is out of date.
 
-Nothing here writes to the project or computes a step's output.
+Nothing here computes a step's output. Reading Fit model's status reads where the
+latest fit stands (``moseq2_model.project.fit_run``), which puts back the fit
+settings a fit saved when it is found to have ended without writing a model;
+nothing else here writes to the project.
 """
 
 from __future__ import annotations
@@ -42,9 +56,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from moseq2_common.clock import time_of_day
-from moseq2_common.project import Project, StepStatus, check_not_old
+from moseq2_common.project import OutOfDateEarlier, Project, StepStatus, check_not_old
 
-__all__ = ["STEPS", "analysis_status", "fit_running_text", "gui_labels", "project_status", "step_status"]
+__all__ = ["EARLIER", "STEPS", "analysis_status", "earlier_out_of_date", "fit_running_text", "gui_labels",
+           "project_status", "step_status"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI names itself (``StepWidget.STEP``), with
 #: the name its header gives it.
@@ -60,6 +75,10 @@ STEPS = {
     "analyze": "Analysis",
 }
 
+#: The step each step runs on, where this chain has one: while that step is out of date or running the step waits,
+#: and can go ahead anyway; while it has never run, the step waits.
+EARLIER = {"scores-and-changepoints": "train-pca", "fit-model": "scores-and-changepoints", "analyze": "fit-model"}
+
 #: A step that has not run, as every step's GUI says it.
 NOT_RUN = "Not run yet."
 #: W43: Fit model waiting for Scores and changepoints.
@@ -70,6 +89,8 @@ FITTING = "Fitting: round {done} of {total}, started {when}{where}."
 #: W56's progress while the step labels the recordings with a model fitted before, in W43's form.
 LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
 QUEUED = "Waiting in the cluster's queue since {when}."
+#: W43 while a fit runs, until its first round ends (in place of "round 0 of N").
+GETTING_READY = "Getting ready…"
 #: W51: Analysis waiting for Fit model; and while a fit or labelling runs (Claude's draft).
 ANALYSIS_WAITING_NONE = "Waiting for Fit model, which hasn't been run yet. Run it first."
 ANALYSIS_WAITING_STALE = "Waiting for Fit model, which is out of date. Run it first."
@@ -106,12 +127,16 @@ def _plural(n: int, one: str, many: str) -> str:
 
 def fit_running_text(run) -> str:
     """What Fit model's status says while ``run`` (a live ``moseq2_model.project.FitRun``) is queued or running
-    (W43)."""
+    (W43): "Getting ready…" for a fit no round of which has ended."""
     if run.state == "queued":
         return QUEUED.format(when=time_of_day(run.started))
+    labelling = getattr(run, "labelling", False)
+    if run.state == "running" and not labelling and not run.done:
+        return GETTING_READY
     where = " on the cluster" if run.job_id else ""
     total = run.total if run.total is not None else "?"
-    return (LABELLING if getattr(run, "labelling", False) else FITTING).format(done=run.done or 0, total=total, when=time_of_day(run.started), where=where)
+    return (LABELLING if labelling else FITTING).format(done=run.done or 0, total=total,
+                                                        when=time_of_day(run.started), where=where)
 
 
 # ------------------------------------------------------------------------------- the steps with a status line
@@ -127,36 +152,85 @@ def _scores_exist(project: Project) -> bool:
     return Path(stored or Path(project.folder) / PCA_FOLDER / SCORES).is_file()
 
 
+def _to_run(project: Project, step: str, label: Callable[[str], str] | None) -> tuple[str, ...]:
+    """The steps to run, in order, to bring ``step`` up to date: those before it in the chain (``EARLIER``) that
+    are not up to date, then ``step``."""
+    earlier = EARLIER.get(step)
+    if earlier is None or step_status(project, earlier, label=label).state == "current":
+        return (step,)
+    return (*_to_run(project, earlier, label), step)
+
+
+def _fit_waits(project: Project, label: Callable[[str], str] | None) -> StepStatus | None:
+    """Fit model's status while it waits for Scores and changepoints (W43), with the scores as the earlier step it
+    can go ahead on once there are scores; None when they are up to date."""
+    scores = step_status(project, "scores-and-changepoints", label=label)
+    if scores.state == "current":
+        return None
+    if scores.state == "none" or not _scores_exist(project):
+        return StepStatus("blocked", WAITING_NONE)
+    # waiting on Train PCA counts as out of date once there are scores to be out of date
+    found = OutOfDateEarlier.of("fit-model", "scores-and-changepoints", scores,
+                                _to_run(project, "scores-and-changepoints", label))
+    return StepStatus("blocked", WAITING_STALE, found)
+
+
 def _fit_status(project: Project, label: Callable[[str], str] | None) -> StepStatus:
     from moseq2_model import project as model
 
     run = model.fit_run(project)
     if run is not None and run.live:
         return StepStatus("running", fit_running_text(run))
-    scores = step_status(project, "scores-and-changepoints", label=label)
-    if scores.state == "none":
-        return StepStatus("blocked", WAITING_NONE)
-    if scores.state != "current":
-        # waiting on Train PCA counts as out of date once there are scores to be out of date
-        return StepStatus("blocked", WAITING_STALE if _scores_exist(project) else WAITING_NONE)
-    return model.status(project, label=label)
+    waiting = _fit_waits(project, label)
+    return waiting if waiting is not None else model.status(project, label=label)
+
+
+def _analysis_waits(project: Project, label: Callable[[str], str] | None) -> StepStatus | None:
+    """Analysis's status while it waits for Fit model (W51): "is running now" while a fit or labelling runs, "is out
+    of date" when there is a model, "hasn't been run yet" when there is none; with Fit model as the earlier step it
+    can go ahead on while there is a model. None when Fit model is up to date."""
+    from moseq2_viz import project as analysis
+
+    fit = step_status(project, "fit-model", label=label)
+    if fit.state == "current":
+        return None
+    model = analysis.model_file(project) is not None
+    if fit.state == "running":
+        return StepStatus("blocked", ANALYSIS_WAITING_RUNNING,
+                          OutOfDateEarlier.of("analyze", "fit-model", fit) if model else None)
+    if fit.state == "none" or not model:
+        return StepStatus("blocked", ANALYSIS_WAITING_NONE)
+    found = OutOfDateEarlier.of("analyze", "fit-model", fit, _to_run(project, "fit-model", label))
+    return StepStatus("blocked", ANALYSIS_WAITING_STALE, found)
 
 
 def analysis_status(project: Project, *, label: Callable[[str], str] | None = None):
     """Analysis's status as its GUI shows it, with each part's own state beside it
-    (``moseq2_viz.project.AnalysisStatus``). While Fit model is not up to date, Analysis waits (W51), and no part is
-    judged: "hasn't been run yet" while there is no model, "is out of date" when there is one, and while a fit or
-    labelling runs, that it is running. ``label`` names each recording in the text (its session key when None)."""
+    (``moseq2_viz.project.AnalysisStatus``). While Fit model is not up to date, Analysis waits (W51): "hasn't been
+    run yet" while there is no model, and no part is judged; "is out of date" when there is one, and while a fit or
+    labelling runs, that it is running, each with the parts' own states, since it can go ahead on the model there
+    is. ``label`` names each recording in the text (its session key when None)."""
     from moseq2_viz import project as analysis
 
-    fit = step_status(project, "fit-model", label=label)
-    if fit.state == "running":
-        return analysis.AnalysisStatus(StepStatus("blocked", ANALYSIS_WAITING_RUNNING), {})
-    if fit.state != "current":
-        model = fit.state != "none" and analysis.model_file(project) is not None
-        return analysis.AnalysisStatus(StepStatus("blocked", ANALYSIS_WAITING_STALE if model else
-                                                  ANALYSIS_WAITING_NONE), {})
-    return analysis.status_by_part(project, label=label)
+    waiting = _analysis_waits(project, label)
+    if waiting is None:
+        return analysis.status_by_part(project, label=label)
+    if waiting.earlier is None:
+        return analysis.AnalysisStatus(waiting, {})
+    return analysis.AnalysisStatus(waiting, analysis.status_by_part(project, label=label).parts)
+
+
+def earlier_out_of_date(project: Project, step: str, *,
+                        label: Callable[[str], str] | None = None) -> OutOfDateEarlier | None:
+    """The step ``step`` runs on (``EARLIER``), when it is out of date or running and ``step`` can go ahead on what
+    it made before; None when it is up to date or has never run, and for a step that runs on none here. What each
+    step's project layer asks before it starts (``moseq2_common.project.earlier_out_of_date``). ``label`` names each
+    recording in the reason (its session key when None)."""
+    if step == "scores-and-changepoints":
+        return step_status(project, step, label=label).earlier
+    waits = {"fit-model": _fit_waits, "analyze": _analysis_waits}.get(step)
+    waiting = waits(project, label) if waits is not None else None
+    return waiting.earlier if waiting is not None else None
 
 
 # ------------------------------------------------------------------------------- the steps without one
@@ -336,7 +410,8 @@ def gui_labels(project: Project) -> Callable[[str], str]:
 def project_status(project: Project) -> list[dict]:
     """Every step's status, in the notebook's order: ``{"step", "state", "text"}``, ``step`` a key of ``STEPS``
     and ``state`` and ``text`` its ``StepStatus``, each recording named as the GUIs name it (``gui_labels``).
-    Nothing is written or computed. A project made by MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
+    Nothing is computed, and nothing written but what reading Fit model's status puts back (module docstring). A
+    project made by MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
     check_not_old(project.folder)
     label = gui_labels(project)
     out = []

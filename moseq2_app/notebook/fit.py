@@ -8,7 +8,9 @@ puts the fit settings it saved back (``moseq2_model.project.fit_run``) before
 the page shows them. "Status" is
 ``moseq2_app.status.step_status`` (not run yet, up to date, out of date and why,
 waiting for Scores and changepoints while that is not up to date, or how far a
-running fit has got, W43, "Getting ready…" until its first round ends); "Results",
+running fit has got, W43, "Getting ready…" until its first round ends; while the
+scores are out of date the button stays live with a note saying so, and asks
+first whether to go ahead with them, decision 9); "Results",
 once there is a model, what ``moseq2_model.project.fit_results`` gives: how
 many syllables make up 99% of the times syllables occur (as Analysis counts), how long syllables last, a few seconds
 of one recording as a syllable strip and how often each syllable occurs, each
@@ -83,9 +85,6 @@ LABELS_WITH = ("Setup names a model fitted before, so this step labels every inc
 #: The target syllable length's two choices: the changepoints' median, or a length set on the page (Claude's
 #: drafts).
 TARGET_CHOICES = ((MEDIAN, "The changepoints' median"), ("own", "A length you set"))
-
-#: What the status says while a fit runs, until its first round ends (in place of "round 0 of N").
-GETTING_READY = "Getting ready…"
 
 #: The choices of a cluster fit's time per job: from the frames and rounds (``auto``), or hours (Claude's drafts).
 WALL_TIMES = (("auto", "From the recordings and rounds"), (2, "2 hours"), (6, "6 hours"), (12, "12 hours"),
@@ -210,7 +209,7 @@ class FitWidget(RunningStep):
         return saved, sections
 
     def _read(self) -> None:
-        from moseq2_app.status import step_status
+        from moseq2_app.status import fit_running_text, step_status
         from moseq2_model import project as model
 
         # where the latest fit stands, first: reading it puts back the settings of one that ended without a model
@@ -218,10 +217,9 @@ class FitWidget(RunningStep):
         labels = self._labels()
         name = lambda key: labels.get(key, key)  # noqa: E731
         if fit is not None and fit.live:
-            self.status = {"state": "running", "text": _running_text(fit), "blocked": False}
+            self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}
         else:
-            state = step_status(self.project, self.STEP, label=name)
-            self.status = {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
+            self.status = self._status_of(step_status(self.project, self.STEP, label=name))
         saved, sections = self._read_settings()
         self.sections = sections
         self.saved = saved
@@ -270,7 +268,9 @@ class FitWidget(RunningStep):
         self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
                     "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {},
                     "labelling": fit.labelling}
-        self.status = {"state": "running", "text": _running_text(fit), "blocked": False}
+        from moseq2_app.status import fit_running_text
+
+        self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}
 
     def _following(self) -> bool:
         """Whether this GUI shows a fit going on that its start has handed over (nothing is still starting)."""
@@ -357,14 +357,16 @@ class FitWidget(RunningStep):
             return dict(self.run)
 
     # ---- starting
-    def start(self, settings: Mapping | None = None) -> None:
-        """Start a fit with ``settings`` (as the button sends them); ignored while this GUI shows one going on."""
+    def start(self, settings: Mapping | None = None, *, even_if_out_of_date: bool | None = None) -> None:
+        """Start a fit with ``settings`` (as the button sends them); ignored while this GUI shows one going on.
+        While Scores and changepoints is out of date it asks first, unless ``even_if_out_of_date`` says to go
+        ahead (``RunningStep.start``)."""
         with self._lock:
             if self.run.get("state") == "running":
                 return
             if self._finished.is_set():
                 self._handed_over = False
-            super().start(settings)
+            super().start(settings, even_if_out_of_date=even_if_out_of_date)
 
     def _where(self, settings: Mapping) -> str:
         cluster_type = settings.get("cluster_type", self.saved.get("cluster_type"))
@@ -393,7 +395,8 @@ class FitWidget(RunningStep):
     def _work(self, settings: Mapping, reporter):
         from moseq2_model import project as model
 
-        return model.start(self.project, settings=self._typed(settings), reporter=reporter)
+        return model.start(self.project, settings=self._typed(settings), even_if_out_of_date=self._answer(),
+                           reporter=reporter)
 
     def _finish(self, outcome: capture.Outcome) -> dict:
         run = super()._finish(outcome)
@@ -416,16 +419,6 @@ class FitWidget(RunningStep):
         self._show_end(fit)
         with self._lock:
             return dict(self.run)
-
-
-def _running_text(fit) -> str:
-    """What the status says while ``fit`` is queued or running: ``GETTING_READY`` for a fit no round of which has
-    ended, else how far it has got (W43)."""
-    from moseq2_app.status import fit_running_text
-
-    if fit.state == "running" and not fit.labelling and not fit.done:
-        return GETTING_READY
-    return fit_running_text(fit)
 
 
 def _as_stopped(fit):
