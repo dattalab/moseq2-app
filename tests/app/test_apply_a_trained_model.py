@@ -6,11 +6,13 @@ in ``config.yaml``; the PCA is ``_pca/pca.h5`` in the model's project unless
 named). In that mode Train PCA copies the PCA into the project with a record
 naming its source and writes its trained settings to the ``pca`` section, so
 Scores and changepoints runs on it unchanged, and stops when the project crops
-to another size. Fit model labels every included recording with the model into
-``models/model.p``, which becomes the current model, as a fit's does, and
-labels as ``moseq2 standalone apply-model`` does. ``moseq2 setup
---trained-model PATH [--trained-pca PATH]`` sets the mode and ``--trained-model
-none`` goes back. Switching modes makes Train PCA and Fit model out of date.
+to another size, naming the size the PCA was trained on. Fit model labels every
+included recording with the model into ``models/model.p``, which becomes the
+current model, as a fit's does, and labels as ``moseq2 standalone apply-model``
+does. ``moseq2 setup --trained-model PATH [--trained-pca PATH]`` sets the mode
+and ``--trained-model none`` goes back. Switching modes makes Train PCA and Fit
+model out of date, and going back puts the ``pca`` settings the copy wrote back
+as they were before it.
 
 The model is fitted once for the module (``trained_projects.fitted_project``:
 real Train PCA, Scores and changepoints and a three-round fit on three
@@ -225,6 +227,58 @@ def test_a_different_crop_size_stops_with_the_fix(tmp_path, fitted):
     assert _config(project) == before
 
 
+def _wide_pca(folder: Path, fitted, *, crop_size=None) -> Path:
+    """A PCA trained on crops of 60 x 100 pixels: the fitted project's PCA, its components cut to 6000 pixels, in
+    ``folder``'s ``_pca``; with ``crop_size``, the extract section of ``folder``'s ``config.yaml`` names it."""
+    from moseq2_common.yaml import write_config
+
+    wide = folder / "_pca" / "pca.h5"
+    wide.parent.mkdir(parents=True)
+    shutil.copy(pca_file(fitted), wide)
+    with h5py.File(wide, "a") as f:
+        components = f["components"][()]
+        del f["components"]
+        f["components"] = components[:, :6000]
+    if crop_size is not None:
+        write_config({"extract": {"crop_size": crop_size}}, str(folder / "config.yaml"))
+    return wide
+
+
+def test_a_non_square_pca_names_the_crop_size_it_was_trained_on(tmp_path, fitted):
+    from moseq2_pca.project import CropSizeError, train_pca
+
+    project = new_project(tmp_path / "new")
+    wide = _wide_pca(tmp_path / "wide", fitted, crop_size=[60, 100])
+    name_model(project, model_file(fitted), wide)
+
+    with pytest.raises(CropSizeError) as raised:
+        train_pca(project, reporter=CollectingReporter())
+
+    assert raised.value.message == (f"The PCA at {wide} was trained on 60 × 100 pixel crops, and this project crops "
+                                    "to 80 × 80.")
+    assert raised.value.fix == (f"set `crop_size` to [60, 100] in the extract section of {project.config_file} and "
+                                "extract again, so the recordings match the model.")
+    assert not pca_file(project).exists()
+
+
+def test_a_pca_of_crops_nothing_names_says_how_many_pixels(tmp_path, fitted):
+    from moseq2_pca.project import CropSizeError, train_pca
+
+    project = new_project(tmp_path / "new")
+    wide = _wide_pca(tmp_path / "wide", fitted)
+    name_model(project, model_file(fitted), wide)
+
+    with pytest.raises(CropSizeError) as raised:
+        train_pca(project, reporter=CollectingReporter())
+
+    assert raised.value.message == (f"The PCA at {wide} was trained on crops of 6000 pixels, and this project crops "
+                                    "to 80 × 80 (6400 pixels).")
+    assert raised.value.fix == (f"set `crop_size` in the extract section of {project.config_file} to the crop size "
+                                f"the model's recordings were extracted with (`crop_size` in "
+                                f"{tmp_path / 'wide' / 'config.yaml'}) and extract again, so the recordings match "
+                                "the model.")
+
+
 def test_fit_model_applies_the_model_and_analysis_reads_it(tmp_path, fitted, monkeypatch):
     from moseq2_app.notebook.fit import LABELS_APART, LABELS_WITH
     from moseq2_common.bookkeeping import load
@@ -326,9 +380,15 @@ def test_a_missing_pca_names_where_it_looked(tmp_path, fitted):
         train_pca(project, reporter=CollectingReporter())
 
     looked = tmp_path / "moved" / "_pca" / "pca.h5"
-    assert (raised.value.message, raised.value.fix) == (
-        f"Setup names the PCA at {looked}, and there is no file there.", W54_FIX)
+    assert (raised.value.message, raised.value.fix) == (f"There is no PCA beside the model at {looked}.", W54_FIX)
     assert not pca_file(project).exists()
+
+    gone = tmp_path / "gone" / "pca.h5"
+    name_model(project, moved, gone)
+    with pytest.raises(ExpectedError) as raised:
+        train_pca(project, reporter=CollectingReporter())
+    assert (raised.value.message, raised.value.fix) == (f"Setup names the PCA at {gone}, and there is no file there.",
+                                                        W54_FIX)
 
     name_model(project, moved, pca_file(fitted))
     with pca_machine():
@@ -347,18 +407,7 @@ def test_switching_back_makes_pca_and_fit_out_of_date(tmp_path, fitted):
     assert [step_status(project, step).state for step in ("train-pca", "scores-and-changepoints", "fit-model")] == [
         "current", "current", "current"]
 
-    name_model(project, None)
-
-    source = Path(fitted.folder)
-    assert step_status(project, "train-pca") == StepStatus(
-        "stale", f"Out of date: it's the PCA from {source}, and Setup now says to learn syllables from these "
-                 "recordings.")
-    assert model.status(project) == StepStatus(
-        "stale", f"Out of date: these recordings were labelled with the model from {source}, and Setup now says to "
-                 "learn syllables from them.")
-    assert step_status(project, "fit-model") == StepStatus("blocked", WAITING_STALE)
-
-    # naming another model, or another PCA, makes them out of date too
+    # naming another model, or another PCA, makes them out of date
     moved = tmp_path / "moved" / "models" / "model.p"
     moved.parent.mkdir(parents=True)
     shutil.copy(model_file(fitted), moved)
@@ -370,6 +419,59 @@ def test_switching_back_makes_pca_and_fit_out_of_date(tmp_path, fitted):
     shutil.copy(pca_file(fitted), other)
     name_model(project, moved, other)
     assert step_status(project, "train-pca") == StepStatus("stale", "Out of date: Setup names a different PCA.")
+
+    # and so does going back to learning the syllables
+    name_model(project, None)
+
+    source = Path(fitted.folder)
+    assert step_status(project, "train-pca") == StepStatus(
+        "stale", f"Out of date: it's the PCA from {source}, and Setup now says to learn syllables from these "
+                 "recordings.")
+    assert model.status(project) == StepStatus(
+        "stale", f"Out of date: these recordings were labelled with the model from {source}, and Setup now says to "
+                 "learn syllables from them.")
+    assert step_status(project, "fit-model") == StepStatus("blocked", WAITING_STALE)
+
+
+def test_going_back_to_learning_puts_back_the_pca_settings_the_copy_wrote(tmp_path, fitted, monkeypatch):
+    """Use it writes the settings the PCA was trained with into the ``pca`` section; once Setup goes back to
+    learning the syllables, each it still holds as written goes back to what it was before the copy (or out, when
+    the section didn't hold it), so the next Train PCA trains with this project's own settings. A setting changed
+    since the copy is kept. Naming the model again then makes the copy out of date until Use it runs again."""
+    from moseq2_app.status import step_status
+    from moseq2_common.records import read_record
+    from moseq2_pca.helpers.data import read_trained_settings
+
+    from moseq2_common.yaml import write_config
+
+    project = new_project(tmp_path / "new")
+    config = _config(project)
+    config["pca"]["min_height"] = 5
+    del config["pca"]["mask_threshold"]
+    write_config(config, str(project.config_file))
+    before = _config(project)["pca"]
+    trained = read_trained_settings(str(pca_file(fitted)))
+    assert (before["gaussfilter_time"], before["min_height"]) != (trained["gaussfilter_time"], trained["min_height"])
+    name_model(project, model_file(fitted))
+    with pca_machine():
+        from moseq2_pca.project import train_pca
+
+        train_pca(project, reporter=CollectingReporter())
+    copied = _config(project)["pca"]
+    assert {key: copied[key] for key in trained} == trained
+    assert read_record(pca_file(project))["notes"]["settings_before"] == {
+        key: before[key] for key in trained if key in before}
+
+    set_section(project, "pca", {"max_height": 90})
+    setup = _open("setup", project, monkeypatch)
+    _save(setup, syllables_from="learn")
+
+    assert setup.problem == {}
+    assert _config(project)["pca"] == {**before, "max_height": 90}
+
+    name_model(project, model_file(fitted))
+    assert step_status(project, "train-pca") == StepStatus(
+        "stale", "Out of date: its settings changed since it was copied (gaussfilter_time, min_height, max_height).")
 
 
 def test_moseq2_setup_takes_the_trained_model_flags(tmp_path, fitted, monkeypatch):
@@ -395,8 +497,8 @@ def test_moseq2_setup_takes_the_trained_model_flags(tmp_path, fitted, monkeypatc
     assert result.exit_code == 0, result.output
     assert (_config(project)["trained_model"], _config(project)["trained_pca"]) == (str(missing), None)
     assert _said(f"Setup names the model at {missing}, and there is no file there.", result.output)
-    assert _said(f"Setup names the PCA at {tmp_path / 'gone' / '_pca' / 'pca.h5'}, and there is no file there. To fix "
-                 f"it: {W54_FIX}", result.output)
+    assert _said(f"There is no PCA beside the model at {tmp_path / 'gone' / '_pca' / 'pca.h5'}. To fix it: "
+                 f"{W54_FIX}", result.output)
 
     result = _run(["setup", "--trained-model", "none"], project.folder)
     assert result.exit_code == 0, result.output

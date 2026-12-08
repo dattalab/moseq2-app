@@ -16,6 +16,14 @@ project (``default_pca``), the folder above the model's ``models/`` folder
 (``project_of``). ``normalized`` turns the values Setup's two front ends are
 given into the values saved, and ``missing_model``, ``missing_pca`` and
 ``own_file`` are the problems a named file can have before any step reads it.
+
+Train PCA's copy of the PCA (record step ``adopt-pca``) also writes the
+settings the PCA was trained with into ``config.yaml``'s ``pca`` section, and
+its record notes what the section held of each before (``SETTINGS_BEFORE``).
+When Setup goes back to learning the syllables, ``restore_learned_settings``
+puts back each of those the section still holds as the copy wrote it, so the
+next Train PCA trains with the project's own settings
+(``moseq2_extract.project.set_up`` calls it).
 """
 
 from __future__ import annotations
@@ -27,8 +35,9 @@ from pathlib import Path
 
 from moseq2_common.errors import ExpectedError
 
-__all__ = ["NONE", "TRAINED_MODEL", "TRAINED_PCA", "TrainedModel", "default_pca", "missing_model", "missing_pca",
-           "normalized", "own_file", "project_of", "trained"]
+__all__ = ["ADOPT_STEP", "NONE", "SETTINGS_BEFORE", "TRAINED_MODEL", "TRAINED_PCA", "TrainedModel", "default_pca",
+           "missing_model", "missing_pca", "normalized", "own_file", "project_of", "restore_learned_settings",
+           "settings_before_copy", "trained"]
 
 #: The top-level keys of ``config.yaml`` naming the model fitted before and its PCA.
 TRAINED_MODEL = "trained_model"
@@ -40,6 +49,14 @@ NONE = "none"
 _MODELS = "models"
 _PCA = "_pca"
 _COMPONENTS = "pca.h5"
+
+#: The step of the record of a PCA Train PCA copied from a model fitted before.
+ADOPT_STEP = "adopt-pca"
+#: The note of that record holding what ``config.yaml``'s ``pca`` section held, before the copy, of each setting the
+#: copy wrote there; a setting the section did not hold is not in it.
+SETTINGS_BEFORE = "settings_before"
+#: The section of ``config.yaml`` the copy writes the PCA's trained settings into.
+_SECTION = "pca"
 
 
 @dataclass(frozen=True)
@@ -138,10 +155,12 @@ def missing_model(path: str | os.PathLike) -> ExpectedError:
             "Setup (`moseq2 setup --trained-model PATH`).")
 
 
-def missing_pca(path: str | os.PathLike) -> ExpectedError:
-    """W54: Setup names a PCA, or the model's project holds one, where there is no file."""
+def missing_pca(path: str | os.PathLike, *, named: bool = True) -> ExpectedError:
+    """W54: there is no file where Setup names the PCA (``named``), or, when it names none, beside the model."""
+    found = f"Setup names the PCA at {path}, and there is no file there." if named else \
+        f"There is no PCA beside the model at {path}."
     return ExpectedError(
-        f"Setup names the PCA at {path}, and there is no file there.",
+        found,
         fix="find `pca.h5` in the `_pca` folder of the project the model was fitted in, and set it as Its PCA in "
             "Setup (`moseq2 setup --trained-pca PATH`).")
 
@@ -154,3 +173,84 @@ def own_file(path: str | os.PathLike, what: str) -> ExpectedError:
         fix="set Model in Setup to the `models/model.p` of the project the model was fitted in "
             "(`moseq2 setup --trained-model PATH`), or set Syllables from back to Learn them from these recordings "
             "(`moseq2 setup --trained-model none`).")
+
+
+# ------------------------------------------------------------------------------- a copied PCA's settings
+
+
+def _copy_record(project) -> Mapping | None:
+    """The record of the project's components when they are a PCA Train PCA copied (``ADOPT_STEP``); None when
+    they are not, are not there yet, or carry no record that can be read."""
+    from moseq2_common.bookkeeping import load, resolve_path
+    from moseq2_common.records import read_record
+
+    try:
+        stored = load(project).pca.get("components")
+    except Exception:  # noqa: BLE001 -- a bookkeeping file that can't be read names no components
+        stored = None
+    path = resolve_path(project, stored) if stored else Path(project.folder) / _PCA / _COMPONENTS
+    if not Path(path).is_file():
+        return None
+    try:
+        record = read_record(path)
+    except Exception:  # noqa: BLE001 -- components whose record can't be read are no copy this can undo
+        return None
+    return record if isinstance(record, Mapping) and record.get("step") == ADOPT_STEP else None
+
+
+def _plain(value):
+    return [_plain(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
+def _undone(section: Mapping, record: Mapping) -> dict:
+    """``section``, a ``pca`` section, with each setting the copy ``record`` wrote that it still holds as written
+    put back to what it held before the copy (``SETTINGS_BEFORE``), or taken out when it held none."""
+    out = dict(section)
+    before = (record.get("notes") or {}).get(SETTINGS_BEFORE)
+    if not isinstance(before, Mapping):  # a copy that noted nothing before it: its settings stay
+        return out
+    for key, value in (record.get("options") or {}).items():
+        if key in out and _plain(out[key]) == _plain(value):
+            if key in before:
+                out[key] = before[key]
+            else:
+                del out[key]
+    return out
+
+
+def settings_before_copy(project) -> dict:
+    """``config.yaml``'s ``pca`` section as it would be without the copy of a PCA the project's components are:
+    each setting the copy wrote that the section still holds as written, as it was before the copy. The section as
+    it is when the components are no copy."""
+    from moseq2_common.options import read_config
+
+    section = read_config(project.config_file).get(_SECTION)
+    section = dict(section) if isinstance(section, Mapping) else {}
+    record = _copy_record(project)
+    return _undone(section, record) if record is not None else section
+
+
+def restore_learned_settings(project) -> list[str]:
+    """Put back, in ``config.yaml``'s ``pca`` section, the settings a copied PCA wrote there
+    (``settings_before_copy``), so that once Setup goes back to learning the syllables, Train PCA trains with the
+    project's own settings. A setting changed since the copy is kept. The names of the settings put back, sorted;
+    none when the project's components are no copy."""
+    from moseq2_common.options import read_config
+    from moseq2_common.yaml import write_config
+
+    record = _copy_record(project) if Path(project.config_file).is_file() else None
+    if record is None:
+        return []
+    data = read_config(project.config_file)
+    section = data.get(_SECTION)
+    section = dict(section) if isinstance(section, Mapping) else {}
+    undone = _undone(section, record)
+    missing = object()
+    changed = sorted(key for key in {*section, *undone} if section.get(key, missing) != undone.get(key, missing))
+    if changed:
+        data[_SECTION] = undone
+        path = Path(project.config_file)
+        temporary = path.with_name(f".{path.name}.tmp")
+        write_config(data, str(temporary))
+        os.replace(temporary, path)
+    return changed

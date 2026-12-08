@@ -74,7 +74,7 @@ def trained_lines(reporter, project) -> None:
     if not Path(named.model).is_file():
         reporter.warning(_problem_text(missing_model(named.model)))
     if not Path(named.pca).is_file():
-        reporter.warning(_problem_text(missing_pca(named.pca)))
+        reporter.warning(_problem_text(missing_pca(named.pca, named=named.pca_named)))
 
 
 @click.command("setup", short_help="Start a project in this folder, or change its camera, animals or recordings.")

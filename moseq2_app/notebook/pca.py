@@ -9,9 +9,12 @@ components; "Where it runs" and "More settings" show the project's saved
 settings. Pressing the button runs ``moseq2_pca.project.train_pca`` in the
 background with the settings changed on the page, which it saves first, as
 ``moseq2 train-pca`` saves the options typed; the button is the answer to
-replacing the components trained before ("Train again"). While it runs, a line
-follows its progress. When it ends, every GUI open on the project reads it
-again, so Scores and changepoints' status follows.
+replacing the components trained before ("Train again"). While it runs, "Status"
+says so, with how far along it is and when it started, and Stop ends it at the
+step's next checkpoint: the PCA from before is kept, the settings the run saved
+are put back, and the problem panel says when it stopped and what was kept.
+When it ends, every GUI open on the project reads it again, so Scores and
+changepoints' status follows.
 
 The work runs in the notebook's own Python, even when its dask workers are
 cluster jobs, so closing the notebook stops it; "Where it runs" says so (W20).
@@ -19,7 +22,8 @@ cluster jobs, so closing the notebook stops it; "Where it runs" says so (W20).
 When Setup names a model fitted before (``moseq2_common.trained``), the step
 uses that model's PCA rather than training one (``mode`` ``trained``): "The
 PCA" names it in place of the settings, and the button, "Use it", copies it
-into the project (``moseq2_pca.project.adopt_pca``, through ``train_pca``).
+into the project (``moseq2_pca.project.adopt_pca``, through ``train_pca``). The
+copy takes about a second and has no Stop.
 
 ``PCAStep`` is what this step and Scores and changepoints share
 (``moseq2_app.notebook.scores``). Each setting shown is declared once, with its
@@ -28,6 +32,7 @@ control, in ``moseq2_pca.options``.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -35,6 +40,7 @@ import traitlets
 
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
 from moseq2_common.computing import available_cores
+from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
 from moseq2_common.trained import trained
@@ -49,6 +55,13 @@ RUNS_IN_THE_NOTEBOOK = ("This runs inside this notebook, even on the cluster: cl
 #: What Train PCA says in place of its settings when Setup names a model fitted before (Claude's draft).
 USES_PCA = ("Setup names a model fitted before, so this project uses its PCA, {pca}, from {project}. Use it copies "
             "the PCA into this project with the settings it was trained with.")
+#: What Train PCA's status says while it trains, or copies the PCA of a model fitted before (Claude's drafts).
+TRAINING = "Training: {percent}% done, started {when}{where}."
+COPYING = "Copying the PCA into this project, started {when}."
+#: What the problem panel says once Stop has ended training (Claude's drafts).
+TRAIN_STOPPED = "Stopped at {when}. The PCA from before is kept."
+TRAIN_STOPPED_FIRST = "Stopped at {when}. There was no PCA before."
+TRAIN_AGAIN = "press Train PCA to start again."
 
 
 class _Phase:
@@ -118,10 +131,15 @@ class PCAStep(RunningStep):
     #: The step's options classes, and the settings "More settings" shows (each from the first class declaring it).
     OPTIONS: ClassVar[tuple] = ()
     MORE_SETTINGS: ClassVar[tuple] = ()
-    #: The labels of the bars that are the step's phases, in order; the progress line moves through them.
+    #: The labels of the bars that are the step's phases, in order; the run's progress moves through them.
     PHASES: ClassVar[tuple] = ()
+    #: What the status says while the step runs: how far along (``{percent}``), when it started (``{when}``) and
+    #: `` on the cluster`` there (``{where}``).
+    RUNNING: ClassVar[str] = ""
 
     def __init__(self, project: Project | None = None):
+        #: What the step's outputs were before the run going on or last run (``_kept``).
+        self._before = None
         super().__init__(project)
         self.refresh()
 
@@ -167,7 +185,10 @@ class PCAStep(RunningStep):
         labels = session_labels(keys)
         name = lambda key: labels.get(key, key)  # noqa: E731
         state = pca.status(self.project, self.STEP, label=name)
-        self.status = {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
+        with self._lock:
+            running = self.run.get("state") == "running" and "started" in self.run
+            self.status = self._running_status() if running else \
+                {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
         self.results = self._results(name)
 
     def _results(self, name) -> dict:
@@ -189,19 +210,51 @@ class PCAStep(RunningStep):
         return typed
 
     def _work(self, settings: Mapping, reporter):
+        kept = self._kept()
         with self._lock:
-            self.run = {**self.run, "progress": 0}
+            self._before = kept
+            self.run = {**self.run, "progress": 0, "started": time.strftime("%H:%M")}
+            self.status = self._running_status()
         return self._run_step(self._typed(settings), _PhaseReporter(self, reporter))
 
     def _run_step(self, typed: dict, reporter):
         raise NotImplementedError
 
+    def _running_text(self) -> str:
+        return self.RUNNING
+
+    def _running_status(self) -> dict:
+        """The status while a run goes on: what it is doing, how far along (``progress``, the bar; None for none)
+        and when it started."""
+        run = self.run
+        text = self._running_text()
+        where = " on the cluster" if run.get("where") == "the cluster" else ""
+        percent = run.get("progress", 0)
+        return {"state": "running", "blocked": False, "progress": percent if "{percent}" in text else None,
+                "text": text.format(percent=percent, when=run.get("started", ""), where=where)}
+
     def _phase(self, index: int, fraction: float) -> None:
-        """Move the progress line to ``fraction`` of phase ``index``; it never moves back."""
+        """Move the run's progress to ``fraction`` of phase ``index``; it never moves back."""
         percent = int(100 * (index + fraction) / max(1, len(self.PHASES)))
         with self._lock:
             if percent > self.run.get("progress", 0):
                 self.run = {**self.run, "progress": percent}
+                self.status = self._running_status()
+
+    # ---- stopping
+    def _kept(self):
+        """What the step's outputs were before a run: what ``_stopped`` compares with after a stop."""
+        return None
+
+    def _stopped(self, when: str) -> ExpectedError:
+        """What the problem panel says once Stop has ended the run, at ``when``."""
+        raise NotImplementedError
+
+    def _finish(self, outcome) -> dict:
+        run = super()._finish(outcome)
+        if run["state"] == "stopped":
+            self.report_problem(self._stopped(run["finished_at"]))
+        return run
 
 
 class TrainPCAWidget(PCAStep):
@@ -212,6 +265,7 @@ class TrainPCAWidget(PCAStep):
     OPTIONS = (TrainPCAOptions,)
     MORE_SETTINGS = ("rank", "missing_data", "train_on_subset")
     PHASES = (TRAINING_BAR,)
+    RUNNING = TRAINING
     #: ``trained`` when Setup names a model fitted before, whose PCA the step uses; else ``learn``.
     mode = traitlets.Unicode("learn").tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "pca.js")
@@ -229,6 +283,21 @@ class TrainPCAWidget(PCAStep):
         from moseq2_pca import project as pca
 
         return pca.train_pca_results(self.project)
+
+    def _running_text(self) -> str:
+        return COPYING if self.mode == "trained" else TRAINING
+
+    def _kept(self) -> bool:
+        from moseq2_pca import project as pca
+
+        try:
+            return pca.components_path(self.project).is_file()
+        except Exception:  # noqa: BLE001 -- a project whose bookkeeping can't be read has no PCA to speak of
+            return False
+
+    def _stopped(self, when: str) -> ExpectedError:
+        return ExpectedError((TRAIN_STOPPED if self._before else TRAIN_STOPPED_FIRST).format(when=when),
+                             fix=TRAIN_AGAIN)
 
     def _run_step(self, typed: dict, reporter):
         from moseq2_pca import project as pca

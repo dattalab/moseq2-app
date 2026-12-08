@@ -211,10 +211,21 @@ def test_each_recording_shows_its_camera_and_length(tmp_path, raw_sessions, in_f
 
     items = _field(_open(folder, in_folder), "exclude")["items"]
 
-    assert [(item["id"], item["meta"]) for item in items] == [
-        (KEYS[0], "Kinect v2, 0 min"), (KEYS[1], "Kinect v2, 0 min"),
-        ("session_1/depth.mkv", "Azure Kinect or Orbbec Femto, 0 min")]
     info = recordings_info(Project.at(folder))
     assert [(r.key, r.camera) for r in info] == [(KEYS[0], "kinect"), (KEYS[1], "kinect"),
                                                 ("session_1/depth.mkv", "azure")]
     assert all(0 < r.minutes < 1 for r in info)
+    # each under a minute, so in seconds
+    seconds = [round(r.minutes * 60) for r in info]
+    assert [(item["id"], item["meta"]) for item in items] == [
+        (KEYS[0], f"Kinect v2, {seconds[0]} s"), (KEYS[1], f"Kinect v2, {seconds[1]} s"),
+        ("session_1/depth.mkv", f"Azure Kinect or Orbbec Femto, {seconds[2]} s")]
+
+
+@pytest.mark.parametrize("seconds, shown", [(0.2, "0 s"), (40, "40 s"), (59.4, "59 s"), (59.6, "1 min"),
+                                            (100, "2 min"), (750, "12 min")])
+def test_a_recording_under_a_minute_shows_its_length_in_seconds(seconds, shown):
+    from moseq2_app.notebook.setup import _meta
+
+    assert _meta(SimpleNamespace(camera="kinect", minutes=seconds / 60)) == f"Kinect v2, {shown}"
+    assert _meta(SimpleNamespace(camera=None, minutes=seconds / 60)) == shown
