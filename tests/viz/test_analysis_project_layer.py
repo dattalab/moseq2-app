@@ -171,6 +171,36 @@ def test_values_match_the_1x_notebook_cells(analyzed):
                                       np.array(list(usage.items())))
 
 
+def test_the_analysis_covers_the_syllables_that_occur_most(analysis_project_1_6):
+    """The analysis covers syllables 0 to n - 1 in the model's numbering: the n that occur most, which make up 99%
+    of the times syllables occur, as 1.5.0's notebook counted (``get_num_syllables_for_coverage``). The bundle's
+    model was fitted before fits renumbered their syllables, so it is renumbered as it is read."""
+    import joblib
+
+    from moseq2_common.project import Project
+    from moseq2_common.syllables import occurrences, original_numbers, usage_order
+    from moseq2_viz.model.util import get_num_syllables_for_coverage, parse_model_results
+    from moseq2_viz.project import analysis_results, covering, model_file
+
+    project = Project.at(analysis_project_1_6)
+    stored = joblib.load(model_file(project))
+    model = parse_model_results(str(model_file(project)))
+    labels = list(model["labels"])
+    counts = occurrences(labels)
+    n = covering(labels)
+
+    assert "renumbered" not in stored
+    assert original_numbers(model) == usage_order(stored["labels"], len(stored["model_parameters"]["ar_mat"])).tolist()
+    assert (np.diff(counts) <= 0).all()
+    assert n == 47 == get_num_syllables_for_coverage(labels, n_explained=99)
+    assert counts[:n].sum() / counts.sum() >= 0.99 > counts[:n - 1].sum() / counts.sum()
+
+    results = analysis_results(project)
+    assert results["syllables"] == list(range(n))
+    assert results["original"] == original_numbers(model)[:n]
+    np.testing.assert_allclose(results["occurrences"], counts[:n] / counts.sum())
+
+
 class _Watching(CollectingReporter):
     """A reporter that notes the movies in ``folder`` each time a bar advances."""
 
@@ -192,9 +222,11 @@ class _Watching(CollectingReporter):
 
 def test_crowd_movies_render_most_used_first_one_at_a_time(analysis_project_1_6, tmp_path):
     """With one worker, each movie is written before the next is started, the most used syllable first, and the
-    bar advances once per movie."""
+    bar advances once per movie. Each movie's name gives its syllable's number and the number the fit first gave
+    it, which the model file records."""
     from moseq2_common.report import reporting
-    from moseq2_viz.model.util import parse_model_results, relabel_by_usage
+    from moseq2_common.syllables import original_numbers
+    from moseq2_viz.model.util import parse_model_results
     from moseq2_viz.options import CrowdMovieOptions
     from moseq2_viz.steps import make_crowd_movies
 
@@ -208,10 +240,10 @@ def test_crowd_movies_render_most_used_first_one_at_a_time(analysis_project_1_6,
     (bar,) = reporter.bars
     assert (bar.label, bar.total, bar.unit, bar.done) == ("Rendering crowd movies", 3, "syllable", 3)
     assert reporter.seen == [[0], [0, 1], [0, 1, 2]]
-    _, ordering = relabel_by_usage(parse_model_results(str(model))["labels"], count="usage")
+    ordering = original_numbers(parse_model_results(str(model)))
     originals = {int(m["sorted"]): int(m["original"]) for m in map(MOVIE.fullmatch, (p.name for p in
                                                                                       output.glob("*.mp4")))}
-    assert originals == {i: int(ordering[i]) for i in range(3)}
+    assert originals == {i: ordering[i] for i in range(3)}
 
 
 def test_crowd_movies_play_in_a_browser(analyzed):

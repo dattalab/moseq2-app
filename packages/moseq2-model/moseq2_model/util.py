@@ -1,4 +1,8 @@
-"""Reading the PC scores, and saving and loading models and their parameters."""
+"""Reading the PC scores, and saving and loading models and their parameters.
+
+``load_model`` reads a model file in the model's numbering of its syllables, the
+one every step uses; ``load_dict`` reads any file these functions save, as saved.
+"""
 
 import os
 import re
@@ -10,6 +14,7 @@ from copy import deepcopy
 from cytoolz import first
 from collections import OrderedDict
 from moseq2_common.h5 import h5_to_dict
+from moseq2_common.syllables import renumbered
 
 
 def load_pcs(filename, var_name="features", load_groups=False, npcs=10):
@@ -208,6 +213,13 @@ def load_dict(filename):
         return joblib.load(filename)
     else:
         raise ValueError(f"Does not support filetype {os.path.splitext(filename)[1]}")
+
+
+def load_model(filename):
+    """A model file's contents (``load_dict``), its syllables in the model's numbering: a file fitted before fits
+    renumbered their syllables is renumbered as it is read (``moseq2_common.syllables.renumbered``). What isn't a
+    model file's contents comes back as ``load_dict`` reads it."""
+    return renumbered(load_dict(filename))
 
 
 def dict_to_h5(h5file, export_dict, path="/"):

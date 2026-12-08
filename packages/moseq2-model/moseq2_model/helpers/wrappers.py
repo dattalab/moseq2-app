@@ -1,7 +1,9 @@
 """The work of fitting a model to scores already read, and of labelling scores with a model.
 
 ``fit_scores`` fits the AR-HMM to each recording's scores and returns what the
-model file holds; ``label_scores`` labels scores with a fitted model's contents.
+model file holds, its syllables numbered by how many times each occurs
+(``moseq2_common.syllables``); ``label_scores`` labels scores with a fitted
+model's contents, in the model's numbering.
 Neither reads or writes a file: the file layer (``moseq2_model.steps``) does.
 """
 
@@ -11,6 +13,7 @@ from os.path import basename, dirname, splitext
 import numpy as np
 from cytoolz import valmap
 
+from moseq2_common.syllables import renumbered
 from moseq2_model.helpers.data import (
     get_heldout_data_splits,
     get_training_data_splits,
@@ -66,7 +69,9 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
 
     Kappa starts at ``settings["kappa"]`` when it is set, and stays there; else it starts at the number of
     frames and, after every round, moves the median syllable length toward ``target_frames``
-    (``moseq2_model.train.util.train_model``).
+    (``moseq2_model.train.util.train_model``). The fit ends by renumbering its syllables by how many times each
+    occurs in its labels, the one that occurs most numbered 0, with everything indexed by syllable reordered to
+    match and the original numbers recorded (``moseq2_common.syllables.renumbered``).
 
     Args:
     data_dict (OrderedDict): each recording's scores (frames by components), by uuid, in the order to fit them.
@@ -78,7 +83,8 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
     Returns:
     contents (dict): ``loglikes``, ``labels``, ``keys``, ``heldout_ll``, ``model_parameters``,
         ``run_parameters``, ``metadata`` (``uuids`` and ``groups``), ``model``, ``hold_out_list``, ``train_list``,
-        ``train_ll``, ``expected_states``, ``whitening_parameters``, ``kappa_history`` and ``median_history``.
+        ``train_ll``, ``expected_states``, ``whitening_parameters``, ``kappa_history``, ``median_history`` and
+        ``renumbered``.
     """
     fixed = settings.get("kappa") is not None
     config_data = {**settings, "kappa": settings["kappa"] if fixed else count_frames(data_dict)}
@@ -107,7 +113,7 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
     if config_data["hold_out"]:
         heldout_ll = get_loglikelihoods(arhmm, test_data, groupings[1], config_data["separate_trans"])
 
-    return {
+    return renumbered({
         "loglikes": loglikes,
         "labels": labels,
         "keys": list(arhmm._session_order),
@@ -123,7 +129,7 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
         "whitening_parameters": whitening_parameters,
         "kappa_history": kappa_history,
         "median_history": median_history,
-    }
+    })
 
 
 def label_scores(model_data, data_dict, groups):

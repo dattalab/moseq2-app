@@ -8,15 +8,16 @@ and why, W51) and each part of the analysis (``moseq2_viz.project.PARTS``) with
 whether it is up to date. While Fit model is not up to date the step waits,
 saying so, and shows nothing else. Once the analysis has run, the dashboard
 draws what ``moseq2_viz.project.analysis_results`` gives for the project's model
-and the groups now: "Syllables", those that cover 99% of the frames, most used
-first, each with a name box, its share of frames, its median length and, once
-its crowd movie is ready, Watch, which plays the movie under its row; "How the
-groups differ", each group's share of frames for the ``GROUP_CHART`` most used,
-with standard-error whiskers; "Transitions", a grid per group for the
-``TRANSITION_CHART`` most used; and two figures the analysis saved, "Behavioral
-summary" (the fingerprints) and "Syllables that move alike" (the dendrogram),
-each while its part is up to date. Every chart drawn here is also saved by the
-analysis (``moseq2_viz.project.FIGURES``).
+and the groups now: "Syllables", those that make up 99% of the times syllables
+occur, in the model's numbering, which puts the one that occurs most first, each
+with a name box, its usage (its share of the times syllables occur), its median
+length and, once its crowd movie is ready, Watch, which plays the movie under
+its row; "How the groups differ", each group's share of frames for the
+``GROUP_CHART`` most used, with standard-error whiskers; "Transitions", a grid
+per group for the ``TRANSITION_CHART`` most used; and two figures the analysis
+saved, "Behavioral summary" (the fingerprints) and "Syllables that move alike"
+(the dendrogram), each while its part is up to date. Every chart drawn here is
+also saved by the analysis (``moseq2_viz.project.FIGURES``).
 
 The button, "Analyze" ("Compute again" once it has run), starts
 ``moseq2_viz.project.analyze``, the function ``moseq2 analyze`` runs, in the
