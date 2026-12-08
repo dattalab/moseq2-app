@@ -23,6 +23,9 @@ const FIGURE_SECTIONS = [
     lead: "Syllables joined lower down the tree move more alike." },
 ];
 
+// The Syllables table's lead: how its rows are ordered, and what Usage is (Claude's draft, for John).
+const USAGE_LEAD = "The most used first. Usage is how often a syllable occurs, as a share of all the syllables performed.";
+
 const RUN_LABELS = { first: "Analyze", again: "Compute again", stale: "Compute again",
   note: "Every result is also saved as tables and figures in the model's folder." };
 
@@ -83,13 +86,6 @@ function runWarnings(run, lines) {
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
   return h("div", { class: "m2-warnings", style: "padding: 0 18px" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
-}
-
-// A syllable's share of all frames: each group's share weighted by its recordings.
-function share(r, i) {
-  let total = 0, n = 0;
-  for (const g of r.groups) { total += r.usage[g].mean[i] * r.usage[g].n; n += r.usage[g].n; }
-  return n ? total / n : 0;
 }
 
 // The share of frames of the `k` most used syllables in each group: bars side by side, a whisker for the
@@ -284,8 +280,8 @@ function render({ model, el }) {
     const typing = [...boxes.values()].includes(active) ? [active, active.selectionStart, active.selectionEnd] : null;
     const labeler = model.get("labeler");
     const columns = labeler ? null : "grid-template-columns: 70px 110px 110px 1fr";
-    const headings = labeler ? ["Syllable", "Name", "Share of frames", "Median length", "Crowd movie"]
-      : ["Syllable", "Share of frames", "Median length", "Crowd movie"];
+    const headings = labeler ? ["Syllable", "Name", "Usage", "Median length", "Crowd movie"]
+      : ["Syllable", "Usage", "Median length", "Crowd movie"];
     const rows = r.syllables.map((s, i) => {
       const cell = h("span", {});
       const slot = h("div", { style: "grid-column: 1 / -1; display: none" });
@@ -294,7 +290,7 @@ function render({ model, el }) {
       return h("div", { class: "m2-syll-row", style: columns },
         h("span", { class: "m2-syll-num" }, String(s)),
         labeler ? nameBox(s) : null,
-        h("span", {}, `${(share(r, i) * 100).toFixed(1)}%`),
+        h("span", {}, `${(r.occurrences[i] * 100).toFixed(1)}%`),
         h("span", {}, `${r.durations[i].toFixed(2)} s`),
         cell, slot);
     });
@@ -311,8 +307,8 @@ function render({ model, el }) {
           class: i === 0 ? "m2-button primary" : "m2-button", type: "button",
           onclick: () => model.send({ action: c.action }) }, c.label)))) : null,
       h("div", { class: "m2-section-lead" }, labeler
-        ? "The most used first. Name each one as you watch its crowd movie; names are saved as you type."
-        : "The most used first."),
+        ? `${USAGE_LEAD} Name each one as you watch its crowd movie; names are saved as you type.`
+        : USAGE_LEAD),
       plan));
     plan.scrollTop = scroll;
     fillNames();

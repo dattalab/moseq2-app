@@ -48,10 +48,11 @@ from moseq2_common.bookkeeping import DEFAULT_GROUP
 from moseq2_common.errors import ExpectedError
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, checkpoint, progress, reporting
+from moseq2_common.syllables import RENUMBERED
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
 from moseq2_model.options import ApplyOptions, FitOptions
 from moseq2_model.util import count_frames as _count_frames
-from moseq2_model.util import load_dict, load_pcs, save_dict
+from moseq2_model.util import load_model, load_pcs, save_dict
 
 __all__ = ["APPLY_BAR", "MODEL_ADVICE", "SCORES_ADVICE", "ApplyResult", "FitResult", "apply_model", "count_frames",
            "fit_model", "used_syllables"]
@@ -193,7 +194,7 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
     with reporting(reporter):
         check_inputs("apply-model", {model_file: MODEL_ADVICE, scores_file: SCORES_ADVICE})
         prepare_output_file(output_file)
-        model_data = load_dict(str(model_file))
+        model_data = load_model(str(model_file))
         _usable_model(model_file, model_data)
         data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name,
                                 npcs=model_data["run_parameters"]["npcs"])
@@ -215,6 +216,7 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
             "pre_trained_model_path": os.path.abspath(model_file),
             **{key: model_data[key] for key in ("model_parameters", "run_parameters", "model",
                                                 "whitening_parameters")},
+            RENUMBERED: model_data.get(RENUMBERED),
         }
         return ApplyResult(applied_file=_write(output_file, contents, record))
 

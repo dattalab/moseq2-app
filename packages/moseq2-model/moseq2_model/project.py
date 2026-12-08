@@ -1240,12 +1240,12 @@ def fit_results(project: Project) -> dict:
 
 
 def _fit_results(project: Project) -> dict:
-    from moseq2_model.util import load_dict
+    from moseq2_model.util import load_model
 
     path = _path(project, MODEL_FILE)
     if not path.is_file():
         return {}
-    model = load_dict(str(path))
+    model = load_model(str(path))
     run = model.get("run_parameters") or {}
     fps = float(run.get("fps") or 30.0)
     labels = [np.asarray(item) for item in model["labels"]]

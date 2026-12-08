@@ -36,7 +36,10 @@ takes.
 Every array reaches jax-moseq in single precision (float32, ``DTYPE``), JAX's
 own default, which importing this module leaves as it is. ``set_kappa`` changes
 the kappa the next sweep runs with, which is how a fit aims for a syllable
-length (``moseq2_model.train.util.train_model``).
+length (``moseq2_model.train.util.train_model``). ``renumber`` gives the
+syllables new numbers, reordering every array indexed by syllable
+(``BY_SYLLABLE``) and the labels, which is how a fit ends
+(``moseq2_common.syllables``).
 """
 
 import warnings
@@ -50,6 +53,19 @@ na = np.newaxis
 
 #: The floating-point type every array a fit hands jax-moseq has.
 DTYPE = np.float32
+
+#: The arrays of a jax-moseq model indexed by syllable, by (part, key), with the axes that are: each syllable's
+#: autoregressive parameters, noise and degrees of freedom (robust only), the transition weights (per group under
+#: separate transitions), and the transition matrices' rows and columns.
+BY_SYLLABLE = {
+    ("params", "Ab"): (0,),
+    ("params", "Q"): (0,),
+    ("params", "nu"): (0,),
+    ("params", "betas"): (-1,),
+    ("params", "pi"): (-2, -1),
+}
+#: The labels, whose values are syllables.
+LABELS = ("states", "z")
 
 
 def ar_striding(data, nlags):
@@ -361,6 +377,38 @@ class JaxARHMM(object):
     def resample_model(self):
         """One Gibbs sweep."""
         self._model = self._module.resample_model(self._data, **self._model)
+        self._clear_derived()
+
+    def renumber(self, order):
+        """Number the syllables as ``order`` says: syllable ``order[new]`` becomes ``new``.
+
+        Every array of the model indexed by syllable is reordered to match
+        (``BY_SYLLABLE``) and the labels (``z``) are renumbered, so the model
+        labels any data, and scores its likelihood, exactly as before, up to the
+        renumbering. The rest (the hyperparameters, the seed, each frame's
+        weight ``tau``) is the same in any numbering.
+        """
+        import jax.numpy as jnp
+
+        order = np.asarray(order, dtype=np.int64)
+        if sorted(order.tolist()) != list(range(self.num_states)):
+            raise ValueError(
+                f"A renumbering of this model's {self.num_states} syllables gives each one new number from 0 to "
+                f"{self.num_states - 1}, and {order.tolist()} doesn't.")
+        model = dict(self._model)
+        for (part, key), axes in BY_SYLLABLE.items():
+            if key not in model[part]:
+                continue
+            model[part] = dict(model[part])
+            value = model[part][key]
+            for axis in axes:
+                value = jnp.take(value, order, axis=axis)
+            model[part][key] = value
+        part, key = LABELS
+        model[part] = dict(model[part])
+        z = model[part][key]
+        model[part][key] = jnp.asarray(np.argsort(order), dtype=z.dtype)[z]
+        self._model = model
         self._clear_derived()
 
     @property

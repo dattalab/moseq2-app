@@ -14,9 +14,11 @@ The recordings are given as their extractions (each recording's ``.h5``, which
 holds its uuid and acquisition metadata, ``recordings``), with the PC scores
 file for the steps that line labels up with frames, and the model file for the
 steps that read syllable labels. ``groups`` maps a recording's uuid to its group;
-a recording it does not name is in group ``default``. Syllables are numbered by
-how often they are used, most used first (``relabel_by_usage``, 1.x's "usage
-sort"), everywhere here.
+a recording it does not name is in group ``default``. Syllables are numbered as
+the model numbers them, everywhere here: by how many times each occurred in the
+recordings it was fitted to, the one that occurred most numbered 0
+(``moseq2_common.syllables``, 1.x's "usage sort"), whatever recordings it
+labelled.
 
 - ``make_df`` writes the frame-by-frame table of scalars and syllables
   (``moseq_df``) and the per-recording syllable statistics (``stats_df``), each
@@ -191,12 +193,12 @@ def _figures_written(record: Record, output_file, write, suffix=""):
 
 
 def _labels(model_file) -> tuple[dict, list]:
-    """The model, its labels numbered by how often each syllable is used (``relabel_by_usage``), and the
-    original number of each (``ordering[new] == old``)."""
-    from moseq2_viz.model.util import parse_model_results, relabel_by_usage
+    """The model, its labels in its own numbering (``model_numbering``), and the number the fit first gave each
+    syllable (``ordering[number] == original``)."""
+    from moseq2_viz.model.util import model_numbering, parse_model_results
 
     model = parse_model_results(str(model_file))
-    model["labels"], ordering = relabel_by_usage(model["labels"], count="usage")
+    model["labels"], ordering = model_numbering(model)
     return model, ordering
 
 
@@ -335,8 +337,8 @@ def dendrogram(model_file: str | os.PathLike, extractions: Sequence[str | os.Pat
     record = _record(record, "dendrogram", {"distance": "ar[init]", "linkage": "complete",
                                             "max_syllable": max_syllable}, model_file, scores_file, *extractions)
     _, index = parse_index(recordings(extractions, scores_file))
-    distances = get_behavioral_distance(index, str(model_file), max_syllable=max_syllable,
-                                        distances="ar[init]")["ar[init]"]
+    distances = get_behavioral_distance(index, str(model_file), max_syllable=max_syllable, distances="ar[init]",
+                                        sort_labels_by_usage=False)["ar[init]"]
     tree = linkage(squareform(distances), "complete")
     names = {int(key): str(value) for key, value in (names or {}).items() if value}
     labels = [f"{names[i]}-{i}" if i in names else str(i) for i in range(len(distances))]

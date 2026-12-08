@@ -16,9 +16,13 @@ the model's analysis folder (``analysis_folder``: ``models/model/``):
   transition graph, usage plot);
 - a crowd movie of each syllable (``crowd_movies/``), most used first.
 
-The analysis covers the syllables that, most used first, label 99% of the frames
-(``covering``); syllables are numbered by how often they are used everywhere in
-it (1.x's "usage sort").
+Syllables are numbered as the model numbers them, everywhere in it: by how many
+times each occurred in the recordings it was fitted to, the one that occurred
+most numbered 0 (``moseq2_common.syllables``, 1.x's "usage sort"). A model
+fitted before labels other recordings in its own numbering, so a syllable has
+the same number in every project the model labels. The analysis covers
+syllables 0 to n - 1, the n that make up 99% of the times syllables occur
+(``covering``), as 1.x counted.
 
 It works in parts (``PARTS``), each written with its record beside its main
 output, by the file layer (``moseq2_viz.steps``). In order, each part is skipped
@@ -62,7 +66,7 @@ from pathlib import Path
 
 import numpy as np
 
-from moseq2_common import capture, report
+from moseq2_common import capture, report, syllables
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, session_index, sessions_folder
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import read_settings, save_settings, setting_fields
@@ -81,7 +85,7 @@ __all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "FIGURES", "GROUP_CHART", "MODEL_
 
 #: Where Fit model writes the project's model, for a project whose ``moseq2-project.yaml`` names none.
 MODEL_FILE = "models/model.p"
-#: The share of the frames the analysis's syllables, most used first, label.
+#: The share of the times syllables occur that the analysis's syllables make up.
 SHARE = 0.99
 #: How many syllables, most used first, the share-of-frames chart and the transition grids show.
 GROUP_CHART = 12
@@ -92,7 +96,7 @@ CROWD_MOVIES = "crowd_movies"
 NAMES_FILE = "syll_info.yaml"
 
 #: The crowd-movie settings ``analyze`` takes: every one but those that choose and number the syllables, which are
-#: the analysis's (the syllables labelling 99% of the frames, numbered by use).
+#: the analysis's (the syllables making up 99% of the times syllables occur, in the model's numbering).
 ANALYZE_SETTINGS = tuple(name for name in setting_fields(CrowdMovieOptions)
                          if name not in ("max_syllable", "n_explained", "specific_syllable", "sort", "count"))
 
@@ -244,14 +248,11 @@ def _scores_file(project: Project) -> Path:
 
 
 def covering(labels: Sequence[np.ndarray], share: float = SHARE) -> int:
-    """How many syllables, most used first, label ``share`` of the frames ``labels`` label (labels below 0 are no
-    syllable)."""
-    found = [np.asarray(item) for item in labels]
-    values = np.concatenate([item[item >= 0] for item in found]) if found else np.array([], dtype=int)
-    if values.size == 0:
-        return 0
-    counts = np.sort(np.bincount(values.astype(int)))[::-1]
-    return int(min(np.searchsorted(np.cumsum(counts) / counts.sum(), share) + 1, np.count_nonzero(counts)))
+    """How many syllables, counted from 0, make up ``share`` of the times syllables occur in ``labels`` (in the
+    model's numbering, labels below 0 no syllable): the smallest n for which syllables 0 to n - 1 occur at least
+    that share of the time, as 1.x counted (``moseq2_common.syllables.covering``). With the labels the model was
+    fitted to, these are the n syllables that occur most."""
+    return syllables.covering(labels, share)
 
 
 # ------------------------------------------------------------------------------- what the analysis reads
@@ -268,7 +269,8 @@ class _Context:
     uuids: dict[str, str]
     groups: dict[str, str]
     extractions: list[Path]
-    #: The model: its labels numbered by use (by the uuid each labels), each new number's original, its fps.
+    #: The model: its labels in its own numbering (by the uuid each labels), the number the fit first gave each
+    #: syllable, its fps.
     labels: dict[str, np.ndarray]
     ordering: list[int]
     fps: float
@@ -308,13 +310,13 @@ def _index(project: Project, *, quiet: bool) -> dict:
 
 
 def _load_model(path: Path) -> tuple[dict[str, np.ndarray], list[int], float, dict[str, str]]:
-    """The model's labels numbered by use, by uuid; each number's original; the model's fps; the group each
-    recording was fitted in."""
-    from moseq2_viz.model.util import parse_model_results, relabel_by_usage
+    """The model's labels in its own numbering, by uuid; the number the fit first gave each syllable; the model's
+    fps; the group each recording was fitted in."""
+    from moseq2_viz.model.util import model_numbering, parse_model_results
 
     model = parse_model_results(str(path))
     uuids = [str(uuid) for uuid in model.get("train_list", model["keys"])]
-    labels, ordering = relabel_by_usage([np.asarray(item) for item in model["labels"]], count="usage")
+    labels, ordering = model_numbering({**model, "labels": [np.asarray(item) for item in model["labels"]]})
     fps = float((model.get("run_parameters") or {}).get("fps") or 30.0)
     fitted = {str(uuid): str(group) for uuid, group in ((model.get("metadata") or {}).get("groups") or {}).items()}
     return dict(zip(uuids, labels)), [int(s) for s in ordering], fps, fitted
@@ -821,6 +823,7 @@ def _results(ctx: _Context) -> dict:
     shown = list(range(min(TRANSITION_CHART, n)))
     place = {s: i for i, s in enumerate(shown)}
     counts = {group: np.zeros((len(shown), len(shown))) for group in ctx.group_names}
+    occurring = syllables.occurrences([ctx.labels[ctx.uuids[key]] for key in ctx.keys])
     for key in ctx.keys:
         labels = ctx.labels[ctx.uuids[key]]
         frames = labels[labels >= 0].astype(int)
@@ -844,6 +847,8 @@ def _results(ctx: _Context) -> dict:
         "groups": ctx.group_names,
         "syllables": list(range(n)),
         "original": ctx.ordering[:n],
+        "occurrences": [float(occurring[s] / max(occurring.sum(), 1)) if s < occurring.size else 0.0
+                        for s in range(n)],
         "usage": usage,
         "durations": [float(np.median(lengths[s]) / fps) if lengths[s] else 0.0 for s in range(n)],
         "transition_syllables": shown,
@@ -858,9 +863,11 @@ def _results(ctx: _Context) -> dict:
 def analysis_results(project: Project) -> dict:
     """What the notebook's Analysis step draws, for the project's model and the groups in ``config.yaml`` now.
 
-    ``groups`` (sorted); ``syllables``, the numbers of those that, most used first, label 99% of the frames, and
-    ``original``, each one's number in the model; ``usage``, each group's share of frames per syllable over its
-    recordings (``mean``, ``sem``, ``n`` recordings); ``durations``, each syllable's median length in seconds;
+    ``groups`` (sorted); ``syllables``, the numbers of those that make up 99% of the times syllables occur
+    (``covering``), in the model's numbering, where the one that occurs most is 0, and ``original``, the number the
+    fit first gave each one; ``occurrences``, each one's share of the times syllables occur in the recordings
+    analyzed; ``usage``, each group's share of frames per syllable over its recordings (``mean``, ``sem``, ``n``
+    recordings); ``durations``, each syllable's median length in seconds;
     ``transitions``, each group's transitions among the ``TRANSITION_CHART`` most used
     (``transition_syllables``), each row the share of that syllable's transitions to each other one;
     ``sessions``, how many recordings; ``names``, the syllable names that fit this model; ``earlier_names``, for
@@ -930,7 +937,7 @@ def _transition_grids(results: Mapping, stem: Path, record: Record) -> list[Path
 
 
 def crowd_movie(project: Project, syllable: int) -> Path | None:
-    """The crowd movie of ``syllable`` (numbered by use) in the analysis folder, or None.
+    """The crowd movie of ``syllable`` (in the model's numbering) in the analysis folder, or None.
 
     None when there is none, or when the folder's record says the movies were rendered from another model (fitted
     again since). While the movies are rendering, the folder has no record yet, and a movie is returned as soon
