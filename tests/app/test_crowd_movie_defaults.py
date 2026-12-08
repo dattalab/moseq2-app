@@ -1,13 +1,11 @@
-"""``moseq2 analyze``, the syllable labeler and the crowd-movie comparison tool render
-with one set of defaults, ``moseq2_viz.options.CrowdMovieOptions``.
+"""``moseq2 analyze`` renders crowd movies with the defaults of ``moseq2_viz.options.CrowdMovieOptions``.
 
 The defaults: examples of at least 4 frames, 20 examples, 10 frames of padding, a colour
 range of 10 to 120 mm, and as many workers as there are CPUs available to the process
 (its CPU affinity where the operating system reports one, as on Linux and inside a SLURM
 allocation smaller than the node; the machine's count on macOS and Windows, which do not).
-A setting in config.yaml's ``crowd_movies`` section changes it for all three. Each front
-end still chooses what it renders: the syllables, and for the comparison tool how the
-movies are grouped and the number of examples its slider sets.
+A setting in config.yaml's ``crowd_movies`` section changes it. The analysis still
+chooses what it renders: the syllables.
 """
 
 from __future__ import annotations
@@ -21,11 +19,10 @@ from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml
 
-#: The defaults the three front ends share.
+#: The defaults.
 DEFAULTS = {"min_dur": 4, "max_examples": 20, "pad": 10, "min_height": 10, "max_height": 120}
 
-#: What each front end sets for itself: which syllables, grouped how. The wrapper adds
-#: ``crowd_syllables``.
+#: What the analysis sets for itself: which syllables, grouped how. The wrapper adds ``crowd_syllables``.
 CHOSEN = {"max_syllable", "specific_syllable", "separate_by", "session_names", "crowd_syllables"}
 
 
@@ -37,9 +34,9 @@ def _movie(crowd_movie_dir, syllable):
 def project(tmp_path, analysis_project_1_6):
     """A copy of the analysis project's settings and bookkeeping, reading the analysis project's files.
 
-    Only the two yaml files are copied: the sessions they list are found through the
-    bookkeeping file's paths, which are made absolute, so the model and sessions are read
-    where they are and the labeler's outputs land in the copy.
+    Only the two yaml files and the model are copied: the sessions they list are found
+    through the bookkeeping file's paths, which are made absolute, so the sessions are read
+    where they are and the analysis's outputs land in the copy.
     """
     from moseq2_common.yaml import write_yaml
 
@@ -56,25 +53,19 @@ def project(tmp_path, analysis_project_1_6):
 
 
 @pytest.fixture
-def rendered(monkeypatch, tmp_path):
+def rendered(monkeypatch):
     """The settings each call of the crowd-movie wrapper is handed, in call order."""
     import moseq2_viz.helpers.wrappers as viz_wrappers
 
     calls = []
-    groups = []
-    movie = tmp_path / "movie.mp4"
-    movie.write_bytes(b"")
 
     def wrapper(index_file, model_path, output_dir, config_data, syllables=None):
         calls.append(dict(config_data))
-        if config_data["specific_syllable"] is None:
-            count = len(syllables) if syllables is not None else config_data["max_syllable"] or 3
-            return {"all": [_movie(output_dir, s) for s in range(count)]}
-        return {group: [str(movie)] for group in groups}
+        count = len(syllables) if syllables is not None else config_data["max_syllable"] or 3
+        return {"all": [_movie(output_dir, s) for s in range(count)]}
 
     monkeypatch.setattr(viz_wrappers, "make_crowd_movies_wrapper", wrapper)
-    # the comparison tool's groups, filled in once the tool knows them
-    return calls, groups
+    return calls
 
 
 def _analyze_crowd_movies(project, *args):
@@ -98,17 +89,8 @@ def _cpus():
     return os.cpu_count()
 
 
-def test_three_crowd_movie_front_ends_share_one_set_of_defaults(project, analysis_project_1_6, rendered, tmp_path,
-                                                                monkeypatch, displayed):
-    from moseq2_app.main import label_syllables
-    from moseq2_app.viz import controller
-    from moseq2_app.viz.controller import CrowdMovieComparison
-    from moseq2_common.bookkeeping import session_index
-    from moseq2_common.project import Project
+def test_moseq2_analyze_renders_crowd_movies_with_the_defaults(project, rendered):
     from moseq2_viz.options import CrowdMovieOptions
-
-    calls, groups = rendered
-    monkeypatch.setattr(controller, "get_video_info", lambda path: {"dims": (100, 100)})
 
     reference = CrowdMovieOptions().as_dict()
     assert {k: reference[k] for k in DEFAULTS} == DEFAULTS
@@ -117,52 +99,21 @@ def test_three_crowd_movie_front_ends_share_one_set_of_defaults(project, analysi
     # moseq2 analyze, with nothing typed
     _analyze_crowd_movies(project)
 
-    # the Analysis notebook's labeler cell
-    label_syllables(str(project), max_syllables=3)
-
-    # the comparison tool, previewing a syllable by group at its slider's number of examples
-    comparison = CrowdMovieComparison(
-        crowd_movie_settings={}, index=session_index(Project.at(project)),
-        model_path=str(project / "models" / "model.p"),
-        syll_info={i: {"label": f"s{i}", "desc": "", "crowd_movie_path": ""} for i in range(3)},
-        output_dir=str(tmp_path / "comparison") + "/", get_pdfs=False,
-    )
-    groups.extend(comparison.groups)
-    comparison.crowd_movie_preview(comparison.cm_syll_select.value, "group", comparison.num_examples.value)
-
-    assert len(calls) == 3, calls
+    assert len(rendered) == 1, rendered
     shared = sorted(set(reference) - CHOSEN)
-    for front_end, settings in zip(("moseq2 analyze", "labeler", "comparison"), calls):
-        assert {k: settings[k] for k in shared} == {k: reference[k] for k in shared}, front_end
+    assert {k: rendered[0][k] for k in shared} == {k: reference[k] for k in shared}
 
 
-def test_the_crowd_movies_section_reaches_the_labeler_and_the_comparison_tool(project, rendered, tmp_path,
-                                                                             monkeypatch, displayed):
-    """The Analysis notebook's labeler and comparison tool render with the settings config.yaml's
-    ``crowd_movies`` section holds, as ``moseq2 analyze`` does."""
-    import ipywidgets
+def test_the_crowd_movies_section_reaches_moseq2_analyze(project, rendered):
+    """``moseq2 analyze`` renders with the settings config.yaml's ``crowd_movies`` section holds."""
+    from configs import edit_config
 
-    from moseq2_app.main import interactive_crowd_movie_comparison, label_syllables
-    from moseq2_app.util import update_config
-    from moseq2_app.viz import controller
-    from moseq2_app.viz.controller import CrowdMovieComparison
-
-    calls, groups = rendered
-    monkeypatch.setattr(controller, "get_video_info", lambda path: {"dims": (100, 100)})
-    with update_config(str(project / "config.yaml"), section="crowd_movies") as section:
+    with edit_config(project / "config.yaml", section="crowd_movies") as section:
         section.update({"max_examples": 7, "min_dur": 6})
 
-    label_syllables(str(project), max_syllables=3)
-    interactive_crowd_movie_comparison(str(project), str(tmp_path / "comparison"), get_pdfs=False)
-    tool = next(callback.__self__ for button in displayed.of_type(ipywidgets.Button)
-                for callback in button._click_handlers.callbacks
-                if isinstance(getattr(callback, "__self__", None), CrowdMovieComparison))
-    groups.extend(tool.groups)
-    tool.crowd_movie_preview(tool.cm_syll_select.value, "group", tool.num_examples.value)
+    _analyze_crowd_movies(project)
 
-    labeler, compared = calls[0], calls[-1]
-    assert (labeler["max_examples"], labeler["min_dur"]) == (7, 6)
-    assert compared["min_dur"] == 6
+    assert (rendered[-1]["max_examples"], rendered[-1]["min_dur"]) == (7, 6)
 
 
 @pytest.mark.parametrize("affinity", [True, False], ids=["affinity", "no-affinity"])
@@ -171,7 +122,7 @@ def test_crowd_movie_workers_follow_the_cpus_available_to_the_process(affinity, 
     affinity (macOS, Windows), the machine's count."""
     from moseq2_viz.options import CrowdMovieOptions
 
-    calls, _ = rendered
+    calls = rendered
     monkeypatch.setattr(os, "cpu_count", lambda: 64)
     if affinity:
         monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 5, 9}, raising=False)

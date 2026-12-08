@@ -31,7 +31,7 @@ the pipeline writes one format.
 
 ## Running the tests
 
-The suite runs the steps of both notebooks against a small fixture dataset,
+The suite runs the steps of the pipeline notebook against a small fixture dataset,
 and every step runs through the five packages under `packages/`, so it is the
 test for all six. With [uv](https://docs.astral.sh/uv/) installed, run it from
 a checkout of this repository:

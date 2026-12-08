@@ -44,6 +44,21 @@ class Analyzed:
     result: Any
 
 
+@dataclasses.dataclass(frozen=True)
+class ModelAnalysis:
+    """A project's model and the folder its analysis goes in (``conftest.analysis``)."""
+
+    project: Project
+    model: Path
+    #: The model's analysis folder (``moseq2_viz.project.analysis_folder``).
+    folder: Path
+
+    @property
+    def plots(self) -> Path:
+        """Where the analysis saves its figures (``moseq2_viz.project.PLOTS``)."""
+        return self.folder / "plots"
+
+
 def light_copy(folder, dest) -> Project:
     """A copy of the project in ``folder`` at ``dest``, its large files linked to the original's (module
     docstring)."""

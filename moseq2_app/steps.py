@@ -1,8 +1,6 @@
 """
-The notebook-only pipeline steps of moseq2-app.
+The flip notebook's training step.
 
-``render_syllable_movies`` renders the crowd movies the syllable labeler and the
-crowd-movie comparison tool show, through moseq2-viz's ``make_crowd_movies`` step.
 ``train_flip_classifier`` trains a flip classifier on the frames labeled in the
 Flip-Classifier-Training notebook, in the project the notebook works in, each
 session's cleaned as extraction cleans that recording, and saves it as the
@@ -14,64 +12,12 @@ is written beside it as ``<classifier>.yaml``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 from moseq2_app.flip.train import (create_training_dataset, default_classifier_path, notebook_project, save_classifier,
                                    session_cleaning, train_classifier, training_settings)
 from moseq2_common.records import check_inputs, start_record, write_record
-from moseq2_viz import steps as viz_steps
-from moseq2_viz.labels import index_project
-from moseq2_viz.options import CrowdMovieOptions
-
-
-def syllable_movie_options(opts: CrowdMovieOptions, syllables: Sequence[int]) -> CrowdMovieOptions:
-    """``opts`` set to render ``syllables``: one syllable, or the first n syllables (``range(n)``)."""
-    syllables = list(syllables)
-    if len(syllables) == 1:
-        return replace(opts, specific_syllable=syllables[0])
-    if syllables == list(range(len(syllables))):
-        return replace(opts, max_syllable=len(syllables), specific_syllable=None)
-    raise ValueError(f"Crowd movies are rendered for one syllable or for the first n syllables, "
-                     f"and {syllables} is neither. Pass one syllable, or range(n).")
-
-
-def index_inputs(index: dict) -> tuple[list[str], str, dict[str, str]]:
-    """What ``index`` (``moseq2_common.bookkeeping.session_index``) gives the analysis file layer
-    (``moseq2_viz.steps``): the extractions, the PC scores file, and each recording's group by uuid."""
-    files = index["files"]
-    return ([entry["path"][0] for entry in files], index.get("pca_path") or "",
-            {entry["uuid"]: entry["group"] for entry in files})
-
-
-def render_syllable_movies(model_path: str, index: dict, crowd_movie_dir: str, opts: CrowdMovieOptions, *,
-                           syllables: Sequence[int]) -> dict:
-    """
-    Write a crowd movie of each of ``syllables`` into ``crowd_movie_dir``.
-
-    ``syllables`` is one syllable, or the first n syllables (``range(n)``), in usage order
-    when ``opts.sort`` is set.
-
-    Args:
-    model_path (str): path to the trained model.
-    index (dict): the project's sessions (``moseq2_common.bookkeeping.session_index``).
-    crowd_movie_dir (str): folder the movies are written to.
-    opts (CrowdMovieOptions): the crowd-movie settings.
-    syllables (Sequence[int]): the syllables to render.
-
-    Returns:
-    (dict): the movies written, ``{"all": [...]}`` or one list per group or session.
-
-    The folder's record names the project ``index`` was read from, so each input carries its path in the project
-    and the movies are reused in a copy of it (``crowd_movies_out_of_date``).
-    """
-    extractions, scores, groups = index_inputs(index)
-    movie_opts = syllable_movie_options(opts, syllables)
-    inputs = [path for path in (model_path, scores, *extractions) if path]
-    record = start_record("make-crowd-movies", movie_opts, inputs, project=index_project(index))
-    return viz_steps.make_crowd_movies(model_path, extractions, scores, crowd_movie_dir, movie_opts, groups=groups,
-                                       record=record).movies
 
 
 @dataclass(frozen=True)

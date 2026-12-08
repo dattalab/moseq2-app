@@ -20,6 +20,14 @@ Flip - Widgets Module
    :undoc-members:
    :show-inheritance:
 
+Flip - Preview Module
+-------------------------------
+
+.. automodule:: moseq2_app.flip.preview
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 
 Module contents
 ---------------

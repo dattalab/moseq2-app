@@ -87,10 +87,10 @@ def flagged(found) -> dict:
 def todays_qc(project: Project):
     """What 1.x's QC cell (``validate_extractions``) computed on ``project``: the flags of each session, keyed
     by uuid, after the outlier test and the per-session tests, and the scalar table."""
-    from moseq2_app.gui.progress import get_session_paths
     from moseq2_app.roi import validation
+    from moseq2_app.roi.sessions import extraction_movies
 
-    paths = get_session_paths(str(project.folder), extracted=True)
+    paths = extraction_movies(str(project.folder))
     status = validation.make_session_status_dicts(paths)
     scalars = validation.get_scalar_df(paths)
     status = validation.get_scalar_anomaly_sessions(scalars, status)

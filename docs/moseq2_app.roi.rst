@@ -12,6 +12,14 @@ ROI - Controller Module
    :undoc-members:
    :show-inheritance:
 
+ROI - Sessions Module
+-------------------------------
+
+.. automodule:: moseq2_app.roi.sessions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 ROI - Validation Module
 ---------------------------------
 

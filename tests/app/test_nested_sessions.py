@@ -1,13 +1,14 @@
 """Projects whose sessions sit below group folders, and session folders that share a name.
 
 ``find_recordings`` (``moseq2_extract.recordings``) finds a project's
-recordings for the progress cell, the arena tool and extraction. The tests
-here follow what those cells do with what it finds:
+recordings for the arena tool and extraction. The tests here follow what
+those steps do with what it finds:
 
 - the notebook's Extract step, as the notebook ships it, takes every
   recording type the pipeline reads, ``.mkv`` included;
-- Extraction diagnostics and the preview cell find each recording's extraction
-  in its session folder in ``aggregate_results/``, however deep the recording is;
+- Extraction diagnostics and the flip notebook's preview find each recording's
+  extraction in its session folder in ``aggregate_results/``, however deep the
+  recording is;
 - a session is named in the notebook's lists by its folder's name, or by its
   folder's path below the project when two session folders share a name
   (``GroupA/mouse1`` and ``GroupB/mouse1``);
@@ -28,7 +29,7 @@ from cells import code_cell
 from moseq2_common.project import Project
 from commands import split_command
 from moseq2_common.slurm import job_settings_file
-from moseq2_app.gui.progress import get_session_paths
+from moseq2_app.roi.sessions import extraction_movies
 from moseq2_app.roi.controller import InteractiveExtractionViewer
 from moseq2_common.yaml import read_yaml, write_config, write_yaml
 from moseq2_extract.project import generate_config
@@ -203,8 +204,8 @@ def test_extractions_two_levels_down_are_listed(tmp_path):
         empty_session(root, where, extracted=True)
     empty_session(root, "GroupB/not_yet_extracted")
 
-    extracted = get_session_paths(str(root), extracted=True)
-    flipped = get_session_paths(str(root), extracted=True, flipped=True)
+    extracted = extraction_movies(str(root))
+    flipped = extraction_movies(str(root), flipped=True)
 
     assert extracted == {
         name: str(session_folder(root, where) / "results.mp4")
@@ -226,7 +227,7 @@ def test_an_extraction_whose_recording_was_removed_is_still_listed(tmp_path):
                                               "uuid": "u1"}}}, str(root / "moseq2-project.yaml"))
     removed.unlink()
 
-    assert get_session_paths(str(root), extracted=True) == {
+    assert extraction_movies(str(root)) == {
         "s0": str(session_folder(root, "s0") / "results.mp4"),
         "s1/depth.dat": str(session_folder(root, "s1") / "results.mp4"),
     }
@@ -279,21 +280,6 @@ def test_diagnostics_compares_every_extraction_in_a_grouped_project(tmp_path, ex
 
 
 # ------------------------------------------------------------ session folders sharing a name
-
-
-def test_the_progress_cell_names_shared_folder_names_by_their_path(tmp_path):
-    """A folder whose name no other session folder has is named by it; two
-    that share a name are named by their path below the project."""
-    root = tmp_path / "project"
-    a = empty_session(root, "GroupA/mouse1")
-    b = empty_session(root, "GroupB/mouse1")
-    solo = empty_session(root, "GroupB/mouse2")
-
-    assert get_session_paths(str(root)) == {
-        "GroupA/mouse1": str(a),
-        "GroupB/mouse1": str(b),
-        "mouse2": str(solo),
-    }
 
 
 def test_the_arena_tool_keeps_parameters_for_each_same_named_folder(grouped):

@@ -32,6 +32,10 @@ from extract_projects import small_project
 NOTEBOOK = "Flip-Classifier-Training-Notebook.ipynb"
 TRAINED = "flip_classifier_trained.pkl"
 
+#: The modules removed with the 1.x Extract-Modeling, Analysis and Apply notebooks.
+REMOVED_MODULES = ("moseq2_app.main", "moseq2_app.util", "moseq2_app.gui", "moseq2_app.stat", "moseq2_app.viz",
+                   "moseq2_app.scalars")
+
 
 def _code_cells():
     cells = json.loads((NOTEBOOKS / NOTEBOOK).read_text(encoding="utf-8"))["cells"]
@@ -100,6 +104,25 @@ def test_the_notebook_cells_name_no_paths():
     assert not [cell for cell in cells if "/path/to" in cell]
     train = next(cell for cell in cells if "train_flip_classifier(" in cell)
     assert "out_path=" in train, "the training cell does not say how to save a second classifier"
+
+
+def test_the_flip_notebook_calls_no_removed_function():
+    """Every name the notebook's cells import from MoSeq2 is in this version, and none comes from a module removed
+    with the 1.x notebooks: the preview cell imports ``preview_extractions`` from ``moseq2_app.flip.preview``."""
+    import ast
+    import importlib
+
+    imported = []
+    for cell in _code_cells():
+        for node in ast.walk(ast.parse(cell)):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("moseq2"):
+                imported += [(node.module, alias.name) for alias in node.names]
+
+    assert ("moseq2_app.flip.preview", "preview_extractions") in imported
+    for module, name in imported:
+        assert not any(module == removed or module.startswith(f"{removed}.") for removed in REMOVED_MODULES), (
+            f"the notebook imports {name} from {module}, which was removed")
+        assert hasattr(importlib.import_module(module), name), f"{module} has no {name}"
 
 
 def test_training_saves_to_the_projects_fixed_file(tmp_path, monkeypatch):
@@ -184,7 +207,7 @@ def test_applying_and_previewing_use_the_project(extracted_project, monkeypatch,
     import ipywidgets as widgets
 
     from moseq2_app.flip import widget as flip
-    from moseq2_app.main import preview_extractions
+    from moseq2_app.flip.preview import preview_extractions
 
     root = extracted_project.folder
     used = []
@@ -210,7 +233,7 @@ def test_applying_and_previewing_use_the_project(extracted_project, monkeypatch,
 
 def test_outside_a_project_the_notebook_says_how_to_start_one(tmp_path, monkeypatch):
     from moseq2_app.flip.widget import FlipClassifierWidget
-    from moseq2_app.main import preview_extractions
+    from moseq2_app.flip.preview import preview_extractions
     from moseq2_app.steps import train_flip_classifier
 
     index = _labels(tmp_path)

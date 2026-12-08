@@ -12,11 +12,21 @@ Each step lives in a module of its own here (``_STEPS``), imported when its
 function is first asked for, so importing this package imports no step.
 ``_widget`` holds what every step's GUI shares, ``_state`` the GUIs open on each
 project, and ``static/`` their scripts and styles.
+
+``setup``, ``extract``, ``diagnostics`` and ``analysis`` are each the name of
+both a step's function and its module. Importing a module binds it in its
+package under its name, so the package's class (``_StepsPackage``) binds the
+function in its place: each step's name here is its function, whether the
+module or the name was imported first. The module itself is
+``importlib.import_module("moseq2_app.notebook.<module>")``, and
+``from moseq2_app.notebook.<module> import <name>`` imports from it.
 """
 
 from __future__ import annotations
 
 import importlib
+import sys
+import types
 
 #: Each step's function and the module defining it.
 _STEPS = {
@@ -38,6 +48,19 @@ def __getattr__(name: str):
     if name not in _STEPS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     function = getattr(importlib.import_module(f"{__name__}.{_STEPS[name]}"), name)
-    # importing the module bound its name here; a step's function and module may share it
     globals()[name] = function
     return function
+
+
+class _StepsPackage(types.ModuleType):
+    """This package, whose step names stay bound to the steps' functions when their modules are imported."""
+
+    def __setattr__(self, name: str, value) -> None:
+        # the import system binds a module it imported in its package under its name
+        if (isinstance(value, types.ModuleType) and _STEPS.get(name) == name
+                and value.__name__ == f"{self.__name__}.{name}"):
+            value = getattr(value, name)
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _StepsPackage

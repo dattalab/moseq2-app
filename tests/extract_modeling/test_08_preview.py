@@ -1,13 +1,13 @@
-"""Cell 8: watch the extracted movies.
+"""The extraction preview: watch the extracted movies.
 
-    from moseq2_app.main import preview_extractions
+    from moseq2_app.flip.preview import preview_extractions
 
-    preview_extractions(progress_paths['base_dir'])
+    preview_extractions(flipped=True)
 
-The second review cell, and the one a user actually looks at. Cell 7 says
-which recordings are worth checking; this one plays them. It offers a
-dropdown of every extracted recording, and choosing one renders the movie
-with a playback-speed slider above it.
+The flip notebook's last cell plays the movies flip correction wrote, and
+``preview_extractions`` without ``flipped`` plays the extraction movies. It
+offers a dropdown of every extracted recording, and choosing one renders the
+movie with a playback-speed slider above it.
 
 The movie is not served from disk. ``get_extraction`` reads the whole mp4,
 base64-encodes it, and writes it into the ``src`` of an HTML ``<video>``
@@ -29,7 +29,7 @@ import ipywidgets as widgets
 import pytest
 from bokeh.models import Div, Slider
 
-from moseq2_app.main import preview_extractions
+from moseq2_app.flip.preview import preview_extractions
 from moseq2_app.roi.controller import InteractiveExtractionViewer
 
 from test_05_arena_mask import RECORDINGS
@@ -117,11 +117,11 @@ def test_the_speed_control_covers_slow_motion_and_fast(extracted, shown):
 
 
 def test_asking_for_flipped_movies_offers_none(extracted, displayed):
-    """7. The flipped movies are written by a later cell that has not run.
+    """7. The flipped movies are written by flip correction, which has not run.
 
-    ``preview_extractions`` takes a ``flipped`` argument the notebook does not
-    pass. Asking for them in a project without them leaves the selector empty
-    rather than falling back to the ordinary movies.
+    The flip notebook's preview cell asks for the flipped movies. In a project
+    without them the selector is empty rather than falling back to the
+    ordinary movies.
     """
     preview_extractions(str(extracted), flipped=True)
     assert dict(displayed.one(widgets.Dropdown).options) == {}

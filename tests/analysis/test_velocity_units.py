@@ -3,7 +3,7 @@
 Extraction's ``velocity_2d_mm`` and ``velocity_3d_mm`` are how far the
 mouse's centroid moved since the previous frame, in millimetres: a
 distance per frame, not per second. Nothing between extraction and the
-analysis notebook rescales them, so a label beside one of these numbers
+analysis rescales them, so a label beside one of these numbers
 has to say mm/frame. The one place the pipeline shows a speed per second
 is the fingerprint, which multiplies by 30 and says so in its heading.
 
@@ -17,8 +17,6 @@ import re
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-import pytest
 
 import moseq2_app
 import moseq2_extract
@@ -87,80 +85,3 @@ def test_no_velocity_label_says_per_second_unless_it_rescales():
                 if PER_SECOND.search(line):
                     found.append(f"{path}:{number}: {line.strip()}")
     assert found == []
-
-
-def table_rows(div):
-    """The row labels and values of the HTML table ``DataFrame.to_html`` wrote into a div."""
-    rows = re.findall(r"<tr>\s*<th>(.*?)</th>\s*<td>(.*?)</td>\s*</tr>", div, flags=re.S)
-    return pd.Series({label: value for label, value in rows})
-
-
-@pytest.fixture(scope="module")
-def comparison(analysis, sorted_index, monkeypatch_module, tmp_path_factory):
-    """The crowd-movie comparison, built on the analysis bundle, with its movies stubbed.
-
-    Its syllable tables come from the real ``get_session_mean_syllable_info_df``;
-    only the crowd movies (slow to render, and not what is tested here) are
-    replaced by an empty file of known size.
-    """
-    import moseq2_viz.helpers.wrappers as viz_wrappers
-    from moseq2_app.viz import controller
-    from moseq2_common.bookkeeping import session_index
-    from moseq2_app.viz.controller import CrowdMovieComparison
-
-    movie = tmp_path_factory.mktemp("crowd_movies") / "movie.mp4"
-    movie.write_bytes(b"")
-
-    obj = CrowdMovieComparison.__new__(CrowdMovieComparison)
-    obj.sorted_index = sorted_index
-    obj.model_path = str(analysis.model)
-    obj.index = session_index(analysis.project)
-    obj.crowd_movie_settings = {}
-    obj.output_dir = str(movie.parent)
-    obj.cm_choices = {'separate_by': 'groups'}
-    obj.get_pdfs = False
-    obj.max_sylls = 5
-    obj.syll_info = {i: {"label": f"s{i}", "desc": "", "crowd_movie_path": "", "group_info": {}}
-                     for i in range(obj.max_sylls)}
-    obj.session_dict = {i: {"session_info": {}} for i in range(obj.max_sylls)}
-    obj.get_session_mean_syllable_info_df()
-
-    monkeypatch_module.setattr(viz_wrappers, "make_crowd_movies_wrapper",
-                               lambda *args, **kwargs: {g: [str(movie)] for g in obj.groups})
-    monkeypatch_module.setattr(controller, "get_video_info", lambda path: {"dims": (100, 100)})
-    return obj
-
-
-@pytest.fixture(scope="module")
-def monkeypatch_module():
-    with pytest.MonkeyPatch.context() as mp:
-        yield mp
-
-
-def test_crowd_movie_comparison_shows_each_groups_velocity_in_mm_per_frame(comparison):
-    """The table beside each group's crowd movie.
-
-    The value is the group's mean over sessions of each session's mean
-    per-frame velocity during the syllable, unscaled, and its row says
-    mm/frame.
-    """
-    import ipywidgets as widgets
-
-    syllable = 0
-    comparison.cm_sources_dropdown = widgets.Dropdown(options=["group"], value="group")
-    comparison.cm_syll_select = widgets.Dropdown(options=[f"{syllable} - s{syllable}"])
-    grouped = comparison.group_syll_info[syllable]["group_info"]
-    for group in grouped:
-        grouped[group]["pdf"] = None
-
-    divs, _ = comparison.generate_crowd_movie_divs(grouped)
-
-    expected = comparison.group_df[comparison.group_df["syllable"] == syllable].set_index("group")
-    assert len(divs) == len(comparison.groups) > 0
-    for group, div in zip(comparison.groups, divs):
-        table = table_rows(div)
-        for label, column in (("2D velocity (mm/frame)", "velocity_2d_mm_mean"),
-                              ("3D velocity (mm/frame)", "velocity_3d_mm_mean")):
-            assert label in table.index, f"{group}: rows are {list(table.index)}"
-            assert float(table[label]) == pytest.approx(expected.loc[group, column], rel=1e-5)
-        assert not any("mm/s" in row for row in table.index), list(table.index)

@@ -175,9 +175,9 @@ def test_a_recording_without_metadata_gets_one_subject_name_on_both_front_ends(t
     folder = root / RECORDINGS[0]
     before = listing(folder)
     if front_end == "notebook":
-        from moseq2_app.util import update_config
+        from configs import edit_config
 
-        with update_config(str(root / "config.yaml"), section="extract") as extract:
+        with edit_config(str(root / "config.yaml"), section="extract") as extract:
             extract["num_frames"] = 30
         extract_in_the_gui(root)
     else:
@@ -200,16 +200,16 @@ def notebook_chain(tmp_path_factory, raw_sessions):
     """
     import panel as pn
 
-    from moseq2_app.gui.progress import get_session_paths
     from moseq2_app.notebook import diagnostics
+    from moseq2_app.roi.sessions import extraction_movies
     from moseq2_app.roi.widget import ArenaMaskWidget
-    from moseq2_app.util import update_config
 
+    from configs import edit_config
     from widgets import buttons_of, click
 
     root = new_project(tmp_path_factory.mktemp("chain") / "project", raw_sessions)
     before = {name: listing(root / name) for name in RECORDINGS}
-    with update_config(str(root / "config.yaml"), section="extract") as extract:
+    with edit_config(str(root / "config.yaml"), section="extract") as extract:
         extract["num_frames"] = 60
 
     pn.extension()
@@ -221,7 +221,7 @@ def notebook_chain(tmp_path_factory, raw_sessions):
     extract_in_the_gui(root)
     with working_in(root):
         assert diagnostics().problem == {}
-    previews = get_session_paths(str(root), extracted=True)
+    previews = extraction_movies(str(root))
     ok(moseq2_cli(), "extract", KEY, "--num-frames", 30, cwd=root)
     return {"root": root, "before": before, "previews": previews}
 

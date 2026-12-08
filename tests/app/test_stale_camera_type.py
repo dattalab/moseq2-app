@@ -25,12 +25,11 @@ import pytest
 from click.testing import CliRunner
 
 import moseq2_extract.helpers.wrappers as extract_wrappers
-import moseq2_app.util as app_util
 from moseq2_app.cli import cli
-from moseq2_app.util import update_config
 from moseq2_extract.project import generate_config
 
 from cells import NOTEBOOKS
+from configs import edit_config
 from fixtures import fetch_azure_mkv, fetch_raw_sessions
 
 AZURE = {"bg_roi_weights": [10, 0.1, 1], "pixel_format": "gray16be", "movie_dtype": ">u2"}
@@ -64,7 +63,7 @@ def project_as_145_left_it(root, camera_type, recording="azure-mkv"):
         recording = session / "depth.avi"
     config = root / "config.yaml"
     generate_config(str(config), "azure" if recording.suffix == ".mkv" else "k2", overwrite=True)
-    with update_config(str(config)) as c:
+    with edit_config(config) as c:
         c["camera_type"] = camera_type
     return recording
 
@@ -217,15 +216,8 @@ def test_pca_trains_with_the_filters_config_yaml_holds(tmp_path, capsys, run_pca
     assert camera_lines("\n".join(line["text"] for line in reported)) == []
 
 
-def test_the_notebook_no_longer_infers_the_camera_for_pca():
-    """The camera's filters are config.yaml's, written by generate_config: nothing decides them at run time.
-
-    ``camera_for_pca`` is left only as the name a 1.5 notebook imports, which stops it, and no notebook
-    cell uses it.
-    """
-    from moseq2_common.project import OutdatedNotebookError
-
-    with pytest.raises(OutdatedNotebookError, match="camera_for_pca"):
-        app_util.camera_for_pca
+def test_no_notebook_infers_the_camera_for_pca():
+    """The camera's filters are config.yaml's, written by generate_config: nothing decides them at run time,
+    and no notebook cell calls 1.5's ``camera_for_pca``."""
     for notebook in NOTEBOOKS.glob("*.ipynb"):
         assert "camera_for_pca" not in notebook.read_text(encoding="utf-8"), notebook.name

@@ -20,12 +20,12 @@ import shutil
 import pytest
 
 import moseq2_extract.steps as extract_steps
-from moseq2_app.util import update_config
 from moseq2_common.project import Project
 from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
 from moseq2_common.yaml import read_yaml
 
+from configs import edit_config
 from widgets import buttons_of, click
 
 
@@ -82,7 +82,7 @@ def test_config_yaml_changes_after_the_tool_reach_extraction(project, monkeypatc
     click(buttons_of(widget.view)["Save session parameters"])
 
     classifier = f"{raw_sessions}/flip_classifier_k2_c57_10to13weeks.npz"
-    with update_config(str(project / "config.yaml"), section="extract") as config:
+    with edit_config(str(project / "config.yaml"), section="extract") as config:
         config["flip_classifier"] = classifier
         config["frame_trim"] = [100, 0]
         config["crop_size"] = [120, 120]
@@ -132,7 +132,7 @@ def _save_then_change_config(project, raw_sessions, settings):
     widget = open_arena_tool(project)
     click(buttons_of(widget.view)["Save session parameters"])
     saved = read_yaml(str(project / "session_config.yaml"))["saline_example_0/depth.avi"]
-    with update_config(str(project / "config.yaml"), section="extract") as config:
+    with edit_config(str(project / "config.yaml"), section="extract") as config:
         config.update(settings)
     return saved, open_arena_tool(project)
 
@@ -264,7 +264,7 @@ def test_background_is_the_same_whether_the_arena_tool_ran_first(project, tmp_pa
     import h5py
     import numpy as np
 
-    with update_config(str(project / "config.yaml"), section="extract") as config:
+    with edit_config(str(project / "config.yaml"), section="extract") as config:
         config["flip_classifier"] = f"{raw_sessions}/flip_classifier_k2_c57_10to13weeks.npz"
         config["num_frames"] = 50
     untouched = tmp_path / "untouched"

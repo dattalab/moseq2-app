@@ -1,16 +1,14 @@
 """Fixtures shared by the whole suite.
 
-The extraction and modeling notebook is a pipeline: each cell consumes the
-directory tree the previous cell wrote. Running that pipeline once per test
-is unaffordable, and running all of it inside a single fixture turns any
-mid-pipeline break into an error reported against whichever test happened to
-ask for it first.
+The pipeline notebook's steps are a pipeline: each consumes the directory tree
+the previous step wrote. Running that pipeline once per test is unaffordable,
+and running all of it inside a single fixture turns any mid-pipeline break into
+an error reported against whichever test happened to ask for it first.
 
-So each cell gets its own session-scoped fixture that depends on the previous
-cell's. The work happens once, and a failure inside one of them errors that
-cell's test and everything downstream, which is the right signal: the pipeline
-stopped there. Those fixtures are added as their cells are written. This file
-holds what every cell needs.
+So each step gets its own session-scoped fixture that depends on the previous
+step's. The work happens once, and a failure inside one of them errors that
+step's test and everything downstream, which is the right signal: the pipeline
+stopped there. This file holds what every step needs.
 """
 
 from __future__ import annotations
@@ -47,12 +45,12 @@ def analysis_bundle():
 
 @pytest.fixture(scope="session")
 def analysis_project(tmp_path_factory, analysis_bundle):
-    """A writable copy of the finished project the analysis notebook opens.
+    """A writable copy of a finished project, for the tests of the analysis.
 
-    This is where the analysis notebook's user starts, and it is a different
-    starting point from ``project``: twenty sessions aggregated, decomposed
-    and modeled, rather than four recordings and nothing else. The extraction
-    and modeling notebook produced it, so the suite reads it rather than
+    This is where the analysis starts, and it is a different starting point
+    from ``project``: twenty sessions extracted, decomposed and modeled,
+    rather than four recordings and nothing else. The 1.5.0 extraction and
+    modeling notebook produced it, so the suite reads it rather than
     building it. Eighty seconds of mouse yields syllables that are noise, and
     the dendrogram, the transition matrix and the group comparisons are only
     worth testing against syllables that are not.
@@ -60,7 +58,7 @@ def analysis_project(tmp_path_factory, analysis_bundle):
     The bundle is a project 1.5.0 made; ``project_1_6_from_bundle`` lays the
     copy out as a 1.6 project, whose ``moseq2-project.yaml`` holds every path
     relative to the project folder, so the copy works wherever it landed.
-    The analysis cells write into it.
+    The tests of the analysis write into it.
     """
     from fixtures import project_1_6_from_bundle
 
@@ -93,17 +91,23 @@ def analysis_started(analysis_project):
 
 
 @pytest.fixture(scope="session")
-def analysis(analysis_started):
-    """Cell 2: the model the notebook analyses, and the folder its analysis goes in.
+def analysis(analysis_project):
+    """The model the analysis reads, and the folder its analysis goes in.
 
-    The project's current model, as the extraction and modeling notebook left
-    it. Everything the analysis notebook produces afterwards belongs to that
-    model: the figures, the crowd movies, the syllable labels and the
-    dataframes, all inside its analysis folder.
+    The project's model (``moseq2_viz.project.model_file``), as the extraction
+    and modeling notebook left it, and its analysis folder beside it, named
+    after it (``moseq2_viz.project.analysis_folder``). Everything the analysis
+    produces belongs to that model: the figures, the crowd movies, the syllable
+    names and the tables, all inside its analysis folder.
     """
-    from moseq2_app.util import choose_model
+    from analysis_projects import ModelAnalysis
+    from moseq2_common.project import Project
+    from moseq2_viz.project import analysis_folder, model_file
 
-    return choose_model(str(analysis_started.folder))
+    project = Project.at(analysis_project)
+    folder = analysis_folder(project)
+    folder.mkdir(parents=True, exist_ok=True)
+    return ModelAnalysis(project=project, model=model_file(project), folder=folder)
 
 
 @pytest.fixture(scope="session")
@@ -209,33 +213,19 @@ def stats_df(made_df):
     return pd.read_parquet(made_df.stats_file)
 
 
-#: What cell 9 asks for. ``max_syllables=None`` makes the cell work out how
-#: many syllables are worth looking at instead of being told. How the crowd
-#: movies are made is config.yaml's ``crowd_movies`` section.
-LABELLING = {
-    "max_syllables": None,
-    "n_explained": 99,
-}
-
-
 @pytest.fixture(scope="session")
-def labeled(analysis):
-    """Cell 9: build a crowd movie for every syllable, and open the labeller.
+def covered(analysis):
+    """How many syllables the analysis looks at: the most used ones, which label 99% of the frames the model
+    labels (``moseq2_viz.project.covering``), as the Analysis step counts them.
 
-    Up to here a syllable is a number. This is the cell that makes it
-    something a person can look at: for each one, a movie of twenty
-    instances of it played together, so that what the mouse is doing
-    during that syllable is visible rather than inferred from scalars.
-
-    Generating those movies is the longest step in the notebook. It runs
-    once, and the cells after it read what it wrote.
-
-    Returns the number of syllables the cell settled on, which cells 10,
-    11, 12 and 14 all take as their ``max_syllables``.
+    A model fitted with a hundred states uses some of them for a handful of
+    frames. The transition matrices and the dendrogram take this as their
+    ``max_syllables``, so they cover the syllables worth looking at.
     """
-    from moseq2_app.main import label_syllables
+    from moseq2_viz.model.util import parse_model_results
+    from moseq2_viz.project import covering
 
-    return label_syllables(str(analysis.project.folder), **LABELLING)
+    return covering(list(parse_model_results(str(analysis.model))["labels"]))
 
 
 #: How cell 12 normalises its transition matrices: every entry is the share
@@ -244,7 +234,7 @@ TRANSITION_NORMALIZE = "bigram"
 
 
 @pytest.fixture(scope="session")
-def transitions(analysis, labeled):
+def transitions(analysis, covered):
     """Cell 12's computing half: a matrix and a usage count per group.
 
     Usage says how often a syllable happens; a transition matrix says
@@ -266,7 +256,7 @@ def transitions(analysis, labeled):
     label_group, uuids = get_trans_graph_groups(model_data, index, str(analysis.model))
     group = sorted({g for g in label_group if g is not None})
     trans_mats, usages = get_group_trans_mats(
-        model_data["labels"], label_group, group, labeled, normalize=TRANSITION_NORMALIZE
+        model_data["labels"], label_group, group, covered, normalize=TRANSITION_NORMALIZE
     )
     return {
         "group": group,
@@ -371,50 +361,46 @@ def flipped(project, configured, raw_sessions):
     so the chain points the config at that copy and reaches the same state
     offline. Whether the download itself works is cell 4's own network test.
     """
-    from moseq2_app.util import update_config
+    from configs import edit_config
 
     classifier = raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz"
-    with update_config(str(configured), section="extract") as config:
+    with edit_config(configured, section="extract") as config:
         config["flip_classifier"] = str(classifier)
     return classifier
 
 
+#: The group the chain gives the recordings whose name holds each text: the two conditions the fixture
+#: recordings come from.
+CONDITIONS = {"saline": "saline", "amphetamine": "amph"}
+
+
 @pytest.fixture(scope="session")
 def grouped(project, aggregated):
-    """Cell 10: label each recording with the condition it belongs to.
+    """Assign groups: put each recording in the condition it belongs to.
 
     Until this runs every recording is in group ``default`` and a group
-    comparison compares the experiment against itself. The cell shows an
-    editable table; a user selects rows, types a name, sets it, and saves the
-    groups into config.yaml. The chain does the same for the two conditions
-    the fixture recordings come from.
+    comparison compares the experiment against itself. The chain runs
+    ``moseq2 assign-groups --matching TEXT GROUP`` in the project folder once
+    per condition, which saves each recording's group in config.yaml's
+    ``groups``.
 
     Returns the project folder.
     """
-    from moseq2_app.main import interactive_group_setting
+    from click.testing import CliRunner
 
-    widget = interactive_group_setting(str(project))
-    for prefix, group in (("saline", "saline"), ("amphetamine", "amph")):
-        table = widget.qgrid_widget.get_changed_df()
-        widget.qgrid_widget.change_selection(
-            [i for i, name in zip(table.index, table["SessionName"]) if name.startswith(prefix)]
-        )
-        widget.group_input.value = group
-        widget.save_button.click()
-    widget.save_groups_button.click()
+    from moseq2_app.cli import cli
+
+    before = os.getcwd()
+    os.chdir(project)
+    try:
+        for text, group in CONDITIONS.items():
+            result = CliRunner().invoke(cli, ["assign-groups", "--matching", text, group], prog_name="moseq2")
+            if result.exit_code != 0:
+                raise RuntimeError(f"`moseq2 assign-groups --matching {text} {group}` exited {result.exit_code}: "
+                                   f"{result.output}") from result.exception
+    finally:
+        os.chdir(before)
     return project
-
-
-@pytest.fixture(scope="session")
-def scalar_viewer(grouped):
-    """Cell 11: the scalar summary, and the viewer cell 12 reads out of it.
-
-    Reading every recording's scalars takes a moment, and the viewer is
-    immutable once built, so the whole suite shares one.
-    """
-    from moseq2_app.main import interactive_scalar_summary
-
-    return interactive_scalar_summary(str(grouped))
 
 
 def _pressed(project, step, **settings):
@@ -502,9 +488,9 @@ def model_settings(project, configured, changepoints):
 
     Nothing is computed here. Returns the project folder.
     """
-    from moseq2_app.util import update_config
+    from configs import edit_config
 
-    with update_config(str(configured), section="model") as config:
+    with edit_config(configured, section="model") as config:
         config.update(MODEL_SETTINGS)
     return project
 

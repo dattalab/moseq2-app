@@ -1,9 +1,8 @@
 """Reach the widgets moseq2-app builds.
 
-Most of the notebook's interactive entry points hand their widgets to
-IPython's ``display()`` and return something else: ``interactive_syllable_stats``
-and ``show_dendrogram`` return ``None``, ``label_syllables`` returns an integer.
-The widget objects are otherwise unreachable from a test.
+The flip notebook's preview hands its widgets to IPython's ``display()`` and
+returns ``None`` (``moseq2_app.flip.preview.preview_extractions``), so the
+widget objects are otherwise unreachable from a test.
 
 ``capture_display`` replaces ``display`` in every module that imported it with
 a recorder that keeps each argument and returns ``None``, which is what the
@@ -18,10 +17,7 @@ import importlib
 #: bound at import time, so patching ``IPython.display`` is not enough: each
 #: module holds its own reference to the function.
 DISPLAY_IMPORTERS = (
-    "moseq2_app.main",
-    "moseq2_app.gui.wrappers",
-    "moseq2_app.viz.view",
-    "moseq2_app.viz.controller",
+    "moseq2_app.flip.preview",
     "moseq2_app.roi.view",
 )
 

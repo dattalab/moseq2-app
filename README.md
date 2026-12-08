@@ -48,12 +48,7 @@ how.
 
 Verified on Linux; macOS and Windows support is being verified.
 
-**The notebooks are not part of the package.** Download the two that make up
-the pipeline and put them in the parent directory of your data, which is what
-lets the interactive video widgets load:
-
-- [MoSeq2-Extract-Modeling-Notebook.ipynb](https://raw.githubusercontent.com/dattalab/moseq2-app/release/notebooks/MoSeq2-Extract-Modeling-Notebook.ipynb)
-- [MoSeq2-Analysis-Visualization-Notebook.ipynb](https://raw.githubusercontent.com/dattalab/moseq2-app/release/notebooks/MoSeq2-Analysis-Visualization-Notebook.ipynb)
+Then open the [MoSeq2 pipeline notebook](https://github.com/dattalab/moseq2-app/blob/release/notebooks/MoSeq2-Pipeline.ipynb), which takes you through every step from recordings to syllables to comparing your groups.
 
 ### **[The installation guide](https://github.com/dattalab/moseq2-app/wiki/MoSeq2-Installation) carries the whole procedure, including how to launch Jupyter so the notebooks' video widgets work.**
 

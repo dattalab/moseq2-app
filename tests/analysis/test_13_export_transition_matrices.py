@@ -69,7 +69,7 @@ def test_each_group_gets_a_matrix_and_a_count_file(exported, transitions, analys
         assert f"{group_name}_syllable_counts.csv" in names
 
 
-def test_the_matrix_comes_back_exactly(exported, transitions, labeled):
+def test_the_matrix_comes_back_exactly(exported, transitions, covered):
     """2. Full precision, so the export is the result rather than a view.
 
     ``np.savetxt`` defaults to eighteen significant digits, which is more
@@ -80,30 +80,30 @@ def test_the_matrix_comes_back_exactly(exported, transitions, labeled):
         path = next(p for p in exported if p.name.startswith(f"{group_name}_bigram"))
         back = np.loadtxt(path, delimiter=",")
 
-        assert back.shape == (labeled, labeled)
+        assert back.shape == (covered, covered)
         np.testing.assert_array_equal(back, matrix)
 
 
-def test_the_matrix_carries_no_labels_so_position_is_the_syllable(exported, labeled):
+def test_the_matrix_carries_no_labels_so_position_is_the_syllable(exported, covered):
     """3. How a reader knows which syllable a row is.
 
     There is no header and no index column: row *i* is syllable *i*,
-    numbered the way cell 9 numbered them. A reader who sorts the file or
+    numbered by usage, most used first. A reader who sorts the file or
     drops a row has silently renamed every syllable after it.
     """
     path = next(p for p in exported if "transition_matrix" in p.name)
     rows = path.read_text().splitlines()
 
-    assert len(rows) == labeled, "the file has a header or a trailing row"
+    assert len(rows) == covered, "the file has a header or a trailing row"
     assert not rows[0].startswith("#")
-    assert len(rows[0].split(",")) == labeled
+    assert len(rows[0].split(",")) == covered
 
 
-def test_the_counts_cover_every_syllable_being_analysed(exported, transitions, labeled):
+def test_the_counts_cover_every_syllable_being_analysed(exported, transitions, covered):
     """4. One row per syllable, as id and count.
 
-    These are the numbers cell 14 scales its graph nodes by, so a reader
-    reproducing that figure outside the notebook needs all of them.
+    These are the numbers the transition graph scales its nodes by, so a reader
+    reproducing that figure outside MoSeq2 needs all of them.
     """
     for group_name, usage in zip(transitions["group"], transitions["usages"]):
         path = next(p for p in exported if p.name == f"{group_name}_syllable_counts.csv")
@@ -111,10 +111,10 @@ def test_the_counts_cover_every_syllable_being_analysed(exported, transitions, l
 
         assert back.ndim == 2 and back.shape[1] == 2, f"{path.name} is {back.shape}"
         ids = back[:, 0].astype(int)
-        assert set(range(labeled)) <= set(ids), f"{path.name} is missing syllables"
+        assert set(range(covered)) <= set(ids), f"{path.name} is missing syllables"
 
         counts = dict(zip(ids, back[:, 1]))
-        for syllable in range(labeled):
+        for syllable in range(covered):
             assert counts[syllable] == usage[syllable]
 
 
