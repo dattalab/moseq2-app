@@ -39,9 +39,9 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
+from moseq2_common.clock import time_of_day
 from moseq2_common.project import Project, StepStatus, check_not_old
 
 __all__ = ["STEPS", "analysis_status", "fit_running_text", "gui_labels", "project_status", "step_status"]
@@ -104,25 +104,14 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def _clock(text) -> str:
-    """An ISO time as a status says it: ``14:05`` today, ``2026-12-06 at 14:05`` on another day."""
-    try:
-        when = datetime.fromisoformat(str(text))
-    except (TypeError, ValueError):
-        return str(text)
-    if when.tzinfo is not None:
-        when = when.astimezone()
-    return f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when:%Y-%m-%d} at {when:%H:%M}"
-
-
 def fit_running_text(run) -> str:
     """What Fit model's status says while ``run`` (a live ``moseq2_model.project.FitRun``) is queued or running
     (W43)."""
     if run.state == "queued":
-        return QUEUED.format(when=_clock(run.started))
+        return QUEUED.format(when=time_of_day(run.started))
     where = " on the cluster" if run.job_id else ""
     total = run.total if run.total is not None else "?"
-    return (LABELLING if getattr(run, "labelling", False) else FITTING).format(done=run.done or 0, total=total, when=_clock(run.started), where=where)
+    return (LABELLING if getattr(run, "labelling", False) else FITTING).format(done=run.done or 0, total=total, when=time_of_day(run.started), where=where)
 
 
 # ------------------------------------------------------------------------------- the steps with a status line

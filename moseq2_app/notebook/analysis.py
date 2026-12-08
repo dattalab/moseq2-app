@@ -47,13 +47,13 @@ import io
 import os
 import struct
 from collections.abc import Mapping
-from datetime import datetime
 from pathlib import Path
 
 import traitlets
 
 from moseq2_app.notebook._widget import _LineReporter, _NoBar, RunningStep, session_labels, static_text
 from moseq2_common import capture
+from moseq2_common.clock import time_of_day
 from moseq2_common.project import Project
 from moseq2_common.report import reporting
 from moseq2_viz.project import GROUP_CHART, NAMES_FILE, PARTS, SKIPPED, WROTE
@@ -127,19 +127,11 @@ def _whole(path: Path) -> bool:
     return indexed
 
 
-def _when(iso: str) -> str:
-    """An ISO time as W50 says it: ``2026-11-01 at 10:00``."""
-    when = datetime.fromisoformat(str(iso))
-    if when.tzinfo is not None:
-        when = when.astimezone()
-    return f"{when:%Y-%m-%d} at {when:%H:%M}"
-
-
 def _earlier(info: Mapping) -> dict:
     """W50's decision for names saved for another fit, described by ``info`` (``count``, ``fitted``)."""
     n = int(info.get("count") or 0)
     if info.get("fitted"):
-        when = _when(info["fitted"])
+        when = time_of_day(info["fitted"], at=True)
         text = EARLIER_ONE.format(when=when) if n == 1 else EARLIER_TEXT.format(n=n, when=when)
     else:
         text = OTHER_ONE if n == 1 else OTHER_TEXT.format(n=n)

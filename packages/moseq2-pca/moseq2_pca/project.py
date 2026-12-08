@@ -72,7 +72,6 @@ import io
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from datetime import datetime
 from os.path import abspath
 from pathlib import Path
 
@@ -81,6 +80,7 @@ import numpy as np
 
 from moseq2_common import capture, records, report
 from moseq2_common.changepoints import read_changepoints
+from moseq2_common.clock import time_of_day
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
 from moseq2_common.errors import StepStopped
@@ -661,11 +661,6 @@ def _included(project: Project) -> list[tuple[str, str]]:
         return []
 
 
-def _when(record: Mapping) -> str:
-    ended = datetime.fromisoformat(str(record["ended"]))
-    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
-
-
 def _were(keys: Sequence[str], label: Callable[[str], str]) -> str:
     return f"{', '.join(label(key) for key in keys)} {'was' if len(keys) == 1 else 'were'}"
 
@@ -735,7 +730,8 @@ def _train_status(project: Project, label) -> StepStatus:
             why = f"its settings changed since it was trained ({', '.join(changed)})."
     if why is not None:
         return StepStatus("stale", f"Out of date: {why}")
-    return StepStatus("current", CURRENT_TRAINED.format(n=len(record["notes"]["sessions"]), when=_when(record)))
+    return StepStatus("current", CURRENT_TRAINED.format(n=len(record["notes"]["sessions"]),
+                                                        when=time_of_day(record["ended"])))
 
 
 def _adopted_status(project: Project, named: TrainedModel, record: Mapping, trained_settings: Mapping) -> StepStatus:
@@ -752,7 +748,8 @@ def _adopted_status(project: Project, named: TrainedModel, record: Mapping, trai
     changed = _settings_changed(project, trained_settings)
     if changed:
         return StepStatus("stale", f"Out of date: its settings changed since it was copied ({', '.join(changed)}).")
-    return StepStatus("current", CURRENT_ADOPTED.format(project=project_of(source), when=_when(record)))
+    return StepStatus("current", CURRENT_ADOPTED.format(project=project_of(source),
+                                                        when=time_of_day(record["ended"])))
 
 
 def _scores_status(project: Project, label) -> StepStatus:
@@ -775,7 +772,8 @@ def _scores_status(project: Project, label) -> StepStatus:
         why = _sessions_changed(record, project, _included(project), "they were computed", label)
         if why is not None:
             return StepStatus("stale", f"Out of date: {why}")
-    return StepStatus("current", CURRENT_SCORES.format(n=len(made[-1]["notes"]["sessions"]), when=_when(made[-1])))
+    return StepStatus("current", CURRENT_SCORES.format(n=len(made[-1]["notes"]["sessions"]),
+                                                       when=time_of_day(made[-1]["ended"])))
 
 
 def status(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> StepStatus:

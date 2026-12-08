@@ -336,8 +336,8 @@ def test_names_from_an_earlier_fit_ask_before_clearing(project, in_folder, fit_u
 
     assert widget.decision == {
         "title": EARLIER_TITLE,
-        "text": "2 syllables have names you gave them for the model fitted 2026-11-01 at 10:00. The model was fitted "
-                "again since then, so each number may now be a different movement.",
+        "text": "2 syllables have names you gave them for the model fitted on 2026-11-01 at 10:00 am. The model was "
+                "fitted again since then, so each number may now be a different movement.",
         "choices": [{"action": "clear_names", "label": CLEAR}, {"action": "not_now", "label": NOT_NOW}]}
     assert (widget.labeler, widget.names) == (False, {})
     assert widget.results["syllables"]

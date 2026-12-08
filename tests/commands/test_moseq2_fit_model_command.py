@@ -41,6 +41,8 @@ from moseq2_common.bookkeeping import load
 from moseq2_common.yaml import read_yaml
 
 UUIDS = ["uuid-a", "uuid-b", "uuid-c"]
+#: When the run started, today, as W8 and W35 say it ("it was started at 2:05 pm").
+STARTED = r"it was started at (1[0-2]|[1-9]):[0-5]\d [ap]m"
 
 
 def _run(args, cwd, **kwargs):
@@ -108,7 +110,7 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
         f"Submitted the fit as job {job_id}. Run `moseq2 show-status` to see where it stands, `moseq2 fit-model "
         "--wait` to follow it, or `moseq2 fit-model --stop` to cancel it.")
     assert again.exit_code == 1
-    assert re.search(rf"Error: A fit is already running in this project: it was started at \d\d:\d\d on the "
+    assert re.search(rf"Error: A fit is already running in this project: {STARTED} on the "
                      rf"cluster \(job {job_id}\) and is at round 0 of 3\.", again.output)
     assert len(fake_slurm.calls("sbatch")) == 1
     assert stopped.exit_code == 0, stopped.output

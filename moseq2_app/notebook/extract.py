@@ -35,14 +35,15 @@ section's title says when any note is there.
 
 from __future__ import annotations
 
-import time
-from collections.abc import Mapping
+import contextlib
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 import traitlets
 
 from moseq2_app.notebook._widget import RunningStep, problem_of, session_labels, static_text
 from moseq2_common import capture
+from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
@@ -106,12 +107,13 @@ def _item(run) -> dict:
             "problem": problem_of(run.problem) if run.problem is not None else {}}
 
 
-def _clock(text: str | None) -> str:
-    """An ISO time as the GUI shows it, ``HH:MM``; empty when there is none."""
-    try:
-        return datetime.fromisoformat(str(text)).astimezone().strftime("%H:%M")
-    except (TypeError, ValueError):
-        return ""
+def _last(stamps: Iterable[str | None]) -> str:
+    """The latest of ``stamps`` (ISO times) as the GUI shows a time (``time_of_day``); empty when none is one."""
+    times = []
+    for text in stamps:
+        with contextlib.suppress(TypeError, ValueError):
+            times.append(datetime.fromisoformat(str(text)).astimezone())
+    return time_of_day(max(times)) if times else ""
 
 
 class ExtractWidget(RunningStep):
@@ -222,7 +224,7 @@ class ExtractWidget(RunningStep):
         run = {"state": "running" if live else "finished", "where": CLUSTER,
                "items": {key: _item(job) for key, job in sorted(batch.items())}}
         if not live:
-            run["finished_at"] = max((_clock(job.updated or job.submitted) for job in batch.values()), default="")
+            run["finished_at"] = _last(job.updated or job.submitted for job in batch.values())
         with self._lock:
             if self.run.get("state") == "idle":
                 self.run = run
@@ -250,7 +252,7 @@ class ExtractWidget(RunningStep):
             ended = not any(key in runs and runs[key].live for key in items)
             run = {**self.run, "items": items}
             if ended:
-                run.update(state="finished", finished_at=time.strftime("%H:%M"))
+                run.update(state="finished", finished_at=time_of_day(datetime.now()))
             self.run = run
         if ended:
             from moseq2_app.notebook import _state
@@ -280,11 +282,11 @@ class ExtractWidget(RunningStep):
         with self._lock:
             items = {key: (_item(runs[key]) if key in runs else dict(item))
                      for key, item in self.run.get("items", {}).items()}
-            self.run = {**self.run, "items": items, "state": "stopped", "finished_at": time.strftime("%H:%M")}
+            self.run = {**self.run, "items": items, "state": "stopped", "finished_at": time_of_day(datetime.now())}
         if ids:
             n = len(ids)
             self.report_problem(ExpectedError(
-                f"Cancelled {n} cluster job{'' if n == 1 else 's'} at {time.strftime('%H:%M')}.",
+                f"Cancelled {n} cluster job{'' if n == 1 else 's'} at {time_of_day(datetime.now())}.",
                 fix="press Extract to submit the recordings that hadn't finished."))
         from moseq2_app.notebook import _state
 
@@ -318,7 +320,7 @@ class ExtractWidget(RunningStep):
         items = {key: dict(item) for key, item in run.get("items", {}).items()}
         if isinstance(outcome.error, StepStopped):
             self.report_problem(ExpectedError(
-                f"Stopped at {time.strftime('%H:%M')}. Recordings that hadn't finished keep what they had before.",
+                f"Stopped at {time_of_day(datetime.now())}. Recordings that hadn't finished keep what they had before.",
                 fix="press Extract to finish them."))
         result = outcome.value
         if result is not None:

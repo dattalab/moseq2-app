@@ -40,6 +40,8 @@ LONG = {"num_iter": 1000}
 #: What a rerun says to do about a fit that is running (W35).
 RUNNING_FIX = ("wait for it (`moseq2 fit-model --wait`), or stop it (`moseq2 fit-model --stop`, or Stop in the "
                "notebook's Fit model step).")
+#: When the run started, today, as W8 and W35 say it ("it was started at 2:05 pm").
+STARTED = r"it was started at (1[0-2]|[1-9]):[0-5]\d [ap]m"
 
 
 @pytest.fixture
@@ -122,7 +124,7 @@ def test_a_started_fit_is_found_again(project, started, monkeypatch):
     with pytest.raises(StepRunning) as raised:
         model.start(project, settings=LONG)
     assert re.fullmatch(
-        rf"A fit is already running in this project: it was started at \d\d:\d\d in a Python script "
+        rf"A fit is already running in this project: {STARTED} in a Python script "
         rf"\(process {run.pid} on {re.escape(socket.gethostname())}\) and is at round \d+ of 1000\.",
         str(raised.value))
     assert raised.value.fix == RUNNING_FIX
@@ -204,7 +206,7 @@ def test_a_rerun_while_the_job_runs_submits_nothing(project, fake_slurm):
         model.fit_model(project, reporter=CollectingReporter())
 
     assert len(fake_slurm.calls("sbatch")) == 1
-    assert re.fullmatch(rf"A fit is already running in this project: it was started at \d\d:\d\d on the cluster "
+    assert re.fullmatch(rf"A fit is already running in this project: {STARTED} on the cluster "
                         rf"\(job {run.job_id}\) and is at round 0 of 3\.", str(raised.value))
     assert raised.value.fix == RUNNING_FIX
 

@@ -32,6 +32,7 @@ from extract_projects import recorded_extraction, small_project
 from pca_projects import SESSIONS, pca_project, set_exclude
 
 from moseq2_app.cli import cli
+from moseq2_common.clock import time_of_day
 from moseq2_common.project import Project
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml, write_config
@@ -188,8 +189,7 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
 
 
 def _when(output) -> str:
-    ended = datetime.fromisoformat(read_record(output)["ended"])
-    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
+    return time_of_day(read_record(output)["ended"])
 
 
 def _pca_done(folder, in_folder):
@@ -261,7 +261,7 @@ def test_a_running_fit_says_how_far_it_has_got(tmp_path, in_folder, monkeypatch,
 
     found = _json(project)
 
-    when = datetime.fromisoformat(started).strftime("%H:%M")
+    when = time_of_day(started)
     expected = f"Labelling 2 of 3 recordings, started {when}." if labelling else \
         f"Fitting: round 2 of 300, started {when}."
     assert _entry(found["fit-model"]) == {"state": "running", "text": expected}

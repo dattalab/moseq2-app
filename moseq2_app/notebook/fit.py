@@ -48,12 +48,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
 import traitlets
 
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
 from moseq2_common import capture
+from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
@@ -297,7 +299,7 @@ class FitWidget(RunningStep):
         open on the project read it again."""
         with self._lock:
             run = {"state": "finished", "where": self.run.get("where", HERE), "items": {},
-                   "finished_at": time.strftime("%H:%M")}
+                   "finished_at": time_of_day(datetime.now())}
             if fit is None:
                 run["state"] = "idle"
             elif fit.state == "stopped":
@@ -320,8 +322,8 @@ class FitWidget(RunningStep):
         kept = ("The model from before is kept." if (Path(self.project.folder) / model.MODEL_FILE).is_file()
                 else "There was no model before.")
         words = fit.words
-        return ExpectedError(f"Stopped at {time.strftime('%H:%M')}, at {words.unit} {fit.done or 0} of {fit.total}. "
-                             f"{kept}", fix=f"press {words.button} to start again.")
+        return ExpectedError(f"Stopped at {time_of_day(datetime.now())}, at {words.unit} {fit.done or 0} of "
+                             f"{fit.total}. {kept}", fix=f"press {words.button} to start again.")
 
     def stop(self) -> None:
         """Stop the fit: one going on, at once (``moseq2_model.project.stop``); one still starting, as soon as it

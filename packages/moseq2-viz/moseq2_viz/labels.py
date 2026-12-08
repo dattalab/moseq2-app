@@ -28,8 +28,9 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from moseq2_common.clock import time_of_day
 from moseq2_common.project import Project
-from moseq2_common.records import read_record, run_of, sidecar_path, start_record, unchanged, write_record, written_on
+from moseq2_common.records import read_record, run_of, sidecar_path, start_record, unchanged, write_record
 from moseq2_common.yaml import read_yaml
 
 __all__ = ["FLIP_LABELS_STEP", "SYLLABLE_LABELS_STEP", "WIPE", "STOP", "index_project", "labelled_in",
@@ -96,7 +97,7 @@ def stale(entry: Mapping, path: str | os.PathLike, verb: str, different: str | N
         return None
     then = entry.get("run") or {}
     labelled = entry.get("path", "another file")
-    made = f"{labelled} as {verb} on {written_on(then['ended'])}" if then.get("ended") else str(labelled)
+    made = f"{labelled} as {verb} {time_of_day(then['ended'], at=True)}" if then.get("ended") else str(labelled)
     if different is not None:
         return f"{made}, and {path} {different}"
     now = run_of(path)
@@ -104,9 +105,9 @@ def stale(entry: Mapping, path: str | os.PathLike, verb: str, different: str | N
         reason = "has changed since, and carries no record of the run that wrote it"
     elif (now.get("flip_corrected") and now.get("flip_corrected") != then.get("flip_corrected")
           and (now.get("started"), now.get("ended")) == (then.get("started"), then.get("ended"))):
-        reason = f"was flipped by a flip classifier on {written_on(now['flip_corrected'])}"
+        reason = f"was flipped by a flip classifier {time_of_day(now['flip_corrected'], at=True)}"
     else:
-        reason = f"was {verb} again on {written_on(now['ended'])}"
+        reason = f"was {verb} again {time_of_day(now['ended'], at=True)}"
     return f"{made}, and {path} {reason}"
 
 

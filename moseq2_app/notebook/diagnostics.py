@@ -32,6 +32,7 @@ from pathlib import Path
 import traitlets
 
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
+from moseq2_common.clock import time_of_day
 from moseq2_common.project import Project, read_exclude
 
 __all__ = ["DiagnosticsWidget", "diagnostics"]
@@ -88,7 +89,7 @@ class DiagnosticsWidget(StepWidget):
         if not self.has_project():
             return
         save_settings(self.project, ProjectOptions, {"exclude": [str(key) for key in content.get("left_out", [])]})
-        self.saved_at = f"at {datetime.now():%H:%M}"
+        self.saved_at = time_of_day(datetime.now(), at=True)
         from moseq2_app.notebook import _state
 
         _state.changed(self.project)
