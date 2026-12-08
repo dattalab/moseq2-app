@@ -28,9 +28,10 @@ import moseq2_extract.helpers.wrappers as extract_wrappers
 from moseq2_app.cli import cli
 from moseq2_extract.project import generate_config
 
+from azure_arena import write_azure_arena_mkv
 from cells import NOTEBOOKS
 from configs import edit_config
-from fixtures import fetch_azure_mkv, fetch_raw_sessions
+from fixtures import fetch_raw_sessions
 
 AZURE = {"bg_roi_weights": [10, 0.1, 1], "pixel_format": "gray16be", "movie_dtype": ">u2"}
 KINECT = {"bg_roi_weights": [1, 0.1, 1], "pixel_format": "gray16le", "movie_dtype": "<u2"}
@@ -51,7 +52,7 @@ def project_as_145_left_it(root, camera_type, recording="azure-mkv"):
     session = root / "session_1"
     session.mkdir(parents=True)
     if recording == "azure-mkv":
-        shutil.copy(Path(fetch_azure_mkv()) / "depth.mkv", session / "depth.mkv")
+        write_azure_arena_mkv(session / "depth.mkv")
         (session / "metadata.json").write_text(
             json.dumps({"SessionName": "session_1", "SubjectName": "m1", "StartTime": ""})
         )
