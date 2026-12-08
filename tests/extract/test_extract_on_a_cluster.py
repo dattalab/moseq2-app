@@ -22,7 +22,6 @@ import os
 import shlex
 import shutil
 import sys
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,11 +61,12 @@ def _now(seconds_ago: float = 0) -> str:
     return (datetime.now().astimezone() - timedelta(seconds=seconds_ago)).isoformat(timespec="seconds")
 
 
-def _progress(project, name, *, job, state="running", done=0, total=None, seconds_ago=0, message=None, fix=None):
-    """Write ``name``'s progress file as its job writes it."""
+def _progress(project, name, *, job, state="running", done=0, total=None, seconds_ago=0, message=None, fix=None,
+              **more):
+    """Write ``name``'s progress file as its job writes it; ``more`` adds or replaces its other fields."""
     path = _folder(project, name) / "extract-progress.json"
     path.write_text(json.dumps({"state": state, "stage": "Processing batches", "done": done, "total": total,
-                                "updated": _now(seconds_ago), "message": message, "fix": fix, "job": job}))
+                                "updated": _now(seconds_ago), "message": message, "fix": fix, "job": job, **more}))
     return path
 
 
@@ -365,13 +365,16 @@ def test_a_job_that_stops_on_a_problem_shows_the_problem_it_found(tmp_path, raw_
     _extract(project)
     fake_slurm.set("1001", state="FAILED", exit_code="1:0")
     _progress(project, TWO[0], job="1001", state="failed", message="The recording has no timestamps.",
-              fix="put depth_ts.txt beside it.")
+              fix="put depth_ts.txt beside it.", command_line_fix="put depth_ts.txt beside it, then run it again.",
+              help_page="Timestamps")
     fake_slurm.set("1002", state="NODE_FAIL", reason="NodeDown")
 
     runs = extraction.cluster_runs(project)
 
-    assert (runs[KEYS[0]].problem.message, runs[KEYS[0]].problem.fix) == (
-        "The recording has no timestamps.", "put depth_ts.txt beside it.")
+    problem = runs[KEYS[0]].problem
+    assert (problem.message, problem.fix, problem.command_line_fix, problem.help_page) == (
+        "The recording has no timestamps.", "put depth_ts.txt beside it.",
+        "put depth_ts.txt beside it, then run it again.", "Timestamps")
     assert runs[KEYS[1]].problem.message == "The job stopped with SLURM state NODE_FAIL (NodeDown)."
     assert runs[KEYS[1]].problem.fix == LOG_FIX.format(log=_folder(project, TWO[1]) / "extract-job.log")
 
@@ -479,6 +482,21 @@ def test_stop_cancels_the_recorded_jobs(tmp_path, raw_sessions, fake_slurm, monk
     assert result.exit_code == 0, result.output
     assert "Cancelled 2 cluster jobs (1003, 1004)." in result.stderr
     assert fake_slurm.calls("scancel")[-1] == ["1003", "1004"]
+
+
+def test_a_cluster_run_found_ended_says_when_its_last_job_ended():
+    """The time a cluster run finished is its latest job's, compared as times: 10:01 am is later than 9:59 am,
+    though it sorts first as text. A run that ended on another day gives the date."""
+    from moseq2_app.notebook.extract import _last
+
+    today = datetime.now().replace(second=0, microsecond=0)
+    ends = [today.replace(hour=10, minute=1), today.replace(hour=9, minute=59)]
+    yesterday = (today - timedelta(days=1)).replace(hour=23, minute=0)
+
+    assert _last([ends[1].astimezone().isoformat(), ends[0].astimezone().isoformat(), None, "not a time"]) == \
+        "10:01 am"
+    assert _last([yesterday.astimezone().isoformat()]) == f"{yesterday:%Y-%m-%d} at 11:00 pm"
+    assert _last([None]) == ""
 
 
 def test_reopening_picks_the_jobs_up_again(tmp_path, raw_sessions, fake_slurm, monkeypatch):

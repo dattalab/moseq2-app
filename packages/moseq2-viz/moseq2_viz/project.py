@@ -79,6 +79,7 @@ import numpy as np
 
 from moseq2_common import capture, report, syllables
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, session_index, sessions_folder
+from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import read_settings, save_settings, setting_fields
 from moseq2_common.project import Project, StepStatus, check_not_old, step_lock
@@ -790,11 +791,6 @@ def _analyze(project: Project) -> AnalysisRun:
 # ------------------------------------------------------------------------------- status
 
 
-def _stamp(ended) -> str:
-    when = datetime.fromisoformat(str(ended))
-    return f"{when:%Y-%m-%d} at {when:%H:%M}"
-
-
 def status(project: Project, *, label: Callable[[str], str] | None = None) -> StepStatus:
     """Whether the analysis of the project's model is up to date, and why not (W51).
 
@@ -852,7 +848,7 @@ def status_by_part(project: Project, *, label: Callable[[str], str] | None = Non
     for part in parts:
         with contextlib.suppress(Exception):
             ended.append(datetime.fromisoformat(str(read_yaml(str(part.record))["ended"])))
-    when = _stamp(max(ended)) if ended else ""
+    when = time_of_day(max(ended)) if ended else ""
     return AnalysisStatus(StepStatus("current", CURRENT.format(recordings=_count(len(ctx.keys), "recording"),
                                                                groups=_count(len(ctx.group_names), "group"),
                                                                when=when)), states)

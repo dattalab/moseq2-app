@@ -43,7 +43,6 @@ syllables new numbers, reordering every array indexed by syllable
 """
 
 import warnings
-from collections import OrderedDict
 from copy import deepcopy
 from functools import partial
 

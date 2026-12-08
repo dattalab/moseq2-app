@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import io
 import threading
-import time
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
@@ -35,6 +35,7 @@ import anywidget
 import traitlets
 
 from moseq2_common import capture
+from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
 from moseq2_common.project import Project
 from moseq2_common.report import reporting
@@ -276,7 +277,7 @@ class RunningStep(StepWidget):
         else:
             run["state"] = "failed"
             self.report_problem(error, outcome.details)
-        run["finished_at"] = time.strftime("%H:%M")
+        run["finished_at"] = time_of_day(datetime.now())
         return run
 
     # ---- running

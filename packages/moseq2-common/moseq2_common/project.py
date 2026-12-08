@@ -65,6 +65,7 @@ from datetime import datetime
 from pathlib import Path, PurePath
 from typing import ClassVar
 
+from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepRunning
 from moseq2_common.yaml import read_yaml, write_config
 
@@ -478,16 +479,6 @@ def _holder_gone(holder: Mapping | None) -> bool:
     return not process_running(pid)
 
 
-def _started_text(started: str) -> str:
-    try:
-        when = datetime.fromisoformat(started)
-    except (TypeError, ValueError):
-        return str(started)
-    if when.date() == datetime.now(when.tzinfo).date():
-        return when.strftime("%H:%M")
-    return when.strftime("%H:%M on %Y-%m-%d")
-
-
 @contextlib.contextmanager
 def step_lock(project: Project, step: str, *, where: str | None = None) -> Iterator[None]:
     """Hold ``step``'s lock in ``project`` for the block: ``<project>/.moseq2/<step>.running``.
@@ -521,8 +512,8 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
             if holder.get("host") != socket.gethostname():
                 fix += f" If that run is no longer going, delete {path} and start it again."
             raise StepRunning(
-                f"{name} is already running in this project: it was started at "
-                f"{_started_text(holder.get('started'))} {started} "
+                f"{name} is already running in this project: it was started "
+                f"{time_of_day(holder.get('started'), at=True)} {started} "
                 f"(process {holder.get('pid')} on {holder.get('host')}).",
                 fix=fix) from None
         with os.fdopen(handle, "w") as stream:

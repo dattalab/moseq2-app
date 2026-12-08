@@ -16,7 +16,7 @@ that made it.
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ import pytest
 import moseq2_pca.util as util
 from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 
+from moseq2_common.clock import time_of_day
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml
 
@@ -60,8 +61,7 @@ def _scored(project):
 
 
 def _when(output):
-    ended = datetime.fromisoformat(read_record(output)["ended"])
-    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
+    return time_of_day(read_record(output)["ended"])
 
 
 def test_train_pca_runs_in_the_background_and_shows_its_results(tmp_path, in_folder):
@@ -306,7 +306,7 @@ def test_stop_ends_training_and_keeps_the_pca_and_settings_from_before(tmp_path,
     widget.start({**widget.saved, "rank": 5})
     run = widget.wait(300)
 
-    when = run["started"]
+    when = time_of_day(run["started"])
     assert seen == [{"state": "running", "blocked": False, "progress": 0,
                      "text": f"Training: 0% done, started {when}."}]
     assert run["state"] == "stopped"
@@ -337,15 +337,21 @@ def test_the_status_while_running_says_how_far_along_and_where(tmp_path, in_fold
     train = _open(project, in_folder, "train_pca")
     scores = _open(project, in_folder, "scores_and_changepoints")
 
-    train.run = {"state": "running", "where": "the cluster", "started": "10:05", "progress": 40, "items": {}}
-    scores.run = {"state": "running", "where": "this computer", "started": "10:07", "progress": 75, "items": {}}
+    today = datetime.now().replace(hour=10, minute=5, second=0, microsecond=0).astimezone()
+    yesterday = (datetime.now() - timedelta(days=1)).replace(hour=23, minute=50, second=0, microsecond=0).astimezone()
+    train.run = {"state": "running", "where": "the cluster", "started": today.isoformat(), "progress": 40,
+                 "items": {}}
+    scores.run = {"state": "running", "where": "this computer", "started": yesterday.isoformat(), "progress": 75,
+                  "items": {}}
     train.refresh()
     scores.refresh()
 
     assert train.status == {"state": "running", "blocked": False, "progress": 40,
-                            "text": "Training: 40% done, started 10:05 on the cluster."}
+                            "text": "Training: 40% done, started 10:05 am on the cluster."}
+    # a run going on past midnight gives the day it started
     assert scores.status == {"state": "running", "blocked": False, "progress": 75,
-                             "text": "Computing the scores and changepoints: 75% done, started 10:07."}
+                             "text": "Computing the scores and changepoints: 75% done, started "
+                                     f"{yesterday:%Y-%m-%d} at 11:50 pm."}
 
 
 def test_stop_while_finding_changepoints_says_the_scores_were_computed(tmp_path, in_folder, monkeypatch):

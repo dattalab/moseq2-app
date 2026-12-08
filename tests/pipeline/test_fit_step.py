@@ -46,6 +46,7 @@ from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
+from moseq2_common.clock import time_of_day
 from moseq2_common.yaml import read_yaml, write_yaml
 
 #: Rounds for a fit the test stops: far more than it reaches.
@@ -57,8 +58,8 @@ W44 = ("Fitting runs apart from this notebook: closing it or restarting its kern
 #: Fit model waiting for Scores and changepoints (W43).
 WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. Run it first."
 WAITING_STALE = "Waiting for Scores and changepoints, which is out of date. Run it first."
-#: A time of day as the GUI writes it.
-CLOCK = r"\d\d:\d\d"
+#: A time of day today as the GUI writes it (``moseq2_common.clock.time_of_day``).
+CLOCK = r"(1[0-2]|[1-9]):[0-5]\d [ap]m"
 #: What the status says while a fit runs, until its first round ends.
 GETTING_READY = "Getting ready…"
 
@@ -226,7 +227,7 @@ def test_progress_follows_the_fits_progress_file(tmp_path, in_folder):
                 widget.poll()
 
                 assert (widget.run["done"], widget.run["total"], widget.run["stage"]) == (25, 300, line)
-                assert widget.status["text"] == f"Fitting: round 25 of 300, started {started:%H:%M}."
+                assert widget.status["text"] == f"Fitting: round 25 of 300, started {time_of_day(started)}."
                 bar.advance(275)
         widget.poll()
 
@@ -388,8 +389,7 @@ def test_results_show_after_the_fit_and_every_chart_is_saved(tmp_path, in_folder
     assert widget.problem == {}
     ended = datetime.fromisoformat(read_yaml(str(_models(project) / "model.yaml"))["ended"])
     assert widget.status == {"state": "current", "blocked": False,
-                             "text": f"Up to date: fitted to all 3 included recordings, {ended:%Y-%m-%d} at "
-                                     f"{ended:%H:%M}."}
+                             "text": f"Up to date: fitted to all 3 included recordings, {time_of_day(ended)}."}
     results = widget.results
     assert results == {**model.fit_results(project), "strip": results["strip"]}
     assert results["max_states"] == FAST["max_states"]

@@ -108,6 +108,7 @@ from moseq2_common import capture, records, report
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
 from moseq2_common.changepoints import read_changepoints
+from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
@@ -457,16 +458,6 @@ def kappa_line(project: Project, kappa: float) -> str:
 # ------------------------------------------------------------------------------- starting a fit
 
 
-def _clock(started) -> str:
-    try:
-        when = datetime.fromisoformat(str(started))
-    except (TypeError, ValueError):
-        return str(started)
-    if when.date() == datetime.now(when.tzinfo).date():
-        return when.strftime("%H:%M")
-    return when.strftime("%H:%M on %Y-%m-%d")
-
-
 #: W35's ``{where}``, by where a fit was started.
 _STARTED_IN = {"notebook": "in a notebook", "command line": "on the command line", "cluster": "on the cluster",
                "script": "in a Python script"}
@@ -480,7 +471,7 @@ def _check_not_running(project: Project) -> FitRun | None:
     where = _STARTED_IN.get(run.where, run.where)
     what = "Labelling" if run.labelling else "A fit"
     raise StepRunning(
-        f"{what} is already running in this project: it was started at {_clock(run.started)} {where} "
+        f"{what} is already running in this project: it was started {time_of_day(run.started, at=True)} {where} "
         f"({run.runner}) and is at {run.words.unit} {run.done or 0} of {run.total}.",
         fix="wait for it (`moseq2 fit-model --wait`), or stop it (`moseq2 fit-model --stop`, or Stop in the "
             "notebook's Fit model step).")
@@ -1321,11 +1312,6 @@ LABELLED_IN_LEARN = ("Out of date: these recordings were labelled with the model
 SCORES_AGAIN_LABELLED = "Out of date: Scores and changepoints ran again since the recordings were labelled."
 
 
-def _stamp(record: Mapping) -> str:
-    ended = datetime.fromisoformat(str(record["ended"]))
-    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
-
-
 def _were(keys: Sequence[str], label: Callable[[str], str]) -> str:
     return f"{', '.join(label(key) for key in keys)} {'was' if len(keys) == 1 else 'were'}"
 
@@ -1408,13 +1394,13 @@ def status(project: Project, *, label: Callable[[str], str] | None = None) -> St
         return StepStatus("stale", f"Out of date: {_were(back, label)} included again since {since}.")
     if named is not None:
         return StepStatus("current", CURRENT_LABELLED.format(n=len(recorded), project=project_of(notes["trained_model"]),
-                                                             when=_stamp(record)))
+                                                             when=time_of_day(record["ended"])))
     now = _resolve(project, FitOptions, {}).as_dict()
     fitted = record.get("options") or {}
     changed = [name for name, value in now.items() if _plain(value) != _plain(fitted.get(name, value))]
     if changed:
         return StepStatus("stale", f"Out of date: its settings changed since it was fitted ({', '.join(changed)}).")
-    return StepStatus("current", CURRENT.format(n=len(recorded), when=_stamp(record)))
+    return StepStatus("current", CURRENT.format(n=len(recorded), when=time_of_day(record["ended"])))
 
 
 # ------------------------------------------------------------------------------- results and figures

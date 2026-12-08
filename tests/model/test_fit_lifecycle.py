@@ -47,6 +47,8 @@ from moseq2_common.yaml import read_yaml, write_yaml
 
 #: What the model from before holds in these tests, where only whether it is kept matters.
 KEPT = b"the model from before"
+#: When the run started, today, as W8 and W35 say it ("it was started at 2:05 pm").
+STARTED = r"it was started at (1[0-2]|[1-9]):[0-5]\d [ap]m"
 
 
 @pytest.fixture
@@ -317,7 +319,7 @@ def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
         with pytest.raises(StepRunning) as raised:
             model.run_job(_models(project) / "fit-job.yaml", reporter=CollectingReporter())
 
-    assert re.fullmatch(rf"Fit model is already running in this project: it was started at \S+ on the cluster "
+    assert re.fullmatch(rf"Fit model is already running in this project: {STARTED} on the cluster "
                         rf"\(process \d+ on {re.escape(socket.gethostname())}\)\.", str(raised.value))
 
 

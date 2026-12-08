@@ -79,7 +79,7 @@ from moseq2_common.yaml import dump_block_yaml, read_yaml
 __all__ = ["RECORD_ATTRIBUTE", "InputError", "Record", "StepInputError", "atomic_output", "atomic_outputs",
            "check_inputs", "fingerprint", "find_record", "partial_name", "print_record_command", "read_record",
            "record_text", "run_of", "sidecar_path", "start_record", "unchanged", "write_h5_record", "write_record",
-           "write_sidecar", "written_on"]
+           "write_sidecar"]
 
 #: The attribute of an ``.h5`` output holding its record.
 RECORD_ATTRIBUTE = "provenance"
@@ -226,13 +226,6 @@ def unchanged(entry: Mapping, path: str | os.PathLike) -> bool:
         return False
     now = fingerprint(path)
     return (now["size"], now["sha256"]) == (recorded.get("size"), recorded.get("sha256"))
-
-
-def written_on(when) -> str:
-    """A record's time (``ended``, ``flip_corrected``) as messages give it: ``2026-11-06 14:03``."""
-    if not isinstance(when, datetime):
-        when = datetime.fromisoformat(str(when))
-    return when.strftime("%Y-%m-%d %H:%M")
 
 
 def _relative(path: Path, project) -> str | None:

@@ -32,13 +32,14 @@ control, in ``moseq2_pca.options``.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
+from datetime import datetime
 from typing import ClassVar
 
 import traitlets
 
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
+from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
@@ -213,7 +214,7 @@ class PCAStep(RunningStep):
         kept = self._kept()
         with self._lock:
             self._before = kept
-            self.run = {**self.run, "progress": 0, "started": time.strftime("%H:%M")}
+            self.run = {**self.run, "progress": 0, "started": datetime.now().astimezone().isoformat(timespec="seconds")}
             self.status = self._running_status()
         return self._run_step(self._typed(settings), _PhaseReporter(self, reporter))
 
@@ -231,7 +232,7 @@ class PCAStep(RunningStep):
         where = " on the cluster" if run.get("where") == "the cluster" else ""
         percent = run.get("progress", 0)
         return {"state": "running", "blocked": False, "progress": percent if "{percent}" in text else None,
-                "text": text.format(percent=percent, when=run.get("started", ""), where=where)}
+                "text": text.format(percent=percent, when=time_of_day(run.get("started")), where=where)}
 
     def _phase(self, index: int, fraction: float) -> None:
         """Move the run's progress to ``fraction`` of phase ``index``; it never moves back."""

@@ -488,12 +488,11 @@ def extracted_again(h5):
 
 
 def extracted_on(h5):
-    """When the extraction that wrote ``h5`` ended, as the widget's message gives it."""
-    from datetime import datetime
-
+    """When the extraction that wrote ``h5`` ended, as the widget's message gives it ("at 2:05 pm")."""
+    from moseq2_common.clock import time_of_day
     from moseq2_common.records import run_of
 
-    return datetime.fromisoformat(run_of(h5)["ended"]).strftime("%Y-%m-%d %H:%M")
+    return time_of_day(run_of(h5)["ended"], at=True)
 
 
 def test_saving_flip_labels_writes_a_record_naming_each_extraction_run(notebook):
@@ -524,9 +523,8 @@ def test_saving_flip_labels_writes_a_record_naming_each_extraction_run(notebook)
 def test_flip_labels_for_a_flipped_extraction_are_not_attached(notebook, tmp_path, configured):
     """Applying a flip classifier rotates the frames the ranges point into; it is noted in the extraction's
     record with when it ran, and the saved ranges are not attached."""
-    from datetime import datetime
-
     from moseq2_app.flip.widget import _note_flip_correction
+    from moseq2_common.clock import time_of_day
     from moseq2_common.records import run_of
 
     widget = notebook["FF"]
@@ -541,8 +539,8 @@ def test_flip_labels_for_a_flipped_extraction_are_not_attached(notebook, tmp_pat
 
     widget = open_notebook()["FF"]
     assert widget.curr_total_selected_frames == 0, "ranges for the unflipped frames were attached"
-    flipped_on = datetime.fromisoformat(run_of(h5)["flip_corrected"]).strftime("%Y-%m-%d %H:%M")
-    assert f"and {h5} was flipped by a flip classifier on {flipped_on}." in html.unescape(
+    flipped_on = time_of_day(run_of(h5)["flip_corrected"], at=True)
+    assert f"and {h5} was flipped by a flip classifier {flipped_on}." in html.unescape(
         widget.labels_check.object), widget.labels_check.object
 
 
@@ -571,8 +569,8 @@ def test_flip_labels_for_a_changed_extraction_are_not_attached_silently(notebook
     widget = reopened["FF"]
     assert widget.curr_total_selected_frames == 0, "ranges for the old frames were attached"
     shown = widget.labels_check.object
-    assert (f"The labels in {labels} were made for {h5} as extracted on {labelled_on}, and {h5} was "
-            f"extracted again on {extracted_on(h5)}.") in html.unescape(shown), shown
+    assert (f"The labels in {labels} were made for {h5} as extracted {labelled_on}, and {h5} was "
+            f"extracted again {extracted_on(h5)}.") in html.unescape(shown), shown
     choice = {b.name: b for b in widget.show().select(pn.widgets.Button) if b.name in ("Wipe labels and continue", "Stop")}
     assert sorted(choice) == ["Stop", "Wipe labels and continue"]
 

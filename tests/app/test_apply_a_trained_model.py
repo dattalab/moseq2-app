@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import os
 import shutil
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +34,7 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_app.cli import cli
+from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError
 from moseq2_common.project import StepStatus
 from moseq2_common.yaml import read_yaml
@@ -96,8 +96,7 @@ def _said(text: str, output: str) -> bool:
 
 
 def _when(record) -> str:
-    ended = datetime.fromisoformat(str(record["ended"]))
-    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
+    return time_of_day(record["ended"])
 
 
 def test_setup_saves_the_model_and_its_pca(tmp_path, fitted, monkeypatch):

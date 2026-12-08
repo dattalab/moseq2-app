@@ -919,8 +919,11 @@ def _job_problem(folder: Path, record: Mapping, job: JobState | None) -> Expecte
 
 
 def _own_problem(progress: Mapping) -> ExpectedError:
-    """The problem a job stopped on, as its progress file names it."""
-    return ExpectedError(str(progress["message"]), fix=progress.get("fix") or None)
+    """The problem a job stopped on, as its progress file names it: its message, its fix in the notebook's and
+    the command line's words, and its help page."""
+    return ExpectedError(str(progress["message"]), fix=progress.get("fix") or None,
+                         command_line_fix=progress.get("command_line_fix") or None,
+                         help_page=progress.get("help_page") or None)
 
 
 def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> tuple:

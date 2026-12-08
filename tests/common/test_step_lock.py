@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+from datetime import datetime
 
 import pytest
 
@@ -127,3 +128,19 @@ def test_a_lock_on_this_computer_needs_no_file_named(tmp_path):
 
     assert str(refused.value).startswith("Extraction diagnostics is already running in this project")
     assert refused.value.fix == "wait for it to finish, or stop it where it was started."
+
+
+def test_a_lock_from_another_day_says_the_day(tmp_path):
+    """The time a run started is a 12-hour time, with the date when it was not today."""
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "extract.running"
+    lock.parent.mkdir()
+    started = datetime(2026, 11, 23, 21, 5).astimezone().isoformat(timespec="seconds")
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "started": started, "where": "command line"}))
+
+    with pytest.raises(StepRunning) as refused:
+        with step_lock(project, "extract", where="notebook"):
+            pass
+
+    assert str(refused.value) == ("Extract is already running in this project: it was started on 2026-11-23 at "
+                                  "9:05 pm on the command line (process 1 on another-computer).")

@@ -35,6 +35,7 @@ import traitlets
 from moseq2_app.groups import (DEFAULT_GROUP, assign_groups as save_groups, contains, group_counts, natural_key,
                                recording_groups, typed_group)
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
+from moseq2_common.clock import time_of_day
 
 __all__ = ["GroupsWidget", "assign_groups", "change_lines"]
 
@@ -153,7 +154,7 @@ class GroupsWidget(StepWidget):
         self.problem = {}
         save_groups(self.project, changed)
         self._before_box = None
-        self.saved_at = f"at {datetime.now():%H:%M}"
+        self.saved_at = time_of_day(datetime.now(), at=True)
         _state.changed(self.project)
 
 

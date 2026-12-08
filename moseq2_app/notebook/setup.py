@@ -38,6 +38,7 @@ from pathlib import Path
 import traitlets
 
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
+from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, to_gui
 from moseq2_common.trained import TRAINED_MODEL, TRAINED_PCA, normalized, trained
@@ -206,7 +207,7 @@ class SetupWidget(StepWidget):
         settings = from_gui(ProjectOptions, changed)
         settings.update(self._trained_settings(draft))
         extraction.set_up(self.project.folder, settings=settings)
-        self.saved_at = f"at {datetime.now():%H:%M}"
+        self.saved_at = time_of_day(datetime.now(), at=True)
         _state.changed(self.project)
 
     def _trained_settings(self, draft: Mapping) -> dict:
