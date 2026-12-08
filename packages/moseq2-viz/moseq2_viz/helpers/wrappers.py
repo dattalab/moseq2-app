@@ -22,7 +22,7 @@ from moseq2_viz.viz import (
 )
 from moseq2_viz.model.util import (
     report_group_changes,
-    relabel_by_usage,
+    model_numbering,
     parse_model_results,
     get_num_syllables_for_coverage,
     compute_behavioral_statistics,
@@ -317,11 +317,9 @@ def plot_transition_graph_wrapper(index_file, model_fit, output_file, config_dat
         print(f'Using {config_data["max_syllable"]} syllables '
               f'({config_data.get("n_explained", 99)}% usage coverage)')
 
-    # Get labels and optionally relabel them by usage sorting
+    # The labels in the model's own numbering, by occurrences, or numbered by frames
     if config_data["sort"]:
-        model_data["labels"] = relabel_by_usage(
-            model_data["labels"], count=config_data["count"]
-        )[0]
+        model_data["labels"] = model_numbering(model_data, count=config_data["count"])[0]
 
     report_group_changes(model_data, sorted_index, model_fit)
 
@@ -389,11 +387,10 @@ def make_crowd_movies_wrapper(index_file, model_path, output_dir, config_data, s
         print(f'Using {config_data["max_syllable"]} syllables '
               f'({config_data.get("n_explained", 99)}% usage coverage)')
 
-    # Relabel syllable labels by usage sorting and save the ordering for crowd-movie file naming
+    # The labels in the model's own numbering (by occurrences) or numbered by frames, with each number's original
+    # for the crowd movies' file names
     if config_data.get("sort", True):
-        labels, ordering = relabel_by_usage(
-            labels, count=config_data.get("count", "usage")
-        )
+        labels, ordering = model_numbering(model_fit, count=config_data.get("count", "usage"))
     else:
         ordering = list(range(max([config_data["max_syllable"], *[s + 1 for s in (syllables or [])]])))
 

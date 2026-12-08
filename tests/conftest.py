@@ -215,8 +215,8 @@ def stats_df(made_df):
 
 @pytest.fixture(scope="session")
 def covered(analysis):
-    """How many syllables the analysis looks at: the most used ones, which label 99% of the frames the model
-    labels (``moseq2_viz.project.covering``), as the Analysis step counts them.
+    """How many syllables the analysis looks at: the ones that occur most, which make up 99% of the times
+    syllables occur in the model's labels (``moseq2_viz.project.covering``), as the Analysis step counts them.
 
     A model fitted with a hundred states uses some of them for a handful of
     frames. The transition matrices and the dendrogram take this as their

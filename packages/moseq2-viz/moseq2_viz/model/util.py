@@ -1,5 +1,11 @@
 """
 Utility functions for handling model data during pre and post processing.
+
+A model file is read in the model's own numbering of its syllables
+(``parse_model_results``): every fit numbers them by how many times each occurs,
+and a file fitted before fits did is renumbered that way as it is read
+(``moseq2_common.syllables``). ``model_numbering`` gives a model's labels in
+that numbering, or numbered by frames, with each number's original.
 """
 
 import os
@@ -18,6 +24,7 @@ from cytoolz.curried import get
 from os.path import join, basename, dirname
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import InputError
+from moseq2_common.syllables import BY, RENUMBERED, original_numbers, renumbered
 from moseq2_common.timestamps import frame_rate
 from moseq2_viz.util import star
 from collections import defaultdict, OrderedDict
@@ -751,12 +758,17 @@ def parse_model_results(model_obj, restart_idx=0, resample_idx=-1,
     """
     Reads model file and returns dictionary containing modeled results and some metadata.
 
+    The labels and the parameters are in the model's own numbering of its syllables, the one that occurs most
+    numbered 0 (``moseq2_common.syllables``): a model file fitted before fits renumbered their syllables is
+    renumbered as it is read, and the file is left as it is.
+
     Args:
     model_obj (str or results returned from joblib.load): path to the model fit or a loaded model fit
     restart_idx (int): Select which model restart to load. (Only change for models with multiple restarts used)
     resample_idx (int): parameter used to select labels from a specific sampling iteration. Default is the last iteration (-1)
     map_uuid_to_keys (bool): flag to create a label dictionary where each key->value pair contains the uuid and the labels for that session.
-    sort_labels_by_usage (bool): sort and re-assign labels by their usages.
+    sort_labels_by_usage (bool): with count 'frames', number the syllables by how many frames each labels, most
+        first, reordering the parameters to match; with count 'usage' the model's own numbering already is.
     count (str): method to compute syllable mean usage, either 'usage' or 'frames'.
 
     Returns:
@@ -789,8 +801,12 @@ def parse_model_results(model_obj, restart_idx=0, resample_idx=-1,
     if isinstance(output_dict['model_parameters'], list):
         output_dict['model_parameters'] = output_dict['model_parameters'][restart_idx]
 
-    if sort_labels_by_usage:
-        output_dict['labels'], sorting = relabel_by_usage(output_dict['labels'], count=count)
+    output_dict = renumbered(output_dict)
+
+    if sort_labels_by_usage and count != BY:
+        position = np.argsort(original_numbers(output_dict))
+        output_dict['labels'], originals = model_numbering(output_dict, count=count)
+        sorting = [int(position[o]) for o in originals]
         # reorder the ar matrix and sigma
         old_ar_mat = deepcopy(output_dict['model_parameters']['ar_mat'])
         old_sig = deepcopy(output_dict['model_parameters']['sig'])
@@ -800,6 +816,7 @@ def parse_model_results(model_obj, restart_idx=0, resample_idx=-1,
             output_dict['model_parameters']['sig'][i] = old_sig[sort_idx]
             if isinstance(output_dict['model_parameters']['nu'], list):
                 output_dict['model_parameters']['nu'][i] = old_nu[sort_idx]
+        output_dict[RENUMBERED] = {'by': count, 'original': originals}
 
     if map_uuid_to_keys:
         if 'train_list' in output_dict:
@@ -811,6 +828,52 @@ def parse_model_results(model_obj, restart_idx=0, resample_idx=-1,
         output_dict['labels'] = label_dict
 
     return output_dict
+
+
+def _as_original(labels, original):
+    """``labels`` (a list of arrays, or by uuid) with each syllable numbered as the fit first numbered it
+    (``original[number]``); labels below 0 stay as they are."""
+    original = np.asarray(original)
+
+    def one(v):
+        v = np.asarray(v)
+        return np.where(v >= 0, original[np.maximum(v, 0)], v).astype(v.dtype)
+
+    if isinstance(labels, dict):
+        return {k: one(v) for k, v in labels.items()}
+    return [one(v) for v in labels]
+
+
+def model_numbering(model, count='usage'):
+    """
+    The labels of ``model`` (a model file's contents, read with ``parse_model_results``) numbered by ``count``, and
+    each new number's original: the number the fit first gave that syllable, before it renumbered them.
+
+    'usage' is the model's own numbering, as stored: by how many times each syllable occurred in the recordings it
+    was fitted to, the one that occurred most numbered 0 (``moseq2_common.syllables``). It is the same whatever
+    recordings the model labels. 'frames' numbers them by how many frames each labels in ``model``, most first,
+    syllables labelling as many frames keeping the fit's first order.
+
+    Args:
+    model (dict): a model file's contents, read with ``parse_model_results``.
+    count (str): 'usage' or 'frames'.
+
+    Returns:
+    labels (list or dict): the labels, numbered by ``count``.
+    original (list): each number's original, ``original[number]``.
+    """
+    if count not in ('usage', 'frames'):
+        raise ValueError(f'count must be "usage" or "frames", not {count!r}.')
+    labels = model['labels']
+    original = original_numbers(model)
+    if original is None:
+        sequences = labels.values() if isinstance(labels, dict) else labels
+        top = max((int(np.max(v)) for v in sequences if len(v)), default=-1)
+        original = list(range(top + 1))
+    if count == BY:
+        return labels, original
+    relabelled, order = relabel_by_usage(_as_original(labels, original), count=count)
+    return relabelled, [int(o) for o in order]
 
 
 def relabel_by_usage(labels, fill_value=-5, count='usage'):
@@ -906,6 +969,11 @@ def prepare_model_dataframe(model_path, pca_path, index=None):
 
     Creates a dataframe from syllable labels to be aligned with scalars.
 
+    Each frame's syllable is given three ways (``model_numbering``): ``labels (usage sort)``, the model's own number
+    for it, by how many times each syllable occurred in the recordings it was fitted to; ``labels (original)``,
+    the number the fit first gave it, before it renumbered them; and ``labels (frames sort)``, numbered by how many
+    frames each labels in the model file, most first.
+
     Args:
     model_path (str): path to model to load label arrays from
     pca_path (str): path to pca_scores.h5 file.
@@ -918,8 +986,9 @@ def prepare_model_dataframe(model_path, pca_path, index=None):
     mdl = parse_model_results(model_path, map_uuid_to_keys=True)
     labels = mdl['labels']
 
-    usage, _ = relabel_by_usage(labels, count='usage')
-    frames, _ = relabel_by_usage(labels, count='frames')
+    usage, original = model_numbering(mdl, count='usage')
+    original_labels = _as_original(usage, original)
+    frames, _ = model_numbering(mdl, count='frames')
 
     if not os.path.isfile(pca_path):
         raise AssertionError('The pca_path variable in the index file is not pointing to the correct file.\n'
@@ -933,7 +1002,7 @@ def prepare_model_dataframe(model_path, pca_path, index=None):
 
     _df = pd.concat((pd.DataFrame({
         'uuid': k,
-        'labels (original)': v,
+        'labels (original)': original_labels[k],
         'labels (usage sort)': usage[k],
         'labels (frames sort)': frames[k],
         'onset': compute_syllable_onset(v),
