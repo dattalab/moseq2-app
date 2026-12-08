@@ -8,6 +8,14 @@ computing:
     partition: short
     prefix: ''
     wall_time: auto
+  fit-model:
+    cluster_type: local
+    cores: null
+    gpus: 0
+    memory: 16GB
+    partition: short
+    prefix: ''
+    wall_time: auto
   scores-and-changepoints:
     cluster_type: local
     cores: null
@@ -141,39 +149,23 @@ extract:
   write_movie: true
 model:
   alpha: 5.7
-  check_every: 5
-  checkpoint_freq: -1
-  cluster_type: local
-  default_group: n/a
   e_step: false
   gamma: 1000.0
   hold_out: false
   hold_out_seed: -1
   kappa: null
-  load_groups: true
-  max_kappa: null
   max_states: 100
-  memory: 15GB
-  min_kappa: null
-  n_models: 10
-  ncpus: 0
   nfolds: 5
   nlags: 3
   noise_level: 0
   npcs: 10
-  num_iter: 100
-  out_script: train_out.sh
-  partition: short
+  num_iter: 300
   percent_split: 0
-  prefix: ''
-  progressbar: true
-  robust: false
+  robust: true
   save_model: true
-  scan_scale: log
   separate_trans: false
-  use_checkpoint: false
+  target_duration: null
   var_name: scores
-  wall_time: 06:00:00
   whiten: all
 pca:
   chunk_size: 4000
@@ -211,3 +203,5 @@ pca:
   timeout: 5
   train_on_subset: 1
   use_fft: false
+trained_model: null
+trained_pca: null

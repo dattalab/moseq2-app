@@ -27,6 +27,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -449,3 +450,40 @@ def test_the_gpu_switch_reaches_the_job(tmp_path, in_folder, fake_slurm):  # noq
     assert widget.run["state"] == "stopped"
     assert re.fullmatch(rf"Stopped at {CLOCK}, at round 0 of {FAST['num_iter']}\. There was no model "
                         r"before\.", widget.problem["title"])
+
+
+def test_a_stop_while_the_start_is_finishing_cancels_the_job(tmp_path, in_folder, fake_slurm,  # noqa: F811
+                                                            monkeypatch):
+    """Stop pressed once the queued job shows, while the start is still finishing, cancels the job.
+
+    The start shows the fit and takes its last look at Stop, then has every GUI open on the project read it again
+    before it has finished. The test holds that stretch open for a second so the Stop always lands in it.
+    """
+    from moseq2_app.notebook import _state
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    project = model_project(tmp_path / "project")
+    set_computing(project, "fit-model", cluster_type="slurm")
+    widget = _open(project, in_folder)
+    shown = threading.Event()
+    changed = _state.changed
+
+    def slow_to_tell_the_other_guis(changed_project):
+        if threading.current_thread() is not threading.main_thread() and widget.run.get("total") \
+                and not shown.is_set():
+            shown.set()
+            time.sleep(1.0)
+        changed(changed_project)
+
+    monkeypatch.setattr(_state, "changed", slow_to_tell_the_other_guis)
+    widget.start(widget.saved)
+    assert shown.wait(120), "the start never showed the fit"
+    assert (widget.run["state"], widget.run["queued"]) == ("running", True)
+
+    widget.stop()
+
+    (job_id,) = fake_slurm.jobs()
+    assert fake_slurm.calls("scancel") == [[job_id]]
+    assert widget.run["state"] == "stopped"
+    assert model.fit_run(project).state == "stopped"

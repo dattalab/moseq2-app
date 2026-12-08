@@ -131,6 +131,9 @@ class FitWidget(RunningStep):
     _esm = static_text("kit.js", "steps.js", "fit.js")
 
     def __init__(self, project: Project | None = None):
+        #: Whether the latest start has shown its fit and taken its last look at Stop; from then on Stop stops the
+        #: fit itself rather than asking the start to.
+        self._handed_over = False
         super().__init__(project)
         self.refresh()
 
@@ -306,10 +309,13 @@ class FitWidget(RunningStep):
 
     def stop(self) -> None:
         """Stop the fit: one going on, at once (``moseq2_model.project.stop``); one still starting, as soon as it
-        has started."""
-        if not self._following():
-            super().stop()
-            return
+        has started. A start that has shown its fit no longer looks at Stop while it tells the other GUIs, so the
+        fit it handed over is stopped here, once that start has finished."""
+        with self._lock:
+            if not (self._following() or self._handed_over):
+                super().stop()
+                return
+        self._finished.wait()
         self._stop_fit()
 
     def _stop_fit(self) -> None:
@@ -338,7 +344,9 @@ class FitWidget(RunningStep):
         with self._lock:
             if self.run.get("state") == "running":
                 return
-        super().start(settings)
+            if self._finished.is_set():
+                self._handed_over = False
+            super().start(settings)
 
     def _where(self, settings: Mapping) -> str:
         cluster_type = settings.get("cluster_type", self.saved.get("cluster_type"))
@@ -371,10 +379,14 @@ class FitWidget(RunningStep):
         if outcome.error is not None or fit is None:
             return run
         if fit.live:
+            # Showing the fit and taking the last look at Stop happen together, under the lock ``stop`` takes, so a
+            # Stop is either seen here or stops the handed-over fit itself.
             with self._lock:
                 self._show(fit)
                 run = dict(self.run)
-            if self._stopping.is_set():  # Stop was pressed while the fit was starting
+                self._handed_over = True
+                stopping = self._stopping.is_set()
+            if stopping:  # Stop was pressed while the fit was starting
                 self._stop_fit()
                 with self._lock:
                     return dict(self.run)
