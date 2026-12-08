@@ -123,6 +123,9 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
     # Subset extracted frames, then read them into chunked Dask arrays
     arrays = []
     for fp in report.iterate(h5ps, 'Reading the extractions'):
+        if report.current().stop_requested():
+            [h5p.close() for h5p in h5ps]
+            report.checkpoint()
         temp_extracted = fp[config_data['h5_path']]
         num_frames = int(len(temp_extracted) * config_data.get('train_on_subset', 1))
         arrays.append(

@@ -4,6 +4,9 @@ Utility functions for PCA.
 What the computations here are doing, and their progress, go to the running
 step's reporter (``moseq2_common.report.current``): each long loop is a bar, and
 dask's own progress through a computation is drawn as one (``_ReportedProgress``).
+Each long loop is also a checkpoint (``moseq2_common.report.checkpoint``): a
+step asked to stop stops there, at the next recording or iteration, and while
+dask computes, at the bar's next redraw.
 """
 
 import dask
@@ -15,6 +18,7 @@ import dask.array.linalg as lng
 from dask.distributed import as_completed
 from distributed.diagnostics.progressbar import TextProgressBar
 from moseq2_common import report
+from moseq2_common.errors import StepStopped
 from moseq2_common.timestamps import frame_rate, read_timestamps, timestamp_unit, timestamps_path
 from moseq2_pca.util import (clean_frames, insert_nans, get_changepoints, get_rps,
                              frame_rate_from_timestamps)
@@ -52,6 +56,10 @@ class _ReportedProgress(TextProgressBar):
     computation's tasks done, out of all of them. Like dask's own text bar it
     blocks until the computation ends. dask draws from its own event loop's
     thread, so the reporter is the one current where the bar was made.
+
+    It is also the computation's checkpoint: once the person asks the step to
+    stop (``Reporter.stop_requested``), the next redraw (dask's every 100 ms)
+    raises ``StepStopped`` out of the wait, and the caller closes dask.
     """
 
     def __init__(self, futures, label, reporter=None):
@@ -62,6 +70,8 @@ class _ReportedProgress(TextProgressBar):
         super().__init__(futures, complete=True)
 
     def _draw_bar(self, remaining, all, **kwargs):
+        if self._reporter.stop_requested():
+            self._stopped()
         if not all:
             return
         if self._bar is None:
@@ -75,6 +85,17 @@ class _ReportedProgress(TextProgressBar):
         if self._bar is not None:
             self._bar.__exit__(None, None, None)
             self._bar = None
+
+    def _stopped(self):
+        """Stop following the computation and raise ``StepStopped`` out of the wait."""
+        stopped = StepStopped("Stopped.")
+        if self._bar is not None:
+            self._bar.__exit__(StepStopped, stopped, None)
+            self._bar = None
+        comm = getattr(self, 'comm', None)
+        if comm is not None:
+            comm.abort()
+        raise stopped
 
 
 def compute_svd(dask_array, mean, rank, iters, missing_data, mask, recon_pcs, min_height, max_height, client):
@@ -105,6 +126,7 @@ def compute_svd(dask_array, mean, rank, iters, missing_data, mask, recon_pcs, mi
         _, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
     else:
         for iter in report.iterate(range(iters), 'Computing Iterative PCA'):
+            report.checkpoint()
             u, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
             if iter < iters - 1:
                 recon = u[:, :recon_pcs].dot(da.diag(s[:recon_pcs]).dot(v[:recon_pcs, :])) + mean
@@ -395,6 +417,7 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
 
     with h5py.File(f'{save_file}.h5', 'w') as f_scores:
         for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Computing scores'):
+            report.checkpoint()
             uuid = _session_uuid(h5, yml, verbose)
 
             with h5py.File(h5, 'r') as f:
@@ -442,6 +465,7 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
     h5_file_pointers = []
 
     for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Loading Data'):
+        report.checkpoint()
         uuid = _session_uuid(h5, yml, verbose)
         h5p = h5py.File(h5, mode='r')
         frames, mask = _load_frames(h5p, h5_path, h5_mask_path, missing_data, mask_params, chunk_size)
@@ -484,6 +508,7 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
             batch_count += 1
 
             for future, result in as_completed(futures_batch, with_results=True):
+                report.checkpoint()
                 file_idx = keys.index(future.key)
 
                 with h5py.File(h5s_batch[file_idx], mode='r') as f:
@@ -527,6 +552,7 @@ def get_changepoints_dask(changepoint_params, pca_components, h5s, yamls,
     nrps = changepoint_params.pop('rps')
 
     for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Setting up calculation', show=not progress_bar):
+        report.checkpoint()
         uuid = _session_uuid(h5, yml, verbose)
         h5p = h5py.File(h5, 'r')
 
@@ -594,6 +620,7 @@ def get_changepoints_dask(changepoint_params, pca_components, h5s, yamls,
             batch_count += 1
 
             for future, result in as_completed(futures_batch, with_results=True):
+                report.checkpoint()
                 file_idx = keys.index(future.key)
                 if result[0] is not None and result[1] is not None:
                     # Writing changepoints to h5 file as batches complete

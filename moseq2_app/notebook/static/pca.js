@@ -1,9 +1,9 @@
 // Step 5, Train PCA: its status (up to date or not, and why), the results once trained (how much of
 // the mouse's shape changes the first components capture, and the components themselves), where it
 // runs (saying the work runs inside the notebook), more settings folded away, and the button. While it
-// trains, a line follows its progress. State from Python: `status`, `results`, `sections`, `saved`,
-// `run`, `lines`, `problem` and `mode`: `trained` when Setup names a model fitted before, whose PCA the
-// step copies into the project ("Use it") instead of training one.
+// trains, the status says how far along it is and the footer holds Stop. State from Python: `status`,
+// `results`, `sections`, `saved`, `run`, `lines`, `problem` and `mode`: `trained` when Setup names a model
+// fitted before, whose PCA the step copies into the project ("Use it") instead of training one.
 
 const SVGNS = SVG_NS;
 
@@ -49,15 +49,19 @@ function captureChart(results) {
   return svg;
 }
 
+// Each component's image is clear where the shape doesn't change, so it sits on the page's own wash, in
+// light and dark; "no change" is that wash.
+const WASH = "background: var(--m2-wash); box-shadow: inset 0 0 0 1px var(--m2-rule)";
+
 function componentsGrid(results) {
   return h("div", {},
     h("div", { class: "m2-components" },
       results.components.map((src, i) => h("figure", { class: "m2-component" },
-        h("img", { src, alt: `Component ${i + 1}`, width: 96, height: 96 }),
+        h("img", { src, alt: `Component ${i + 1}`, width: 96, height: 96, style: WASH }),
         h("figcaption", {}, String(i + 1))))),
     h("div", { class: "m2-legend" },
       h("span", {}, h("span", { class: "m2-swatch", style: "background: #2a78d6" }), "lower than the average shape"),
-      h("span", {}, h("span", { class: "m2-swatch", style: "background: #d8d6d0" }), "no change"),
+      h("span", {}, h("span", { class: "m2-swatch", style: WASH }), "no change"),
       h("span", {}, h("span", { class: "m2-swatch", style: "background: #e34948" }), "higher")));
 }
 
@@ -74,11 +78,27 @@ function noteSections(sections, values, folds, setValue) {
   });
 }
 
-// While the step runs: where, and how far along. You can keep using the notebook meanwhile.
-function runningLine(run, verb) {
-  if (run.state !== "running") return null;
-  return h("div", { class: "m2-progress-line" }, h("span", { class: "m2-spinner", "aria-hidden": "true" }),
-    `${verb} on ${run.where}, ${run.progress || 0}%. You can keep using the notebook.`);
+// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along (none
+// while it copies a PCA); otherwise up to date or not, and why.
+function runStatus(status) {
+  if (status.state !== "running") return statusBand(status);
+  const percent = status.progress;
+  return h("div", { class: "m2-status" },
+    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status")),
+    h("div", { class: "m2-status-line", style: "display: flex; align-items: center; gap: 10px; padding-bottom: 8px" },
+      h("span", { class: "m2-spinner", "aria-hidden": "true" }), status.text),
+    percent == null ? null : h("div", { style: "padding: 0 18px 8px 18px" },
+      h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))));
+}
+
+// While the step runs: where, that you can keep using the notebook, and Stop (Claude's draft wording). A run
+// with no `text` (copying a PCA, about a second) has no Stop.
+function runningFooter(title, text, onStop) {
+  return h("div", { class: "m2-footer dirty" },
+    h("div", { class: "m2-footer-text" }, h("div", { class: "m2-footer-title" }, title), text || null),
+    text ? h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop"))
+      : null);
 }
 
 function runWarnings(run, lines) {
@@ -100,10 +120,10 @@ function render({ model, el }) {
     const results = model.get("results");
     const run = model.get("run");
     const adopting = model.get("mode") === "trained";
+    const where = run.where === "the cluster" ? "on the cluster" : "on this computer";
     root.replaceChildren(...[
       problemPanel(model.get("problem")),
-      statusBand(status),
-      runningLine(run, adopting ? "Copying" : "Training"),
+      runStatus(status),
       runWarnings(run, model.get("lines")),
       results.cumulative ? h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, "Results"),
@@ -115,11 +135,17 @@ function render({ model, el }) {
           "Each component is one way the mouse's shape changes, most important first."),
         componentsGrid(results)) : null,
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      runFooter(status, run, adopting
-        ? { first: "Use it", again: "Use it again", stale: "Use it", note: "Setup's Syllables from names this PCA." }
-        : { first: "Train PCA", again: "Train again", stale: "Train PCA again",
-          note: "The settings above are saved when training starts." },
-        () => model.send({ action: "start", settings: draft })),
+      run.state === "running"
+        ? runningFooter(adopting ? "Copying the PCA" : `Training ${where}`,
+          adopting ? null : results.cumulative
+            ? "You can keep using the notebook. Stop ends training, and the PCA from before stays."
+            : "You can keep using the notebook. Stop ends training.",
+          () => model.send({ action: "stop" }))
+        : runFooter(status, run, adopting
+          ? { first: "Use it", again: "Use it again", stale: "Use it", note: "Setup's Syllables from names this PCA." }
+          : { first: "Train PCA", again: "Train again", stale: "Train PCA again",
+            note: "The settings above are saved when training starts." },
+          () => model.send({ action: "start", settings: draft })),
     ].filter(Boolean));
   }
 

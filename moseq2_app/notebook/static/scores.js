@@ -1,8 +1,8 @@
 // Step 6, Scores and changepoints: status, results (how often the mouse switches movement, and a few
 // seconds of one recording with the switches marked), where it runs (saying the work runs inside the
-// notebook), more settings, the button. While it runs, a line follows its progress through the scores,
-// then the changepoints. State from Python: `status`, `results`, `sections`, `saved`, `run`, `lines`
-// and `problem`.
+// notebook), more settings, the button. While it runs, the status says how far along it is through the
+// scores, then the changepoints, and the footer holds Stop. State from Python: `status`, `results`,
+// `sections`, `saved`, `run`, `lines` and `problem`.
 
 const TRACE_COLORS = ["#3987e5", "#d95926", "#199e70"];   // three categorical slots, apart in every pairing
 
@@ -19,11 +19,27 @@ function noteSections(sections, values, folds, setValue) {
   });
 }
 
-// While the step runs: where, and how far along. You can keep using the notebook meanwhile.
-function runningLine(run, verb) {
-  if (run.state !== "running") return null;
-  return h("div", { class: "m2-progress-line" }, h("span", { class: "m2-spinner", "aria-hidden": "true" }),
-    `${verb} on ${run.where}, ${run.progress || 0}%. You can keep using the notebook.`);
+// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along (none
+// while it copies a PCA); otherwise up to date or not, and why.
+function runStatus(status) {
+  if (status.state !== "running") return statusBand(status);
+  const percent = status.progress;
+  return h("div", { class: "m2-status" },
+    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status")),
+    h("div", { class: "m2-status-line", style: "display: flex; align-items: center; gap: 10px; padding-bottom: 8px" },
+      h("span", { class: "m2-spinner", "aria-hidden": "true" }), status.text),
+    percent == null ? null : h("div", { style: "padding: 0 18px 8px 18px" },
+      h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))));
+}
+
+// While the step runs: where, that you can keep using the notebook, and Stop (Claude's draft wording). A run
+// with no `text` (copying a PCA, about a second) has no Stop.
+function runningFooter(title, text, onStop) {
+  return h("div", { class: "m2-footer dirty" },
+    h("div", { class: "m2-footer-text" }, h("div", { class: "m2-footer-title" }, title), text || null),
+    text ? h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop"))
+      : null);
 }
 
 function runWarnings(run, lines) {
@@ -61,13 +77,16 @@ function render({ model, el }) {
     const shownStatus = status.blocked && r.median === undefined ? { ...status, state: "none" } : status;
     root.replaceChildren(...[
       problemPanel(model.get("problem")),
-      statusBand(status),
-      runningLine(run, "Computing"),
+      runStatus(status),
       runWarnings(run, model.get("lines")),
       results(r),
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      runFooter(shownStatus, run, { first: "Compute", again: "Compute again", stale: "Compute again",
-        note: "The settings above are saved when it starts." }, () => model.send({ action: "start", settings: draft })),
+      run.state === "running"
+        ? runningFooter(`Computing ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`,
+          "You can keep using the notebook. Stop ends the run, and whatever it hasn't finished stays as it was.",
+          () => model.send({ action: "stop" }))
+        : runFooter(shownStatus, run, { first: "Compute", again: "Compute again", stale: "Compute again",
+          note: "The settings above are saved when it starts." }, () => model.send({ action: "start", settings: draft })),
     ].filter(Boolean));
   }
 

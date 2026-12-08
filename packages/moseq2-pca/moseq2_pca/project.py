@@ -21,6 +21,14 @@ A step holds its lock in the project while it runs (``step_lock``), so a second
 start, in another notebook or on the command line, is refused saying where the
 first started.
 
+A step stops at its reporter's next checkpoint once asked to (the GUI's Stop,
+``moseq2_common.report.checkpoint``), or at Ctrl-C: each output is written
+whole or not at all (``moseq2_common.records.atomic_outputs``), so the outputs
+from before are kept, and the settings the run saved are put back as they were
+before it. Scores and changepoints writes its two outputs one after the other,
+so a run stopped while it finds the changepoints keeps the new scores and the
+changepoints from before.
+
 Each step reads the sessions the project's ``moseq2-project.yaml`` lists
 (``moseq2_common.bookkeeping.session_index``), the same list the model and
 analysis steps use, less those ``config.yaml``'s ``exclude`` lists, in the order
@@ -75,20 +83,23 @@ from moseq2_common import capture, records, report
 from moseq2_common.changepoints import read_changepoints
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
-from moseq2_common.options import Options, read_config, read_settings, save_settings
+from moseq2_common.errors import StepStopped
+from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
 from moseq2_common.project import Project, StepStatus, check_not_old, settings_files, step_lock
 from moseq2_common.records import Record, read_record, unchanged
 from moseq2_common.report import Reporter, reporting
-from moseq2_common.trained import TrainedModel, missing_pca, own_file, project_of, trained
+from moseq2_common.trained import (ADOPT_STEP, SETTINGS_BEFORE, TrainedModel, missing_pca, own_file, project_of,
+                                   settings_before_copy, trained)
+from moseq2_common.yaml import read_yaml, write_config
 from moseq2_pca import steps
 from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read_trained_settings
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing, TrainPCAComputing,
                                 TrainPCAOptions)
 
 __all__ = ["ADOPT_STEP", "CHANGEPOINTS_EXAMPLE", "PCA_FOLDER", "PROJECT_COMPONENTS_ADVICE", "CropSizeError",
-           "NoSessionsError", "NotAPCAError", "ScoresResult", "StepStatus", "adopt_pca", "check_trained_settings",
-           "components_path", "recorded_paths", "scores_and_changepoints", "scores_results", "status", "train_pca",
-           "train_pca_results"]
+           "NoSessionsError", "NotAPCAError", "ScoresResult", "StepStatus", "adopt_pca", "changepoints_path",
+           "check_trained_settings", "components_path", "recorded_paths", "scores_and_changepoints", "scores_path",
+           "scores_results", "status", "train_pca", "train_pca_results"]
 
 #: The folder in the project the PCA steps write to, and the files they write there.
 PCA_FOLDER = "_pca"
@@ -196,11 +207,13 @@ def components_path(project: Project) -> Path:
     return Path(recorded_paths(project).get("pca_file") or _output(project, COMPONENTS))
 
 
-def _scores_path(project: Project) -> Path:
+def scores_path(project: Project) -> Path:
+    """The project's scores: those ``moseq2-project.yaml`` names, else ``_pca/pca_scores.h5``."""
     return Path(recorded_paths(project).get("pca_file_scores") or _output(project, SCORES))
 
 
-def _changepoints_path(project: Project) -> Path:
+def changepoints_path(project: Project) -> Path:
+    """The project's changepoints: those ``moseq2-project.yaml`` names, else ``_pca/changepoints.h5``."""
     return Path(recorded_paths(project).get("changepoint_file") or _output(project, CHANGEPOINTS))
 
 
@@ -279,15 +292,62 @@ def _check_typed(typed: Mapping, classes: Sequence[type[Options]], step: str) ->
         raise TypeError(f"{step} has no setting {', '.join(map(repr, unknown))}.")
 
 
-def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) -> None:
+#: What a setting held before a run saved it, when ``config.yaml`` did not hold it.
+_ABSENT = object()
+
+
+def _block(data: dict, cls: type[Options], *, make: bool = False) -> dict | None:
+    """The mapping of ``data``, ``config.yaml`` as read, that holds ``cls``'s settings (``computing.<STEP>`` for a
+    computing class); with ``make``, made a plain mapping in place, else None when there is none."""
+    def child(parent, key):
+        value = parent.get(key)
+        if not isinstance(value, Mapping):
+            if not make:
+                return None
+            value = {}
+        if make:
+            value = parent[key] = dict(value)
+        return value
+
+    if cls.SECTION == "":
+        return data
+    if cls.SECTION == "computing":
+        computing = child(data, "computing")
+        return None if computing is None else child(computing, cls.STEP)
+    return child(data, cls.SECTION)
+
+
+def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) -> list:
     """Save the settings ``typed`` for a run: each class's into its section (a setting two classes share, once);
-    one-run switches are not saved."""
+    one-run switches are not saved. What each setting saved held before (``_put_back``)."""
+    data = read_config(project.config_file)
+    before = []
     remaining = dict(typed)
     for cls in classes:
         mine = {name: remaining.pop(name) for name in list(remaining) if name in _names(cls)}
+        block = _block(data, cls) or {}
+        before += [(cls, name, block.get(name, _ABSENT)) for name in mine if name in setting_fields(cls)]
         if mine:
             save_settings(project, cls, {name: list(value) if isinstance(value, tuple) else value
                                          for name, value in mine.items()})
+    return before
+
+
+def _put_back(project: Project, before: list) -> None:
+    """Put the settings a run saved back as they were before it (``_save``'s answer)."""
+    if not before:
+        return
+    data = read_config(project.config_file)
+    for cls, name, value in before:
+        block = _block(data, cls, make=True)
+        if value is _ABSENT:
+            block.pop(name, None)
+        else:
+            block[name] = value
+    path = Path(project.config_file)
+    temporary = path.with_name(f".{path.name}.tmp")
+    write_config(data, str(temporary))
+    os.replace(temporary, path)
 
 
 # ------------------------------------------------------------------------------- the steps
@@ -328,18 +388,18 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
 
 def _train(project, opts, computing, typed, output) -> steps.TrainPCAResult:
     """``train_pca``'s work, once nothing stops it and its lock is held."""
-    _save(project, TRAIN_CLASSES, typed)
-    sessions = _sessions(project)
-    steps.check_extractions("train-pca", sessions.files)
-    record = _start_record("train-pca", opts, sessions, project=project, computing=computing)
-    result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
-                             replace_existing=True)
+    before = _save(project, TRAIN_CLASSES, typed)
+    try:
+        sessions = _sessions(project)
+        steps.check_extractions("train-pca", sessions.files)
+        record = _start_record("train-pca", opts, sessions, project=project, computing=computing)
+        result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
+                                 replace_existing=True)
+    except (StepStopped, KeyboardInterrupt):
+        _put_back(project, before)
+        raise
     _record(project, "components", result.components_file)
     return result
-
-
-#: The step of the record ``adopt_pca`` writes.
-ADOPT_STEP = "adopt-pca"
 
 
 class NotAPCAError(records.StepInputError, ValueError):
@@ -365,7 +425,7 @@ def adopt_pca(project: Project, named: TrainedModel, *, settings: Mapping | None
     with reporting(reporter):
         source = Path(named.pca)
         output = _output(project, COMPONENTS)
-        trained_settings = _check_source(project, source, output)
+        trained_settings = _check_source(project, named, output)
         opts = _resolve(project, TrainPCAOptions, typed)
         if steps.keep_existing(output, opts.overwrite_pca_train, replace_existing, step="train_pca",
                                option="overwrite_pca_train"):
@@ -374,11 +434,12 @@ def adopt_pca(project: Project, named: TrainedModel, *, settings: Mapping | None
             return _adopt(project, named, source, output, typed, trained_settings)
 
 
-def _check_source(project: Project, source: Path, output: Path) -> dict:
-    """Stop when ``source``, the PCA Setup names, cannot be used in ``project``; the settings it was trained
-    with."""
+def _check_source(project: Project, named: TrainedModel, output: Path) -> dict:
+    """Stop when ``named.pca``, the PCA of the model Setup names, cannot be used in ``project``; the settings it
+    was trained with."""
+    source = Path(named.pca)
     if not source.is_file():
-        raise missing_pca(source)
+        raise missing_pca(source, named=named.pca_named)
     if source.resolve() in (output.resolve(), components_path(project).resolve()):
         raise own_file(source, "PCA")
     try:
@@ -400,26 +461,86 @@ def _check_source(project: Project, source: Path, output: Path) -> dict:
                 "that model in Setup (`moseq2 setup --trained-model PATH`).") from None
     crop = (read_config(project.config_file).get("extract") or {}).get("crop_size")
     if isinstance(crop, (list, tuple)) and len(crop) == 2 and int(crop[0]) * int(crop[1]) != pixels:
-        side = int(round(np.sqrt(pixels)))
-        theirs = f"{side} × {side}" if side * side == pixels else f"{pixels}-pixel"
-        raise CropSizeError(
-            f"The PCA at {source} was trained on {theirs} pixel crops, and this project crops to "
-            f"{int(crop[0])} × {int(crop[1])}.",
-            fix=f"set the crop size to {side} pixels in Extract's More settings (`crop_size` in "
-                f"{project.config_file}) and extract again, so the recordings match the model.")
+        raise _crop_size_error(project, source, pixels, (int(crop[0]), int(crop[1])))
     return trained_settings
 
 
+def _crop_size_error(project: Project, source: Path, pixels: int, crop: tuple[int, int]) -> CropSizeError:
+    """W53: the PCA at ``source`` was trained on crops of ``pixels`` pixels, and ``project`` crops to ``crop``. The
+    non-square and unknown forms are Claude's drafts, for John."""
+    here = f"{crop[0]} × {crop[1]}"
+    shape = _trained_crop(source, pixels)
+    if shape is None:
+        model_config = project_of(source) / "config.yaml"
+        return CropSizeError(
+            f"The PCA at {source} was trained on crops of {pixels} pixels, and this project crops to {here} "
+            f"({crop[0] * crop[1]} pixels).",
+            fix=f"set `crop_size` in the extract section of {project.config_file} to the crop size the model's "
+                f"recordings were extracted with (`crop_size` in {model_config}) and extract again, so the "
+                "recordings match the model.")
+    rows, columns = shape
+    if rows == columns:
+        return CropSizeError(
+            f"The PCA at {source} was trained on {rows} × {rows} pixel crops, and this project crops to {here}.",
+            fix=f"set the crop size to {rows} pixels in Extract's More settings (`crop_size` in "
+                f"{project.config_file}) and extract again, so the recordings match the model.")
+    return CropSizeError(
+        f"The PCA at {source} was trained on {rows} × {columns} pixel crops, and this project crops to {here}.",
+        fix=f"set `crop_size` to [{rows}, {columns}] in the extract section of {project.config_file} and extract "
+            "again, so the recordings match the model.")
+
+
+def _frames_shape(path: Path) -> tuple[int, ...] | None:
+    """The shape of one frame of the extraction at ``path``; None when it can't be read."""
+    try:
+        with h5py.File(path, "r") as f:
+            return tuple(int(n) for n in f["frames"].shape[1:])
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _trained_crop(source: Path, pixels: int) -> tuple[int, int] | None:
+    """The crop size, (rows, columns), the PCA at ``source`` was trained on, ``pixels`` pixels in all: that of the
+    first extraction its record names that can be read (at its path, else at its path in the PCA's project), else
+    the ``crop_size`` of the PCA's project, else a square; None when none of them has that many pixels."""
+    folder = project_of(source)
+    candidates = []
+    try:
+        inputs = read_record(source).get("inputs") or []
+    except Exception:  # noqa: BLE001 -- a PCA whose record can't be read names no extractions
+        inputs = []
+    for item in inputs:
+        if isinstance(item, Mapping) and str(item.get("path", "")).endswith(".h5"):
+            places = [Path(item["path"])] + ([folder / item["relative_path"]] if item.get("relative_path") else [])
+            shape = next(filter(None, map(_frames_shape, places)), None)
+            if shape is not None:
+                candidates.append(shape)
+                break
+    try:
+        crop = ((read_yaml(str(folder / "config.yaml")) or {}).get("extract") or {}).get("crop_size")
+    except Exception:  # noqa: BLE001 -- a project whose config.yaml can't be read names no crop size
+        crop = None
+    if isinstance(crop, (list, tuple)) and len(crop) == 2:
+        candidates.append((int(crop[0]), int(crop[1])))
+    side = int(round(np.sqrt(pixels)))
+    candidates.append((side, side))
+    return next((shape for shape in candidates if len(shape) == 2 and shape[0] * shape[1] == pixels), None)
+
+
 def _adopt(project, named, source, output, typed, trained_settings) -> steps.TrainPCAResult:
-    """``adopt_pca``'s work, once nothing stops it and its lock is held."""
+    """``adopt_pca``'s work, once nothing stops it and its lock is held. The record notes what the ``pca``
+    section held of each trained setting before the copy (``SETTINGS_BEFORE``), for Setup to put back when it goes
+    back to learning the syllables (``moseq2_common.trained.restore_learned_settings``)."""
     import shutil
 
+    before = settings_before_copy(project)
     _save(project, TRAIN_CLASSES, typed)
     save_settings(project, TrainPCAOptions, trained_settings)
     record = records.start_record(ADOPT_STEP, trained_settings,
                                   [*settings_files(project, session_config=False), str(source)], project=project)
     record.note("source", str(source))
     record.note("model", str(named.model))
+    record.note(SETTINGS_BEFORE, {key: before[key] for key in trained_settings if key in before})
     stem = output.with_suffix("")
     figures = [(figure, suffix) for figure in steps.TRAIN_FIGURES for suffix in (".png", ".pdf")
                if Path(f"{source.with_suffix('')}{figure}{suffix}").is_file()]
@@ -478,22 +599,32 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
 
 
 def _scores(project, apply_opts, changepoint_opts, computing, typed, components, scores_output) -> ScoresResult:
-    """``scores_and_changepoints``' work, once nothing stops it and its lock is held."""
-    _save(project, SCORES_CLASSES, typed)
-    sessions = _sessions(project)
-    steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
-    record = _start_record("apply-pca", apply_opts, sessions, components, project=project, computing=computing)
-    scores = steps.apply_pca(sessions.files, components, str(scores_output), apply_opts, computing=computing,
-                             record=record, replace_existing=True, components_advice=PROJECT_COMPONENTS_ADVICE)
+    """``scores_and_changepoints``' work, once nothing stops it and its lock is held. Stopped before the scores
+    are written, every setting the run saved is put back; once they are, those of the changepoints and where it
+    runs, since the scores kept were computed with the rest."""
+    before = _save(project, SCORES_CLASSES, typed)
+    try:
+        sessions = _sessions(project)
+        steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
+        record = _start_record("apply-pca", apply_opts, sessions, components, project=project, computing=computing)
+        scores = steps.apply_pca(sessions.files, components, str(scores_output), apply_opts, computing=computing,
+                                 record=record, replace_existing=True, components_advice=PROJECT_COMPONENTS_ADVICE)
+    except (StepStopped, KeyboardInterrupt):
+        _put_back(project, before)
+        raise
     _record(project, "scores", scores.scores_file)
     if scores.scores_file is None:
         return ScoresResult(scores_file=None, changepoints_file=None)
-    record = _start_record("compute-changepoints", changepoint_opts, sessions, components,
-                           str(scores.scores_file), project=project, computing=computing)
-    changepoints = steps.compute_changepoints(
-        sessions.files, components, str(_output(project, CHANGEPOINTS)), changepoint_opts,
-        scores_file=str(scores.scores_file), computing=computing, record=record,
-        components_advice=PROJECT_COMPONENTS_ADVICE)
+    try:
+        record = _start_record("compute-changepoints", changepoint_opts, sessions, components,
+                               str(scores.scores_file), project=project, computing=computing)
+        changepoints = steps.compute_changepoints(
+            sessions.files, components, str(_output(project, CHANGEPOINTS)), changepoint_opts,
+            scores_file=str(scores.scores_file), computing=computing, record=record,
+            components_advice=PROJECT_COMPONENTS_ADVICE)
+    except (StepStopped, KeyboardInterrupt):
+        _put_back(project, [(cls, name, value) for cls, name, value in before if cls is not ApplyPCAOptions])
+        raise
     _record(project, "changepoints", changepoints.changepoints_file)
     if changepoints.changepoints_file is not None:
         _save_example(project, changepoints.changepoints_file)
@@ -628,7 +759,7 @@ def _scores_status(project: Project, label) -> StepStatus:
     train = _train_status(project, label)
     if train.state != "current":
         return StepStatus("blocked", WAITING_STALE if train.state == "stale" else WAITING_NONE)
-    outputs = (_scores_path(project), _changepoints_path(project))
+    outputs = (scores_path(project), changepoints_path(project))
     if not all(path.is_file() for path in outputs):
         return StepStatus("none", NOT_RUN)
     try:
@@ -670,24 +801,31 @@ def status(project: Project, step: str, *, label: Callable[[str], str] | None = 
 # ------------------------------------------------------------------------------- results
 
 
-#: The colors of the components' images: lower than the average shape, no change, higher.
-DIVERGING = ("#2a78d6", "#d8d6d0", "#e34948")
+#: The colors of the components' images: lower than the average shape, no change, higher. "No change" is the
+#: page's own background, so the images read in light and dark: each pixel is clear there and the more opaque blue
+#: or red the more the shape changes.
+DIVERGING = ("#2a78d6", "transparent", "#e34948")
 #: How many components are shown.
 SHOWN_COMPONENTS = 10
 
 
+def _rgb(color: str) -> tuple[int, int, int]:
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
 def _component_image(component: np.ndarray) -> str:
-    """One component as a small PNG data URL: blue lower than the average shape, red higher, grey no change."""
-    from matplotlib.colors import LinearSegmentedColormap
+    """One component as a small PNG data URL: blue where the mouse is lower than its average shape, red where
+    higher, each the more opaque the larger the change, and clear where there is none (``DIVERGING``)."""
     from PIL import Image
 
     side = int(round(np.sqrt(component.size)))
     image = component.reshape(side, side)
     limit = float(np.abs(image).max()) or 1.0
-    colors = LinearSegmentedColormap.from_list("m2_diverging", list(DIVERGING))
-    rgb = (colors((image / limit + 1) / 2)[..., :3] * 255).astype(np.uint8)
+    rgba = np.zeros((*image.shape, 4), np.uint8)
+    rgba[..., :3] = np.where(image[..., None] < 0, _rgb(DIVERGING[0]), _rgb(DIVERGING[2]))
+    rgba[..., 3] = np.round(np.clip(np.abs(image) / limit, 0, 1) * 255)
     buffer = io.BytesIO()
-    Image.fromarray(rgb).resize((96, 96), Image.NEAREST).save(buffer, format="PNG", optimize=True)
+    Image.fromarray(rgba, "RGBA").resize((96, 96), Image.NEAREST).save(buffer, format="PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
@@ -729,7 +867,7 @@ def scores_results(project: Project) -> dict:
 
 
 def _scores_results(project: Project) -> dict:
-    scores_file, changepoints_file = _scores_path(project), _changepoints_path(project)
+    scores_file, changepoints_file = scores_path(project), changepoints_path(project)
     if not scores_file.is_file() or not changepoints_file.is_file():
         return {}
     found = read_changepoints(changepoints_file)

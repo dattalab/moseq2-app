@@ -97,6 +97,7 @@ from moseq2_common.records import read_record, start_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
+from moseq2_common.trained import TRAINED_MODEL, restore_learned_settings, trained
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
 from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
@@ -1237,13 +1238,18 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
     A new ``config.yaml`` is written by ``generate_config`` for the camera ``settings`` names (``auto`` when it
     names none, or one with no preset), so it holds that camera's preset settings. ``settings["exclude"]`` is the
     whole list of recordings left out, by session key; one that is no recording of the project, unless it was
-    left out already, stops the step before anything is written (``recording_keys``). A folder holding a 1.5.0
-    project stops with ``OldProjectError``. Nothing else is written, and nothing is downloaded.
+    left out already, stops the step before anything is written (``recording_keys``). When ``settings`` go back to
+    learning the syllables (``trained_model`` None where a model was named), the settings a PCA copied from that
+    model wrote into the ``pca`` section are put back (``moseq2_common.trained.restore_learned_settings``). A
+    folder holding a 1.5.0 project stops with ``OldProjectError``. Nothing else is written, and nothing is
+    downloaded.
     """
     project = Project.at(Path(folder))
     check_not_old(project.folder)
     settings = dict(settings or {})
     ProjectOptions.resolve(explicit=settings)
+    back_to_learning = TRAINED_MODEL in settings and not settings[TRAINED_MODEL] and \
+        Path(project.config_file).is_file() and trained(project) is not None
     if "exclude" in settings:
         before = set(read_exclude(project))
         named = [str(name) for name in settings["exclude"]]
@@ -1254,6 +1260,8 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
         camera = settings.get("camera_type", "auto")
         generate_config(str(project.config_file), camera if camera in CAMERA_PRESETS else "auto", overwrite=False)
     save_settings(project, ProjectOptions, settings)
+    if back_to_learning:
+        restore_learned_settings(project)
     return project
 
 

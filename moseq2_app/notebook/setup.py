@@ -5,11 +5,12 @@ Setup is the step that makes it one. "Installation checks" shows
 ``moseq2_app.checks.installation_checks``, every check a tile and every problem
 its explanation and fix. "Project settings" shows the camera, the animals and
 the recordings included, each recording with its camera and length
-(``moseq2_extract.project.recordings_info``). The Animals hint says which
-head/tail detection extraction will use (``moseq2_extract.project.head_tail_line``):
-the one for the animals chosen, the project's trained classifier in their place,
-or, for implant animals on an Azure camera, that there is no version for that
-camera; the page keeps it up to date as the camera and animals are changed.
+(``moseq2_extract.project.recordings_info``; under a minute, in seconds). The
+Animals hint says which head/tail detection extraction will use
+(``moseq2_extract.project.head_tail_line``): the one for the animals chosen, the
+project's trained classifier in their place, or, for implant animals on an Azure
+camera, that there is no version for that camera; the page keeps it up to date
+as the camera and animals are changed.
 
 "Syllables from" says where the project's syllables come from: "Learn them from
 these recordings", or "A model fitted before", which shows that model's path and
@@ -74,12 +75,14 @@ OTHER_NOTE = "Defaulting to Adult C57 Mice head/tail detection."
 
 
 def _meta(info) -> str:
-    """A recording's camera and length, as its row shows them ("Kinect v2, 1 min")."""
+    """A recording's camera and length, as its row shows them: "Kinect v2, 12 min", or in seconds when it is under
+    a minute ("Kinect v2, 40 s")."""
     parts = []
     if info.camera:
         parts.append(CAMERA_NAMES.get(info.camera, info.camera))
     if info.minutes is not None:
-        parts.append(f"{info.minutes:.0f} min")
+        seconds = round(info.minutes * 60)
+        parts.append(f"{seconds} s" if seconds < 60 else f"{info.minutes:.0f} min")
     return ", ".join(parts)
 
 

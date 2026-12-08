@@ -245,3 +245,169 @@ def test_scores_again_replace_without_asking(tmp_path, in_folder):
     assert widget.problem == {}
     assert read_record(scores)["started"] != first
     assert widget.status["state"] == "current"
+
+
+def test_train_pca_is_out_of_date_once_a_recording_is_extracted_again(tmp_path, in_folder):
+    from pca_projects import write_extraction
+
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    key, where, uuid, start = SESSIONS[1]
+    extraction = Path(project.folder) / "aggregate_results" / where / "results.h5"
+    # written under another name and renamed into place, as extraction writes it
+    os.replace(write_extraction(extraction.with_name("partial.h5"), uuid, where, start, frames=180), extraction)
+
+    widget = _open(project, in_folder, "train_pca")
+
+    assert widget.status == {"state": "stale", "blocked": False,
+                             "text": "Out of date: yak was extracted again since it was trained."}
+
+
+def test_train_pca_is_out_of_date_once_a_recording_is_included_again(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project", exclude=[SESSIONS[1][0]])
+    in_folder(project.folder)
+    _trained(project)
+    assert _open(project, in_folder, "train_pca").status["state"] == "current"
+    set_exclude(project, [])
+
+    widget = _open(project, in_folder, "train_pca")
+
+    assert widget.status == {"state": "stale", "blocked": False,
+                             "text": "Out of date: yak was included again since it was trained."}
+
+
+def _stop_at(monkeypatch, label: str, seen: list | None = None) -> None:
+    """Press the GUI's Stop as its run opens the bar ``label``, keeping the status shown then in ``seen``."""
+    from moseq2_app.notebook import pca as gui
+
+    opened = gui._PhaseReporter.progress
+
+    def progress(self, name, total=None, *, unit=""):
+        if name == label:
+            if seen is not None:
+                seen.append(dict(self._widget.status))
+            self._widget.stop()
+        return opened(self, name, total, unit=unit)
+
+    monkeypatch.setattr(gui._PhaseReporter, "progress", progress)
+
+
+def test_stop_ends_training_and_keeps_the_pca_and_settings_from_before(tmp_path, in_folder, monkeypatch):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    components = Path(project.folder) / "_pca" / "pca.h5"
+    started, config = read_record(components)["started"], read_yaml(str(project.config_file))
+    widget = _open(project, in_folder, "train_pca")
+    seen = []
+    _stop_at(monkeypatch, "Reading the extractions", seen)
+
+    widget.start({**widget.saved, "rank": 5})
+    run = widget.wait(300)
+
+    when = run["started"]
+    assert seen == [{"state": "running", "blocked": False, "progress": 0,
+                     "text": f"Training: 0% done, started {when}."}]
+    assert run["state"] == "stopped"
+    assert (widget.problem["title"], widget.problem["fix"]) == (
+        f"Stopped at {run['finished_at']}. The PCA from before is kept.", "press Train PCA to start again.")
+    assert read_record(components)["started"] == started
+    assert read_yaml(str(project.config_file)) == config
+    assert widget.status == {"state": "current", "blocked": False,
+                             "text": f"Up to date: trained on all 3 included recordings, {_when(components)}."}
+
+
+def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, monkeypatch):
+    project = pca_project(tmp_path / "project")
+    widget = _open(project, in_folder, "train_pca")
+    _stop_at(monkeypatch, "Reading the extractions")
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "stopped"
+    assert widget.problem["title"] == f"Stopped at {run['finished_at']}. There was no PCA before."
+    assert widget.status["text"] == "Not run yet."
+    assert not (Path(project.folder) / "_pca" / "pca.h5").exists()
+
+
+def test_the_status_while_running_says_how_far_along_and_where(tmp_path, in_folder):
+    project = pca_project(tmp_path / "project")
+    train = _open(project, in_folder, "train_pca")
+    scores = _open(project, in_folder, "scores_and_changepoints")
+
+    train.run = {"state": "running", "where": "the cluster", "started": "10:05", "progress": 40, "items": {}}
+    scores.run = {"state": "running", "where": "this computer", "started": "10:07", "progress": 75, "items": {}}
+    train.refresh()
+    scores.refresh()
+
+    assert train.status == {"state": "running", "blocked": False, "progress": 40,
+                            "text": "Training: 40% done, started 10:05 on the cluster."}
+    assert scores.status == {"state": "running", "blocked": False, "progress": 75,
+                             "text": "Computing the scores and changepoints: 75% done, started 10:07."}
+
+
+def test_stop_while_finding_changepoints_says_the_scores_were_computed(tmp_path, in_folder, monkeypatch):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    _scored(project)
+    folder = Path(project.folder) / "_pca"
+    scores_started = read_record(folder / "pca_scores.h5")["started"]
+    changepoints_started = read_record(folder / "changepoints.h5")["started"]
+    widget = _open(project, in_folder, "scores_and_changepoints")
+    _stop_at(monkeypatch, "Setting up calculation")
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "stopped"
+    assert (widget.problem["title"], widget.problem["fix"]) == (
+        f"Stopped at {run['finished_at']}, after the scores were computed. The changepoints from before are kept.",
+        "press Compute to start again.")
+    assert read_record(folder / "pca_scores.h5")["started"] != scores_started
+    assert read_record(folder / "changepoints.h5")["started"] == changepoints_started
+
+
+def test_stopping_the_first_scores_says_there_were_none(tmp_path, in_folder, monkeypatch):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    widget = _open(project, in_folder, "scores_and_changepoints")
+    _stop_at(monkeypatch, "Loading Data")
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "stopped"
+    assert widget.problem["title"] == f"Stopped at {run['finished_at']}. There were no scores or changepoints before."
+    assert not (Path(project.folder) / "_pca" / "pca_scores.h5").exists()
+
+
+def test_component_images_are_clear_where_the_shape_does_not_change():
+    """Each component's image is blue where the mouse is lower than its average shape and red where higher, the
+    more opaque the larger the change, and clear where there is none, so it reads on the page's background in
+    light and dark."""
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from moseq2_pca.project import _component_image
+
+    component = np.zeros((80, 80))
+    component[:40, :40] = -2.0
+    component[40:, 40:] = 4.0
+    component[:40, 40:] = 1.0
+
+    url = _component_image(component.ravel())
+    image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+
+    assert (image.mode, image.size) == ("RGBA", (96, 96))
+    pixels = np.asarray(image)
+    assert tuple(pixels[10, 10]) == (0x2a, 0x78, 0xd6, 128)   # lower, half the largest change
+    assert tuple(pixels[80, 80]) == (0xe3, 0x49, 0x48, 255)   # higher, the largest change
+    assert tuple(pixels[10, 80]) == (0xe3, 0x49, 0x48, 64)    # higher, a quarter of it
+    assert pixels[80, 10, 3] == 0                              # no change: clear

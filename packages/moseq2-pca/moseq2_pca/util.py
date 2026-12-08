@@ -1078,6 +1078,10 @@ def initialize_dask(nworkers=50, processes=1, memory='4GB', cores=1,
             elapsed_time = (time.time() - start_time) / 60
 
             while active_workers < nworkers and elapsed_time < timeout:
+                if report.current().stop_requested():
+                    # the caller closes dask only once this returns, so a stop while the jobs queue closes it here
+                    close_dask(client, cluster, timeout)
+                    report.checkpoint()
                 tmp = len(client.scheduler_info()['workers'])
                 if tmp - active_workers > 0:
                     pbar.advance(tmp - active_workers)

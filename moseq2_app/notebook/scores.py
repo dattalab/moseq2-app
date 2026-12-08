@@ -11,8 +11,11 @@ recording's first three components with the switches found; "Where it runs" and
 ``moseq2_pca.project.scores_and_changepoints`` in the background, the scores
 then the changepoints, with the settings changed on the page, which it saves
 first, as ``moseq2 scores-and-changepoints`` saves the options typed; the button
-is the answer to replacing the scores computed before. While it runs, a line
-follows its progress through both.
+is the answer to replacing the scores computed before. While it runs, "Status"
+says so, with how far along it is through both and when it started, and Stop
+ends it at the step's next checkpoint: an output it hasn't finished keeps what
+was there before, and the problem panel says when it stopped and which were
+kept (the scores are written before the changepoints are found).
 
 Like Train PCA (``moseq2_app.notebook.pca``), the work runs in the notebook's
 own Python, and "Where it runs" says so (W20).
@@ -22,10 +25,22 @@ from __future__ import annotations
 
 from moseq2_app.notebook._widget import static_text
 from moseq2_app.notebook.pca import PCAStep
+from moseq2_common.errors import ExpectedError
+from moseq2_common.records import run_of
 from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions, ScoresComputing
 from moseq2_pca.pca.util import CHANGEPOINTS_BAR, SCORES_BAR
 
 __all__ = ["ScoresWidget", "scores_and_changepoints"]
+
+#: What the status says while the step runs (Claude's draft).
+SCORING = "Computing the scores and changepoints: {percent}% done, started {when}{where}."
+#: What the problem panel says once Stop has ended the run: before the scores were written, then after (Claude's
+#: drafts).
+STOPPED = "Stopped at {when}. The scores and changepoints from before are kept."
+STOPPED_FIRST = "Stopped at {when}. There were no scores or changepoints before."
+STOPPED_AFTER_SCORES = "Stopped at {when}, after the scores were computed. The changepoints from before are kept."
+STOPPED_AFTER_SCORES_FIRST = "Stopped at {when}, after the scores were computed. There were no changepoints before."
+COMPUTE_AGAIN = "press Compute to start again."
 
 
 class ScoresWidget(PCAStep):
@@ -36,6 +51,7 @@ class ScoresWidget(PCAStep):
     OPTIONS = (ChangepointsOptions, ApplyPCAOptions)
     MORE_SETTINGS = ("threshold", "sigma", "dims")
     PHASES = (SCORES_BAR, CHANGEPOINTS_BAR)
+    RUNNING = SCORING
     _esm = static_text("kit.js", "steps.js", "scores.js")
 
     def _results(self, name) -> dict:
@@ -50,6 +66,26 @@ class ScoresWidget(PCAStep):
         from moseq2_pca import project as pca
 
         return pca.scores_and_changepoints(self.project, settings=typed, replace_existing=True, reporter=reporter)
+
+    def _kept(self) -> tuple:
+        """The run that wrote the project's scores (``run_of``; None when there are none), and whether the project
+        has changepoints."""
+        from moseq2_pca import project as pca
+
+        try:
+            scores, changepoints = pca.scores_path(self.project), pca.changepoints_path(self.project)
+        except Exception:  # noqa: BLE001 -- a project whose bookkeeping can't be read has no outputs to speak of
+            return None, False
+        return (run_of(scores) or {"file": True} if scores.is_file() else None), changepoints.is_file()
+
+    def _stopped(self, when: str) -> ExpectedError:
+        scores, changepoints = self._before or (None, False)
+        now, _ = self._kept()
+        if now is not None and now != scores:
+            text = STOPPED_AFTER_SCORES if changepoints else STOPPED_AFTER_SCORES_FIRST
+        else:
+            text = STOPPED if scores is not None else STOPPED_FIRST
+        return ExpectedError(text.format(when=when), fix=COMPUTE_AGAIN)
 
 
 def scores_and_changepoints() -> ScoresWidget:
