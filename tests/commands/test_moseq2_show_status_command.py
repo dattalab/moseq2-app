@@ -1,0 +1,345 @@
+"""``moseq2 show-status``: where each step of the project in the working folder stands.
+
+It prints one line per step of the pipeline notebook, in the notebook's order
+and numbering, "{n}. {Step}: {status}" (W57). Each status is what the step's GUI
+shows: the GUI's own status line for Train PCA, Scores and changepoints, Fit
+model and Analysis, and for Setup, the Arena tool, Extract and Assign groups what
+their GUIs list. Extraction diagnostics says what its last run saved while that
+is up to date. Recordings are named as the GUIs name them. ``--json`` prints the
+same as a list of ``{"step", "state", "text"}``. Nothing is computed or written.
+Outside a project it says how to start one; in a project made by MoSeq2 1.5.0 it
+stops as every command does (``tests/project/test_old_projects.py``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+# Importing Fit model's project layer starts JAX, which logs a line. The live logging pytest.ini turns on puts
+# pytest's own sys.stdout back while it shows a record, so a record logged inside ``CliRunner.invoke`` sends the
+# rest of the command's output to pytest rather than to the result: the import happens here, before any command.
+import moseq2_model.project  # noqa: F401
+import moseq2_pca.util as pca_util
+from extract_projects import recorded_extraction, small_project
+from pca_projects import SESSIONS, pca_project, set_exclude
+
+from moseq2_app.cli import cli
+from moseq2_common.project import Project
+from moseq2_common.records import read_record
+from moseq2_common.yaml import read_yaml, write_config
+
+#: The fixture's four recordings, by folder, and their session keys.
+RECORDINGS = ("amphetamine_example_0", "amphetamine_example_1", "saline_example_0", "saline_example_1")
+KEYS = [f"{name}/depth.avi" for name in RECORDINGS]
+
+#: Each step as the command names it, in the notebook's order.
+NAMES = ["Setup", "Arena tool", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints",
+         "Fit model", "Assign groups", "Analysis"]
+#: Each step as ``--json`` keys it, in the same order.
+STEPS = ["setup", "arena", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
+         "assign-groups", "analyze"]
+
+#: What a new project shows: the recordings found, and every later step not run or waiting for the one before.
+NEW_PROJECT = [
+    "1. Setup: Kinect v2 (detected), adult C57 mice; 4 recordings included, none left out.",
+    "2. Arena tool: every recording uses the project's arena settings.",
+    "3. Extract: 4 new.",
+    "4. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
+    "5. Train PCA: Not run yet.",
+    "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
+    "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
+    "8. Assign groups: every recording is in group default.",
+    "9. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
+]
+
+
+@pytest.fixture
+def in_folder(monkeypatch):
+    """Run a block with the working folder set, as a notebook in that folder runs."""
+    before = os.getcwd()
+    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
+    yield os.chdir
+    os.chdir(before)
+
+
+def _run(folder, *args):
+    """``moseq2 show-status <args>`` run in ``folder``, as typed."""
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        return CliRunner().invoke(cli, ["show-status", *map(str, args)], prog_name="moseq2")
+    finally:
+        os.chdir(before)
+
+
+def _lines(project) -> dict:
+    """``moseq2 show-status``'s status of each step in ``project``, by the step's name."""
+    result = _run(project.folder)
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert [line.split(": ", 1)[0] for line in lines] == [f"{n}. {name}" for n, name in enumerate(NAMES, 1)]
+    return {name: line.split(": ", 1)[1] for name, line in zip(NAMES, lines)}
+
+
+def _json(project) -> dict:
+    """``moseq2 show-status --json``'s entries in ``project``, by step."""
+    result = _run(project.folder, "--json")
+    assert result.exit_code == 0, result.output
+    return {entry["step"]: entry for entry in json.loads(result.stdout)}
+
+
+def _listing(folder: Path) -> dict:
+    """Every file under ``folder``, with its bytes and modification time."""
+    return {str(path.relative_to(folder)): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in sorted(Path(folder).rglob("*")) if path.is_file()}
+
+
+def _open(project, in_folder, step):
+    import moseq2_app.notebook as notebook
+
+    in_folder(project.folder)
+    return getattr(notebook, step)()
+
+
+def _shown(widget) -> dict:
+    """A step GUI's status as ``--json`` gives it."""
+    return {"state": widget.status["state"], "text": widget.status["text"]}
+
+
+def _entry(found: dict) -> dict:
+    return {"state": found["state"], "text": found["text"]}
+
+
+def _set(project, **values) -> None:
+    """``values`` written at the top level of ``config.yaml``, as Setup and Assign groups save them."""
+    data = read_yaml(str(project.config_file))
+    data.update(values)
+    write_config(data, str(project.config_file))
+
+
+def test_a_new_project_shows_each_step_not_run(tmp_path, raw_sessions):
+    """A folder of recordings Setup made a project of: the recordings found, and every later step not run yet or
+    waiting for the one before it. Nothing in the project is written or touched."""
+    project = small_project(tmp_path / "project", raw_sessions, RECORDINGS)
+    before = _listing(project.folder)
+
+    result = _run(project.folder)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == NEW_PROJECT
+    assert result.stderr == ""
+    assert _listing(project.folder) == before
+
+
+def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
+    """A project partway through: one recording left out, one extracted, one to redo, one to extract again whose
+    arena was adjusted, two groups. Each line says what that step's GUI shows."""
+    from moseq2_extract.session_config import save_entry
+
+    project = small_project(tmp_path / "project", raw_sessions, RECORDINGS)
+    _set(project, animals="fiber", exclude=[KEYS[3]], groups={KEYS[0]: "amph", KEYS[1]: "amph", KEYS[2]: "saline"})
+    recorded_extraction(project, KEYS[0])
+    recorded_extraction(project, KEYS[1], record=False)
+    recorded_extraction(project, KEYS[2]).unlink()
+    save_entry(project, KEYS[2], {"noise_tolerance": 37})
+
+    lines = _lines(project)
+    found = _json(project)
+
+    assert lines["Setup"] == "Kinect v2 (detected), large mice with fiber implants; 3 recordings included, 1 left out."
+    setup = _open(project, in_folder, "setup")
+    assert {key: setup.saved[key] for key in ("camera_type", "animals", "exclude")} == \
+        {"camera_type": "auto", "animals": "fiber", "exclude": [KEYS[3]]}
+    camera = next(field for field in setup.sections[0]["fields"] if field["key"] == "camera_type")
+    assert camera["hint"] == "Detected: Kinect v2, in all 4 recordings."
+
+    assert lines["Arena tool"] == "1 recording with its own arena settings."
+
+    assert lines["Extract"] == "1 extracted, 1 new, 1 to redo."
+    extract = _open(project, in_folder, "extract")
+    assert Counter(row["plan"] for row in extract.recordings) == {"done": 1, "new": 1, "redo": 1}
+
+    assert lines["Extraction diagnostics"] == "Waiting for Extract: 1 recording hasn't finished extracting."
+    diagnostics = _open(project, in_folder, "diagnostics")
+    assert diagnostics.problem["title"] == ("Diagnostics compares every recording, and 1 hasn't finished extracting: "
+                                            f"{KEYS[2]}.")
+
+    assert lines["Assign groups"] == "3 recordings in 2 groups (amph 2, saline 1)."
+    groups = _open(project, in_folder, "assign_groups")
+    assert [(item["group"], item["count"]) for item in groups.counts] == [("amph", 2), ("saline", 1)]
+
+    for step, gui in (("train-pca", "train_pca"), ("scores-and-changepoints", "scores_and_changepoints"),
+                      ("fit-model", "fit_model"), ("analyze", "analysis")):
+        assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
+    assert [lines[name] for name in NAMES[4:7]] + [lines["Analysis"]] == [
+        "Not run yet.",
+        "Waiting for Train PCA, which hasn't been run yet. Run it first.",
+        "Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
+        "Waiting for Fit model, which hasn't been run yet. Run it first.",
+    ]
+
+
+def _when(output) -> str:
+    ended = datetime.fromisoformat(read_record(output)["ended"])
+    return f"{ended:%Y-%m-%d} at {ended:%H:%M}"
+
+
+def _pca_done(folder, in_folder):
+    """A project of synthetic extractions (``pca_projects``), with Train PCA and Scores and changepoints run."""
+    from moseq2_pca.project import scores_and_changepoints, train_pca
+
+    project = pca_project(folder)
+    in_folder(project.folder)
+    train_pca(project)
+    scores_and_changepoints(project)
+    return project
+
+
+def test_the_pca_and_later_lines_name_recordings_as_the_guis_do(tmp_path, in_folder):
+    """Train PCA and Scores and changepoints up to date, then a recording left out: each GUI's status and its line
+    are the same, the recording named by its folder as the GUIs name it."""
+    project = _pca_done(tmp_path / "project", in_folder)
+    guis = {"train-pca": "train_pca", "scores-and-changepoints": "scores_and_changepoints", "fit-model": "fit_model",
+            "analyze": "analysis"}
+
+    found = _json(project)
+    components = Path(project.folder) / "_pca" / "pca.h5"
+    assert found["train-pca"]["text"] == f"Up to date: trained on all 3 included recordings, {_when(components)}."
+    assert found["scores-and-changepoints"]["state"] == "current"
+    assert _entry(found["fit-model"]) == {"state": "none", "text": "Not run yet."}
+    for step, gui in guis.items():
+        assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
+
+    set_exclude(project, [SESSIONS[1][0]])
+    found = _json(project)
+    assert _entry(found["train-pca"]) == {"state": "stale", "text": "Out of date: yak was left out after it was trained."}
+    assert _entry(found["fit-model"]) == {
+        "state": "blocked", "text": "Waiting for Scores and changepoints, which is out of date. Run it first."}
+    for step, gui in guis.items():
+        assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
+    assert _lines(project)["Train PCA"] == "Out of date: yak was left out after it was trained."
+
+
+def test_a_project_copied_with_new_file_times_shows_the_same_status(tmp_path, in_folder):
+    """Copied with ``shutil.copytree`` and every file time moved a day on, the project's steps stand where they
+    did: nothing is judged by a file's time."""
+    project = _pca_done(tmp_path / "project", in_folder)
+    before = _lines(project)
+    assert before["Train PCA"].startswith("Up to date")
+
+    moved = tmp_path / "moved"
+    shutil.copytree(project.folder, moved)
+    for folder, _, names in os.walk(moved):
+        for name in names:
+            path = os.path.join(folder, name)
+            stat = os.stat(path)
+            os.utime(path, (stat.st_atime + 86400, stat.st_mtime + 86400))
+
+    assert _lines(Project.at(moved)) == before
+
+
+@pytest.mark.parametrize("labelling", [False, True])
+def test_a_running_fit_says_how_far_it_has_got(tmp_path, in_folder, monkeypatch, labelling):
+    """While a fit (or labelling with a model fitted before) runs, Fit model's line says how far it has got, as its
+    GUI does, and Analysis waits for it."""
+    from moseq2_model import project as model
+
+    project = pca_project(tmp_path / "project")
+    started = datetime.now().astimezone().isoformat()
+    total = 3 if labelling else 300
+    running = model.FitRun(state="running", where="notebook", started=started, pid=os.getpid(), host="here",
+                           done=2, total=total, labelling=labelling)
+    monkeypatch.setattr(model, "fit_run", lambda project: running)
+
+    found = _json(project)
+
+    when = datetime.fromisoformat(started).strftime("%H:%M")
+    expected = f"Labelling 2 of 3 recordings, started {when}." if labelling else \
+        f"Fitting: round 2 of 300, started {when}."
+    assert _entry(found["fit-model"]) == {"state": "running", "text": expected}
+    assert _entry(found["analyze"]) == {
+        "state": "blocked", "text": "Waiting for Fit model, which is running now. Analysis can run once it finishes."}
+    assert _shown(_open(project, in_folder, "fit_model")) == _entry(found["fit-model"])
+    assert _shown(_open(project, in_folder, "analysis")) == _entry(found["analyze"])
+
+
+def test_extraction_diagnostics_reads_what_it_saved_and_compares_nothing(tmp_path, raw_sessions, monkeypatch):
+    """Extraction diagnostics' line is the GUI's lead while what its last run saved is up to date, and otherwise
+    says it has not run or why it is out of date; the recordings are never compared."""
+    from dataclasses import replace
+
+    from moseq2_app import diagnostics
+    from moseq2_common.records import start_record, write_record
+
+    project = small_project(tmp_path / "project", raw_sessions, RECORDINGS[:2])
+    for key in KEYS[:2]:
+        recorded_extraction(project, key)
+    monkeypatch.setattr(diagnostics, "_check", lambda *args, **kwargs: pytest.fail("the recordings were compared"))
+
+    assert _lines(project)["Extraction diagnostics"] == "Not run yet."
+
+    saved = diagnostics.Diagnostics(values={KEYS[0]: {}, KEYS[1]: {}},
+                                    flagged=[diagnostics.Flagged(KEYS[0], ["Looks bigger than in the other "
+                                                                           "recordings"], None)],
+                                    figure=[], flagged_file=Path(project.folder) / "_diagnostics" / "flagged.yaml")
+    monkeypatch.setattr(diagnostics, "_saved", lambda *args: saved)
+    assert _entry(_json(project)["check-extractions"]) == {
+        "state": "current", "text": "1 of 2 recordings extracted unusually."}
+    monkeypatch.setattr(diagnostics, "_saved", lambda *args: replace(saved, flagged=[]))
+    assert _lines(project)["Extraction diagnostics"] == "Every recording extracted as expected."
+
+    # what a run saved, no longer up to date
+    monkeypatch.setattr(diagnostics, "_saved", lambda *args: None)
+    listed = Path(project.folder) / "_diagnostics" / "flagged.yaml"
+    listed.parent.mkdir()
+    listed.write_text("{}\n")
+    opts = diagnostics._options(project)
+    write_record(listed, start_record("check-extractions", replace(opts, mouse_threshold=opts.mouse_threshold + 5),
+                                      project=project).finish({}))
+    assert _entry(_json(project)["check-extractions"]) == {
+        "state": "stale", "text": "Out of date: its mouse threshold changed since it ran."}
+    write_record(listed, start_record("check-extractions", opts, project=project).finish({}))
+    assert _entry(_json(project)["check-extractions"]) == {
+        "state": "stale", "text": "Out of date: the extractions changed since it ran."}
+
+
+def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
+    """``--json`` gives each step, in the notebook's order, as ``{"step", "state", "text"}``: the same text as the
+    line, and the state the step's status has."""
+    project = small_project(tmp_path / "project", raw_sessions, RECORDINGS)
+
+    result = _run(project.folder, "--json")
+
+    assert result.exit_code == 0, result.output
+    entries = json.loads(result.stdout)
+    assert [entry["step"] for entry in entries] == STEPS
+    assert all(set(entry) == {"step", "state", "text"} for entry in entries)
+    assert [entry["state"] for entry in entries] == ["current", "current", "none", "blocked", "none", "blocked",
+                                                     "blocked", "none", "blocked"]
+    assert [f"{n}. {name}: {entry['text']}" for n, (name, entry) in enumerate(zip(NAMES, entries), 1)] == NEW_PROJECT
+
+
+def test_outside_a_project_it_says_how_to_start_one(tmp_path):
+    result = _run(tmp_path)
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == (f"Error: `moseq2 show-status` runs in a project folder, and {tmp_path} has no "
+                             "config.yaml.\nTo fix it: run it from your project folder, or start a project here with "
+                             "`moseq2 setup`.\n")
+
+
+def test_it_is_listed_under_records():
+    result = CliRunner().invoke(cli, ["--help"], prog_name="moseq2")
+
+    assert result.exit_code == 0
+    records = result.output.index("Records:")
+    assert result.output.index("  show-status ", records) < result.output.index("  print-record ", records)

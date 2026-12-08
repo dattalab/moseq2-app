@@ -10,9 +10,6 @@ recording is left out of them in Setup.
 
 A key given that names no session stops the run, since a typo would otherwise
 quietly keep the session in.
-
-The progress display flags an output computed with a session the current
-``exclude`` leaves out.
 """
 
 from __future__ import annotations
@@ -254,24 +251,3 @@ def test_the_record_names_the_sessions_used(project, monkeypatch):
     notes = read_record(project / "models" / "model.p")["notes"]
     assert notes["sessions"] == [BEE, CAT]
     assert notes["exclude"] == [ANT]
-
-
-# ------------------------------------------------------------------ the progress display
-
-
-def test_progress_flags_an_output_computed_with_a_session_exclude_now_leaves_out(project):
-    from moseq2_app.project import stale_outputs
-    from moseq2_common.project import Project
-    from moseq2_common.records import start_record, write_h5_record
-
-    proj = Project.at(project)
-    sessions = [project / "aggregate_results" / folder / "results.h5" for _, folder, _, _ in SESSIONS]
-    record = start_record("apply-pca", {}, sessions, project=proj)
-    with h5py.File(project / "_pca" / "pca_scores.h5", "w") as f:
-        write_h5_record(f, record.finish({}))
-
-    lines = stale_outputs(proj)
-
-    assert any(ANT in line and "Setup's recording list now leaves out" in line and "run scores-and-changepoints again" in line
-               for line in lines), lines
-    assert not any(BEE in line for line in lines), lines

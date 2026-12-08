@@ -3,13 +3,12 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. ``moseq2 print-record``, ``find-roi``, ``train-pca``,
+beside it. ``moseq2 print-record``, ``show-status``, ``find-roi``, ``train-pca``,
 ``scores-and-changepoints``, ``fit-model`` and ``analyze``, Setup (``moseq2 setup`` and
-``moseq2_extract.project.set_up``, which the notebook's Setup step calls), the
-project layer's config and flip-classifier writers and the notebooks' project
-cell (``moseq2_app.project.start``) stop on one before doing anything, naming
-the file that showed it and the two ways forward, and leave every file in it as
-it was.
+``moseq2_extract.project.set_up``, which the notebook's Setup step calls), and the
+project layer's config and flip-classifier writers stop on one before doing
+anything, naming the file that showed it and the two ways forward, and leave
+every file in it as it was.
 
 A 1.5 notebook run against 1.6.0 stops at its first project cell: each name a
 1.5.0 notebook imports that 1.6.0 removed stops the import with
@@ -110,10 +109,10 @@ def _groups():
     return {"moseq2": moseq2}
 
 
-#: The ``moseq2`` commands run here with only what they require: ``print-record`` and ``analyze``. The other
-#: steps are checked on their own (``moseq2 setup``, ``find-roi``, ``train-pca``, ``scores-and-changepoints``,
-#: ``fit-model``), and ``moseq2 standalone`` reads no project.
-MOSEQ2_COMMANDS = ("analyze", "print-record")
+#: The ``moseq2`` commands run here with only what they require: ``print-record``, ``show-status`` and
+#: ``analyze``. The other steps are checked on their own (``moseq2 setup``, ``find-roi``, ``train-pca``,
+#: ``scores-and-changepoints``, ``fit-model``), and ``moseq2 standalone`` reads no project.
+MOSEQ2_COMMANDS = ("analyze", "print-record", "show-status")
 
 
 def _commands():
@@ -257,20 +256,6 @@ def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
         result = CliRunner().invoke(moseq2, ["setup", "--animals", "fiber"])
     assert result.exit_code == 1
     assert INSTALL_1_5 in result.stderr and f"{file} shows that" in result.stderr and reason in result.stderr
-    assert snapshot(folder) == before
-
-
-@pytest.mark.parametrize("kind", list(OLD_KINDS))
-def test_the_notebooks_project_cell_stops_on_a_1_5_project(tmp_path, kind):
-    """``moseq2_app.project.start``, every 1.6 notebook's first project cell, stops on a 1.5.0 project."""
-    from moseq2_app.project import start
-    from moseq2_common.project import OldProjectError
-
-    folder = old_project(tmp_path / "project", kind)
-    before = snapshot(folder)
-
-    with pytest.raises(OldProjectError, match="1.6.0 does not read or convert"):
-        start(str(folder))
     assert snapshot(folder) == before
 
 
