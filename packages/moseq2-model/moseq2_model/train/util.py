@@ -50,11 +50,17 @@ class FitNaNError(ExpectedError):
         self.parameter = parameter
         self.log = log
         where = log or "this command's output"
+        report = f"If it stops at the same round, please report it at {ISSUES} with the fit's log, {where}."
+        # The fixes' second halves are Claude's drafts, for John: leaving a recording out puts Train PCA, and
+        # Scores and changepoints after it, out of date, and Fit model waits for both.
         super().__init__(
             f"The fit stopped at round {round} of {total}: the model's {parameter} stopped being numbers (NaN). "
             "The model from before is kept.",
-            fix="run Extraction diagnostics and leave out any recording it flags, then fit again; if it stops at "
-                f"the same round, please report it at {ISSUES} with the fit's log, {where}.")
+            fix="run Extraction diagnostics and leave out any recording it flags, then run Train PCA and Scores "
+                f"and changepoints again before fitting again. {report}",
+            command_line_fix="run `moseq2 check-extractions` and leave out any recording it flags (`moseq2 setup "
+                             "--exclude RECORDING`), then run `moseq2 train-pca` and `moseq2 "
+                             f"scores-and-changepoints` again before `moseq2 fit-model`. {report}")
 
     def with_log(self, log):
         """The same error, naming ``log`` as the fit's log."""

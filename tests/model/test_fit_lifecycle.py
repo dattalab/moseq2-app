@@ -1,0 +1,540 @@
+"""What a fit leaves behind when it ends without writing a model, and how fits are started without stepping on each
+other.
+
+A fit saves the fit settings typed for it into ``config.yaml`` before it runs. When it then ends without writing a
+model (stopped, failed, or refused by a check after the save) and the project has a model from before, those
+settings go back as they were, so the kept model stays up to date with ``config.yaml``; with no model from before
+they stay as typed, for the next try. Where it runs is never put back. Whichever process sees the fit end puts them
+back: the start for a refusal, the fit's own process for a stop or a failure it can report, and ``fit_run``, once,
+for a process ended outright or a job cancelled in the queue.
+
+A Fit model lock left on another computer by a cluster job that ended without removing it is taken over once the
+last fit is known to have failed or stopped, and a cluster job's lock says so ("on the cluster", W8). Only a fit
+on the cluster asks for GPUs, and a job that finds none says why with its help page, which reaches whoever reads
+the fit's state. Two fits started at once take turns at the start, so the second finds the first running (W35)
+rather than unsettling it. A fit of every recording in a scores file takes them in the order they were recorded,
+so the same scores and seed give the same model whatever uuids the recordings were given. Fit model counts
+syllables as Analysis does: its usage chart is how often each syllable occurs, numbered from 0 as the model numbers
+them, and its count of syllables is those that make up 99% of the times syllables occur
+(``moseq2_common.syllables.covering``).
+
+The cluster tests run against the stand-ins in ``tests/fake_slurm``; the fits are the small projects of
+``model_projects``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+from model_projects import FAST, _poses, model_project, set_section
+from pca_projects import set_computing
+from reporting import CollectingReporter
+from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
+
+from moseq2_common.yaml import read_yaml, write_yaml
+
+#: What the model from before holds in these tests, where only whether it is kept matters.
+KEPT = b"the model from before"
+
+
+@pytest.fixture
+def project(tmp_path):
+    return model_project(tmp_path / "project")
+
+
+def _models(project) -> Path:
+    return Path(project.folder) / "models"
+
+
+def _kept_model(project) -> Path:
+    """A model from before, as a fit that ended earlier left it."""
+    path = _models(project) / "model.p"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(KEPT)
+    return path
+
+
+def _section(project, name: str = "model") -> dict:
+    return dict(read_yaml(str(project.config_file)).get(name) or {})
+
+
+def _fit_block(project) -> dict:
+    return dict(read_yaml(str(project.config_file))["computing"]["fit-model"])
+
+
+def _record(project) -> dict:
+    return dict(read_yaml(str(_models(project) / "fit-submitted.yaml")))
+
+
+def _job(project) -> dict:
+    return read_yaml(str(_models(project) / "fit-job.yaml"))
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _ended_pid() -> int:
+    """The id of a process that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _write_progress(project, **values) -> None:
+    progress = {"state": "running", "stage": "", "done": 0, "total": None, "updated": _now(), "message": None,
+                "fix": None, "command_line_fix": None, "help_page": None, "job": None, **values}
+    (_models(project) / "fit-progress.json").write_text(json.dumps(progress))
+
+
+# ------------------------------------------------------------------------------- settings put back
+
+
+def test_a_job_cancelled_in_the_queue_puts_the_settings_back_once(project, fake_slurm):
+    from moseq2_model import project as model
+
+    kept = _kept_model(project)
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    model.fit_model(project, settings={"num_iter": 70, "target_duration": 0.5, "memory": "32GB"},
+                    reporter=CollectingReporter())
+    assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
+    assert _record(project)["settings_before"] == {"num_iter": FAST["num_iter"], "target_duration": None}
+
+    model.stop(project)
+
+    assert model.fit_run(project).state == "stopped"
+    section = _section(project)
+    assert (section["num_iter"], section.get("target_duration")) == (FAST["num_iter"], None)
+    # where it runs stays as typed
+    assert _fit_block(project)["memory"] == "32GB"
+    assert _record(project)["settings_put_back"] is True
+    assert kept.read_bytes() == KEPT
+    # done once: a setting edited by hand afterwards stays
+    set_section(project, "model", {"num_iter": 50})
+    model.fit_run(project)
+    assert _section(project)["num_iter"] == 50
+
+
+def test_with_no_model_from_before_the_settings_stay_as_typed(project, fake_slurm):
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    model.fit_model(project, settings={"num_iter": 70}, reporter=CollectingReporter())
+
+    model.stop(project)
+
+    assert model.fit_run(project).state == "stopped"
+    assert _section(project)["num_iter"] == 70
+    assert _record(project)["settings_put_back"] is False
+
+
+def test_a_fit_that_goes_nan_puts_the_settings_back(project, monkeypatch):
+    from moseq2_model import project as model
+    from moseq2_model.train import util
+    from moseq2_model.train.util import FitNaNError
+
+    kept = _kept_model(project)
+    rounds = []
+
+    def check_for_nans(state):
+        rounds.append(1)
+        if len(rounds) == 2:
+            return True, [(("params", "Ab"), 4)], ["Ab has 4 NaNs"]
+        return False, [], []
+
+    monkeypatch.setattr(util, "check_for_nans", check_for_nans)
+
+    with pytest.raises(FitNaNError):
+        model.fit_model(project, settings={"target_duration": 0.5}, reporter=CollectingReporter())
+
+    assert _section(project).get("target_duration") is None
+    assert _record(project)["settings_put_back"] is True
+    assert kept.read_bytes() == KEPT
+    assert model.fit_run(project).state == "failed"
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["a model from before", "no model before"])
+def test_one_group_refused_after_the_save_puts_the_settings_back(project, kept):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_model import project as model
+
+    if kept:
+        _kept_model(project)
+    before = _section(project)
+
+    with pytest.raises(ExpectedError, match="every included recording is in group default"):
+        model.fit_model(project, settings={"separate_trans": True, "num_iter": 5}, reporter=CollectingReporter())
+
+    section = _section(project)
+    if kept:
+        assert (section["separate_trans"], section["num_iter"]) == (before["separate_trans"], FAST["num_iter"])
+        assert section["separate_trans"] is not True
+    else:
+        assert (section["separate_trans"], section["num_iter"]) == (True, 5)
+
+
+def test_no_changepoints_refused_after_the_save_puts_the_settings_back(tmp_path):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_model import project as model
+
+    project = model_project(tmp_path / "project", changepoints=False)
+    _kept_model(project)
+
+    with pytest.raises(ExpectedError, match="PC scores but no changepoints"):
+        model.fit_model(project, settings={"num_iter": 5}, reporter=CollectingReporter())
+
+    assert _section(project)["num_iter"] == FAST["num_iter"]
+
+
+def test_a_refused_job_puts_the_settings_back_and_names_the_gpus(project, fake_slurm):
+    from moseq2_common.slurm import SubmitError
+    from moseq2_model import project as model
+
+    _kept_model(project)
+    fake_slurm.fail("REFUSED", "run-job")
+    set_computing(project, "fit-model", cluster_type="slurm")
+
+    with pytest.raises(SubmitError) as raised:
+        model.fit_model(project, settings={"num_iter": 5, "gpus": 1}, reporter=CollectingReporter())
+
+    assert str(raised.value).startswith("The cluster refused the fit's job. sbatch said: ")
+    assert raised.value.fix == ("check that the partition short exists and has GPUs and that this computer can "
+                                "submit jobs (`sbatch --version`), then press Fit the model again.")
+    assert _section(project)["num_iter"] == FAST["num_iter"]
+    assert _fit_block(project)["gpus"] == 1
+    assert not (_models(project) / "fit-submitted.yaml").exists()
+
+
+def test_a_fit_killed_while_nothing_waited_for_it_is_about_memory_and_puts_the_settings_back(project):
+    """A fit's process the system killed after the kernel that started it was restarted: nothing noted its exit
+    code, and its progress file still says running."""
+    from moseq2_model import project as model
+
+    _kept_model(project)
+    set_section(project, "model", {"num_iter": 70})
+    write_yaml({"where": "notebook", "pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
+                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70,
+                "settings_before": {"num_iter": FAST["num_iter"]}}, str(_models(project) / "fit-submitted.yaml"))
+    _write_progress(project, done=4, total=70)
+
+    run = model.fit_run(project)
+
+    assert run.state == "failed"
+    assert str(run.problem) == ("The fit ended at round 4 of 70 without finishing: this computer stopped it, which "
+                                "almost always means it ran out of memory.")
+    assert _section(project)["num_iter"] == FAST["num_iter"]
+    assert _record(project)["settings_put_back"] is True
+
+
+def test_a_process_that_ended_on_its_own_is_not_called_out_of_memory(project):
+    from moseq2_model import project as model
+
+    _models(project).mkdir()
+    write_yaml({"where": "notebook", "pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
+                "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70, "exit_code": 1},
+               str(_models(project) / "fit-submitted.yaml"))
+    _write_progress(project, state="failed", done=4, total=70)
+
+    run = model.fit_run(project)
+
+    assert run.state == "failed"
+    assert str(run.problem) == "The fit ended at round 4 of 70 without finishing (exit code 1)."
+
+
+# ------------------------------------------------------------------------------- the lock and where a fit runs
+
+
+def _lock(project) -> Path:
+    return Path(project.folder) / ".moseq2" / "fit-model.running"
+
+
+def _left_lock(project, host: str = "another-node") -> Path:
+    """The Fit model lock a cluster job on ``host`` left when SLURM ended it outright."""
+    path = _lock(project)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"pid": 4242, "host": host, "started": _now(), "where": "cluster"}))
+    return path
+
+
+def test_a_lock_left_by_a_failed_cluster_job_is_taken_over(project, fake_slurm):
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    _models(project).mkdir()
+    write_yaml({"where": "cluster", "job_id": "999", "started": _now(), "log": "fit-job.log",
+                "settings_file": "fit-job.yaml", "rounds": 3}, str(_models(project) / "fit-submitted.yaml"))
+    _write_progress(project, state="failed", message="The job ran out of its 16 GB of memory.", job="999")
+    lock = _left_lock(project)
+    assert model.fit_run(project).state == "failed"
+
+    run = model.fit_model(project, reporter=CollectingReporter())
+
+    assert not lock.exists()
+    assert run.state == "queued"
+    assert len(fake_slurm.calls("sbatch")) == 1
+
+
+def test_a_lock_on_another_computer_stays_while_nothing_says_the_last_fit_ended(project, fake_slurm):
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    lock = _left_lock(project)
+
+    model.fit_model(project, reporter=CollectingReporter())
+
+    assert json.loads(lock.read_text())["host"] == "another-node"
+
+
+def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
+    from moseq2_common.errors import StepRunning
+    from moseq2_common.project import step_lock
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    model.fit_model(project, reporter=CollectingReporter())
+    job = _job(project)["job"]
+    assert (job["where"], job["cores"], job["gpus"]) == ("cluster", None, 0)
+
+    # the job, holding its lock as it runs, and a second run of the same job file meeting it (W8)
+    with step_lock(project, "fit-model", where=job["where"]):
+        with pytest.raises(StepRunning) as raised:
+            model.run_job(_models(project) / "fit-job.yaml", reporter=CollectingReporter())
+
+    assert re.fullmatch(rf"Fit model is already running in this project: it was started at \S+ on the cluster "
+                        rf"\(process \d+ on {re.escape(socket.gethostname())}\)\.", str(raised.value))
+
+
+def test_a_fit_on_this_computer_asks_for_no_gpus(project, monkeypatch):
+    from moseq2_model import project as model
+    from moseq2_model import steps
+
+    jobs = []
+    monkeypatch.setattr(model, "gpu_devices", lambda: [])
+    monkeypatch.setattr(steps, "fit_model", lambda *args, **kwargs: jobs.append(_job(project)["job"]))
+    for name in ("_make_current", "_save_figures"):
+        monkeypatch.setattr(model, name, lambda *args: None)
+    monkeypatch.setattr(model, "closing_line", lambda *args: "")
+    set_computing(project, "fit-model", gpus=1)
+
+    model.fit_model(project, reporter=CollectingReporter())
+
+    (job,) = jobs
+    assert (job["cluster_type"], job["gpus"]) == ("local", None)
+    assert job["where"] != "cluster"
+
+
+def test_a_job_finding_no_gpu_says_so_with_its_help_page(project, fake_slurm, monkeypatch):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    run = model.fit_model(project, settings={"gpus": 1}, reporter=CollectingReporter())
+    assert _job(project)["job"]["gpus"] == 1
+    monkeypatch.setattr(model, "gpu_devices", lambda: [])
+    monkeypatch.setenv("SLURM_JOB_ID", run.job_id)
+
+    # the job itself, on a node with no GPU
+    with pytest.raises(ExpectedError) as raised:
+        model.run_job(_models(project) / "fit-job.yaml", reporter=CollectingReporter())
+
+    assert str(raised.value) == (f"This fit asked for a GPU, and {socket.gethostname()} has none that model fitting "
+                                 "can use.")
+    found = model.fit_run(project)
+    assert found.state == "failed"
+    assert (str(found.problem), found.problem.fix, found.problem.help_page) == (
+        str(raised.value), raised.value.fix, "Fitting on a GPU")
+    assert not (_models(project) / "model.p").exists()
+
+
+# ------------------------------------------------------------------------------- starting
+
+
+def test_two_fits_started_at_once_take_turns(project, fake_slurm, monkeypatch):
+    from moseq2_common.errors import StepRunning
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    count = model._count
+
+    def slow_count(*args):  # widens the stretch between finding no fit running and recording this one
+        time.sleep(1.0)
+        return count(*args)
+
+    monkeypatch.setattr(model, "_count", slow_count)
+    outcomes = []
+
+    def start():
+        try:
+            outcomes.append(model.fit_model(project, reporter=CollectingReporter()))
+        except StepRunning as error:
+            outcomes.append(error)
+
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+
+    refused = [outcome for outcome in outcomes if isinstance(outcome, StepRunning)]
+    assert (len(outcomes), len(refused)) == (2, 1)
+    assert str(refused[0]).startswith("A fit is already running in this project: ")
+    assert len(fake_slurm.calls("sbatch")) == 1
+    assert model.fit_run(project).state == "queued"
+    assert not (Path(project.folder) / model.STARTING_FILE).exists()
+
+
+def test_a_start_left_by_an_ended_process_is_taken_over(project, fake_slurm):
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    claim = Path(project.folder) / model.STARTING_FILE
+    claim.parent.mkdir(exist_ok=True)
+    claim.write_text(json.dumps({"pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
+                                 "where": "notebook"}))
+
+    model.fit_model(project, reporter=CollectingReporter())
+
+    assert len(fake_slurm.calls("sbatch")) == 1
+    assert not claim.exists()
+
+
+def test_a_start_that_never_finishes_starting_is_named(project, monkeypatch):
+    import os
+
+    from moseq2_common.errors import StepRunning
+    from moseq2_model import project as model
+
+    monkeypatch.setattr(model, "STARTING_WAIT", 0.5)
+    claim = Path(project.folder) / model.STARTING_FILE
+    claim.parent.mkdir(exist_ok=True)
+    claim.write_text(json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "started": _now(),
+                                 "where": "notebook"}))
+
+    with pytest.raises(StepRunning) as raised:
+        model.fit_model(project, reporter=CollectingReporter())
+
+    assert str(raised.value) == (f"Another fit is being started in this project in a notebook (process {os.getpid()} "
+                                 f"on {socket.gethostname()}), and it hasn't finished starting after a minute.")
+    assert raised.value.fix == ("wait for it, then see where it stands with `moseq2 show-status`. If nothing is "
+                                f"starting a fit, delete {claim} and start again.")
+    assert claim.exists()
+
+
+# ------------------------------------------------------------------------------- the fit itself
+
+
+def _scores_with_metadata(path: Path, recordings) -> Path:
+    """A scores file whose recordings, each (uuid, name, start time), hold the scores ``model_projects`` makes for
+    their name and the acquisition metadata extraction copies in (``metadata/<uuid>``)."""
+    with h5py.File(path, "w") as f:
+        for uuid, name, started in recordings:
+            scores, _ = _poses(name)
+            f[f"scores/{uuid}"] = scores
+            f[f"scores_idx/{uuid}"] = np.arange(len(scores), dtype="float32")
+            f[f"metadata/{uuid}/SessionName"] = name
+            f[f"metadata/{uuid}/StartTime"] = started
+    return path
+
+
+def test_every_recording_is_fitted_in_the_order_it_was_recorded(tmp_path):
+    from moseq2_model import steps
+    from moseq2_model.options import FitOptions
+    from moseq2_model.util import load_dict
+
+    times = ["2026-01-01T10:00:00", "2026-01-01T11:00:00", "2026-01-01T12:00:00"]
+    names = ["first", "second", "third"]
+    # the same recordings, under uuids that sort the other way round in one file and the same way in the other
+    backwards = _scores_with_metadata(tmp_path / "backwards.h5", zip(["u-3", "u-2", "u-1"], names, times))
+    forwards = _scores_with_metadata(tmp_path / "forwards.h5", zip(["x-1", "x-2", "x-3"], names, times))
+    opts = FitOptions(num_iter=3, max_states=10, robust=False)
+    fitted = {}
+    for scores in (backwards, forwards):
+        np.random.seed(0)
+        output = tmp_path / f"{scores.stem}.p"
+        steps.fit_model(scores, output, opts, target_frames=12, reporter=CollectingReporter())
+        fitted[scores.stem] = load_dict(str(output))
+
+    assert fitted["backwards"]["keys"] == ["u-3", "u-2", "u-1"]
+    assert fitted["forwards"]["keys"] == ["x-1", "x-2", "x-3"]
+    for mine, theirs in zip(fitted["backwards"]["labels"], fitted["forwards"]["labels"]):
+        np.testing.assert_array_equal(mine, theirs)
+
+
+def test_recordings_that_tie_or_carry_no_metadata_are_ordered_by_their_scores(tmp_path):
+    from moseq2_model.steps import _in_recording_order
+
+    names = ["first", "second", "third"]
+    orders = []
+    for uuids in (["u-3", "u-2", "u-1"], ["x-1", "x-2", "x-3"]):
+        data = {uuid: _poses(name)[0] for uuid, name in zip(uuids, names)}
+        bare = _in_recording_order(tmp_path / "no_such_scores.h5", dict(reversed(list(data.items()))))
+        tied = _scores_with_metadata(tmp_path / f"{uuids[0]}.h5", [(uuid, "one name", "2026-01-01T10:00:00")
+                                                                    for uuid in uuids])
+        orders.append([[names[uuids.index(uuid)] for uuid in ordered]
+                       for ordered in (bare, _in_recording_order(tied, data))])
+
+    assert orders[0] == orders[1]
+    assert orders[0][0] == orders[0][1]
+
+
+def _model_with_labels(project, monkeypatch, labels, renumbered=True):
+    """Make the project's model file read as one recording labelled ``labels``, recorded as already in the model's
+    numbering (``renumbered``) or, like a model from 1.x, not."""
+    import moseq2_model.util
+    from moseq2_common.syllables import RENUMBERED
+
+    _kept_model(project)
+    contents = {"labels": [labels], "keys": ["uuid-x"], "run_parameters": {"fps": 30.0},
+                "model_parameters": {"kappa": 100.0, "max_states": 10}}
+    if renumbered:
+        contents[RENUMBERED] = {"by": "usage", "original": list(range(10))}
+    monkeypatch.setattr(moseq2_model.util, "load_dict", lambda path: dict(contents))
+
+
+@pytest.mark.parametrize("renumbered, shares", [(True, [0.4, 0.2, 0.4]), (False, [0.4, 0.4, 0.2])],
+                         ids=["in the model's numbering", "a model from 1.x"])
+def test_usage_counts_occurrences_numbered_from_0_as_the_model_numbers_them(project, monkeypatch, renumbered,
+                                                                            shares):
+    from moseq2_model import project as model
+
+    # Syllable 2 fills the most frames; 0 and 2 occur twice and 1 once. Labels the model wrote are shown in its
+    # numbering as they are; a model from 1.x is renumbered as it is read, 0 and 2 (now 1) first.
+    _model_with_labels(project, monkeypatch, np.array([-5, -5, 2, 2, 2, 0, 1, 1, 0, 2]), renumbered)
+
+    usage = model.fit_results(project)["usage"]
+
+    assert usage == [{"syllable": s, "share": pytest.approx(share)} for s, share in enumerate(shares)]
+
+
+def test_fit_model_counts_the_syllables_analysis_counts(project, monkeypatch):
+    from moseq2_common.syllables import covering
+    from moseq2_model import project as model
+    from moseq2_model import steps
+
+    # Syllable 0 occurs 100 times, a frame each; syllable 1 once, for 1000 frames. 0 alone makes up 99% of the times
+    # syllables occur, though 1 fills most of the frames.
+    labels = np.concatenate([np.tile([0, -1], 100), np.full(1000, 1)])
+    _model_with_labels(project, monkeypatch, labels)
+
+    assert model.fit_results(project)["used"] == covering([labels], 0.99) == 1
+    assert steps.used_syllables([labels]) == covering([labels], 0.99)

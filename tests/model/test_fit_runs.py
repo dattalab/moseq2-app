@@ -8,8 +8,8 @@ nothing, so the model from before is kept. On a SLURM cluster
 (``computing.fit-model.cluster_type: slurm``) a fit is one job, asking for the
 cores, memory, time and GPUs of the ``computing.fit-model`` block; running Fit
 model again while it is queued or running says where it stands (W35) instead
-of submitting another. A fit that asked for a GPU and finds none stops (W36),
-and one whose parameters stop being numbers stops at that round (W39).
+of submitting another. A fit whose parameters stop being numbers stops at that
+round (W39).
 
 The cluster tests run against the stand-ins in ``tests/fake_slurm``
 (``slurm_fakes``). The child processes run real fits of a small project
@@ -228,26 +228,6 @@ def test_gpus_add_a_gres_request(project, fake_slurm):
     assert _fit_job(project)["job"]["gpus"] == 1
 
 
-def test_a_fit_asking_for_a_gpu_with_none_stops(project, monkeypatch):
-    from moseq2_common.errors import ExpectedError
-    from moseq2_model import project as model
-
-    monkeypatch.setattr(model, "gpu_devices", lambda: [])
-
-    with pytest.raises(ExpectedError) as raised:
-        model.fit_model(project, settings={"gpus": 1}, reporter=CollectingReporter())
-
-    assert str(raised.value) == (f"This fit asked for a GPU, and {socket.gethostname()} has none that model fitting "
-                                 "can use.")
-    assert raised.value.fix == (
-        "pick a partition with GPUs and check that this environment has JAX's GPU support (`python -m pip install "
-        "\"jax[cuda12]\"`), or set GPUs to 0 to fit on CPUs (`moseq2 fit-model --gpus 0`).")
-    assert raised.value.help_page == "Fitting on a GPU"
-    assert not (Path(project.folder) / "models" / "model.p").exists()
-    failed = model.fit_run(project)
-    assert (failed.state, str(failed.problem)) == ("failed", str(raised.value))
-
-
 def test_a_fit_that_goes_nan_stops_and_keeps_the_previous_model(project, monkeypatch):
     from moseq2_common.bookkeeping import load
     from moseq2_model import project as model
@@ -273,9 +253,9 @@ def test_a_fit_that_goes_nan_stops_and_keeps_the_previous_model(project, monkeyp
     assert str(raised.value) == ("The fit stopped at round 2 of 3: the model's movement dynamics (Ab) stopped being "
                                  "numbers (NaN). The model from before is kept.")
     assert raised.value.fix == (
-        "run Extraction diagnostics and leave out any recording it flags, then fit again; if it stops at the same "
-        "round, please report it at https://github.com/dattalab/moseq2-app/issues with the fit's log, this "
-        "command's output.")
+        "run Extraction diagnostics and leave out any recording it flags, then run Train PCA and Scores and "
+        "changepoints again before fitting again. If it stops at the same round, please report it at "
+        "https://github.com/dattalab/moseq2-app/issues with the fit's log, this command's output.")
     assert len(rounds) == 2
     assert previous.read_bytes() == b"the model from before"
     assert load(project).models["current"] is None

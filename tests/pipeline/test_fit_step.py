@@ -2,14 +2,18 @@
 
 Running the cell only opens the GUI: its status (up to date or not, and why;
 waiting for Scores and changepoints while that is not up to date; or how far a
-running fit has got), its results once there is a model, the target syllable
-length (starting at the changepoints' median), where it runs and more
-settings. Its button saves the settings changed on the page and starts the fit
-outside the notebook's kernel (``moseq2_model.project.start``): a child process
-of its own on this computer, or a SLURM job, so closing the notebook leaves it
-running. The GUI follows the fit's progress file while it shows the fit, a GUI
+running fit has got, "Getting ready…" until its first round ends), its results
+once there is a model, the target syllable length (the changepoints' median,
+or a length set on the page), where it runs and more settings. Its button
+saves the settings changed on the page and starts the fit outside the
+notebook's kernel (``moseq2_model.project.start``): a child process of its own
+on this computer, or a SLURM job, so closing the notebook leaves it running.
+The settings it saves reach the fit as the same options typed on the command
+line do. The GUI follows the fit's progress file while it shows the fit, a GUI
 opened later picks the fit up, and Stop ends it with the model from before
-kept. A fit that dies is a problem panel saying why and what to do.
+kept, and the settings it was fitted with shown again. A fit that dies is a
+problem panel saying why and what to do, even when the kernel that started it
+was restarted meanwhile.
 
 The local fits run as real child processes on the small projects of
 ``model_projects`` and are stopped long before they end, except the one whose
@@ -35,6 +39,8 @@ from pathlib import Path
 import pytest
 
 import moseq2_pca.util as pca_util
+from click.testing import CliRunner
+
 from model_projects import FAST, changepoints_median, model_project, set_section
 from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 from reporting import CollectingReporter
@@ -53,6 +59,8 @@ WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. 
 WAITING_STALE = "Waiting for Scores and changepoints, which is out of date. Run it first."
 #: A time of day as the GUI writes it.
 CLOCK = r"\d\d:\d\d"
+#: What the status says while a fit runs, until its first round ends.
+GETTING_READY = "Getting ready…"
 
 
 @pytest.fixture
@@ -180,13 +188,15 @@ def test_start_saves_the_settings_and_fits_outside_the_kernel(tmp_path, in_folde
     assert read_yaml(str(_models(project) / "fit-job.yaml"))["job"]["target_duration"] == 0.5
     assert (run["where"], run["total"]) == ("this computer", LONG)
     assert widget.status["state"] == "running"
-    assert re.fullmatch(rf"Fitting: round \d+ of {LONG}, started {CLOCK}\.", widget.status["text"])
+    assert re.fullmatch(rf"{GETTING_READY}|Fitting: round [1-9]\d* of {LONG}, started {CLOCK}\.",
+                        widget.status["text"])
     _until(lambda: _lock(project).is_file(), what="the fit taking its lock")
 
 
 def test_progress_follows_the_fits_progress_file(tmp_path, in_folder):
     """A fit's rounds, and its latest line about syllable length, reach the GUI from the progress file the fit
-    rewrites (``ProgressFileReporter``), each time the page asks; when the file says it finished, so does the GUI."""
+    rewrites (``ProgressFileReporter``), each time the page asks; until the first round ends the status says it is
+    getting ready, and when the file says it finished, so does the GUI."""
     from moseq2_common.report import ProgressFileReporter
     from moseq2_model import project as model
     from moseq2_model.train.util import FIT_BAR
@@ -204,8 +214,9 @@ def test_progress_follows_the_fits_progress_file(tmp_path, in_folder):
         with progress:
             widget = _open(project, in_folder)
             assert (widget.run["state"], widget.run["done"], widget.run["total"]) == ("running", 0, 300)
-            assert widget.status == {"state": "running", "blocked": False,
-                                     "text": f"Fitting: round 0 of 300, started {started:%H:%M}."}
+            assert widget.status == {"state": "running", "blocked": False, "text": GETTING_READY}
+            widget.refresh()
+            assert widget.status["text"] == GETTING_READY
 
             with progress.progress(FIT_BAR, 300, unit="rounds") as bar:
                 bar.advance(25)
@@ -320,11 +331,14 @@ def test_the_target_starts_at_the_changepoints_median(tmp_path, in_folder, fits)
 
     widget = _open(project, in_folder)
 
-    assert widget.saved["target_duration"] == round(median, 2)
+    assert widget.saved["target_duration"] == "median"
     target = _fields(widget)["target_duration"]
-    assert {key: target[key] for key in ("type", "label", "min", "max", "step", "unit", "hint")} == {
-        "type": "number", "label": "Target syllable length", "min": 0.1, "max": 2, "step": 0.05, "unit": "seconds",
-        "hint": hint}
+    assert {key: target[key] for key in ("type", "label", "min", "max", "step", "unit", "hint", "median",
+                                         "choices")} == {
+        "type": "target", "label": "Target syllable length", "min": 0.1, "max": 2, "step": 0.05, "unit": "seconds",
+        "hint": hint, "median": round(median, 2),
+        "choices": [{"value": "median", "label": "The changepoints' median"},
+                    {"value": "own", "label": "A length you set"}]}
 
     # left at the median, the target is not saved: the fit aims for the changepoints' median itself
     widget.start({**widget.saved, "num_iter": LONG})
@@ -487,3 +501,106 @@ def test_a_stop_while_the_start_is_finishing_cancels_the_job(tmp_path, in_folder
     assert fake_slurm.calls("scancel") == [[job_id]]
     assert widget.run["state"] == "stopped"
     assert model.fit_run(project).state == "stopped"
+
+
+def _command(args, cwd):
+    """``moseq2`` run with ``args`` in the folder ``cwd``, as a person runs it there."""
+    from moseq2_app.cli import cli
+
+    before = os.getcwd()
+    os.chdir(cwd)
+    try:
+        return CliRunner().invoke(cli, [str(a) for a in args], prog_name="moseq2")
+    finally:
+        os.chdir(before)
+
+
+#: Settings set on the page, as the page sends them, and the same settings as the command's options.
+PAGE_AND_OPTIONS = [
+    pytest.param({"target_duration": 0.5, "num_iter": 70, "robust": False, "memory": 32, "wall_time": "6",
+                  "gpus": 1},
+                 ["--target-duration", "0.5", "--num-iter", "70", "--no-robust", "--memory", "32GB",
+                  "--wall-time", "6:00:00", "--gpus", "1"], id="a length, rounds, robust off, the job's"),
+    pytest.param({"target_duration": "median"}, ["--target-duration", "median"], id="the changepoints' median"),
+]
+
+
+@pytest.mark.parametrize("page, options", PAGE_AND_OPTIONS)
+def test_the_page_and_the_command_give_the_fit_the_same_settings(tmp_path, in_folder, fake_slurm,  # noqa: F811
+                                                                 page, options):
+    fake_slurm.hold()
+    projects = {}
+    for name in ("page", "command"):
+        project = model_project(tmp_path / name)
+        set_computing(project, "fit-model", cluster_type="slurm")
+        set_section(project, "model", {"target_duration": 0.6})  # a target set before
+        projects[name] = project
+
+    widget = _open(projects["page"], in_folder)
+    widget.start({**widget.saved, **page})
+    _started(widget)
+    typed = _command(["fit-model", *options], projects["command"].folder)
+
+    assert typed.exit_code == 0, typed.output
+    configs = {name: _config(project) for name, project in projects.items()}
+    jobs = {name: read_yaml(str(_models(project) / "fit-job.yaml")) for name, project in projects.items()}
+    assert configs["page"]["model"] == configs["command"]["model"]
+    assert configs["page"]["computing"]["fit-model"] == configs["command"]["computing"]["fit-model"]
+    assert jobs["page"]["model"] == jobs["command"]["model"]
+    assert jobs["page"]["model"]["robust"] is page.get("robust", True)
+    assert ({key: value for key, value in jobs["page"]["job"].items() if key not in ("project", "started")}
+            == {key: value for key, value in jobs["command"]["job"].items() if key not in ("project", "started")})
+    submitted = [[word.replace(str(Path(project.folder).absolute()), "PROJECT") for word in words]
+                 for words, project in zip(fake_slurm.calls("sbatch"), projects.values())]
+    assert submitted[0] == submitted[1]
+
+
+def test_a_stopped_fit_shows_the_settings_the_kept_model_was_fitted_with(tmp_path, in_folder,  # noqa: F811
+                                                                          fake_slurm):
+    from moseq2_model import project as model
+    from moseq2_pca.project import scores_and_changepoints, train_pca
+
+    project = pca_project(tmp_path / "project")
+    set_section(project, "model", FAST)
+    train_pca(project)
+    scores_and_changepoints(project)
+    model.fit_model(project, reporter=CollectingReporter())  # the model from before, fitted in this process
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    widget = _open(project, in_folder)
+    assert widget.status["state"] == "current"
+
+    widget.start({**widget.saved, "num_iter": 70, "target_duration": 0.5})
+    _started(widget)
+    assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (70, 0.5)
+    widget.stop()
+
+    assert widget.run["state"] == "stopped"
+    assert (widget.saved["num_iter"], widget.saved["target_duration"]) == (FAST["num_iter"], "median")
+    assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (
+        FAST["num_iter"], None)
+    assert widget.status["state"] == "current"
+
+
+def test_a_fit_killed_while_the_kernel_was_gone_is_still_about_memory(tmp_path, in_folder):
+    """The kernel that started the fit was restarted, so nothing noted the exit code of the fit's process when
+    the system killed it; its progress file still says it was running."""
+    project = model_project(tmp_path / "project")
+    _models(project).mkdir()
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    write_yaml({"where": "notebook", "pid": ended.pid, "host": socket.gethostname(), "started": now,
+                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": LONG},
+               str(_models(project) / "fit-submitted.yaml"))
+    (_models(project) / "fit-progress.json").write_text(
+        '{"state": "running", "stage": "", "done": 12, "total": %d, "updated": "%s", "message": null, "fix": null, '
+        '"command_line_fix": null, "help_page": null, "job": null}' % (LONG, now))
+
+    widget = _open(project, in_folder)
+
+    assert widget.run["state"] == "failed"
+    assert widget.problem["title"] == (f"The fit ended at round 12 of {LONG} without finishing: this computer "
+                                       "stopped it, which almost always means it ran out of memory.")
+    assert widget.problem["fix"] == ("fit on the cluster (Where it runs), where a job can ask for more memory, or "
+                                     "close other notebooks and programs and press Fit the model again.")

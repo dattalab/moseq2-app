@@ -1,6 +1,7 @@
 // Step 7, Fit model: its status (up to date or not, and why; while a fit runs, its round with a bar and
 // its latest line about syllable length), the results once fitted (how many syllables, how long they
-// last, a strip of one recording's syllables, and how often each is used), the target syllable length,
+// last, a strip of one recording's syllables, and how often each occurs, by its number in the model), the
+// target syllable length (the changepoints' median, or a length set here),
 // where it runs (saying the fit runs apart from the notebook), more settings folded away, and the button.
 // The fit runs outside the notebook's kernel; while one runs, the page asks Python every few seconds how
 // far it has got, and Stop ends it. State from Python: `status`, `results`, `sections`, `saved`, `run`,
@@ -27,6 +28,21 @@ function syllableStrip(strip, fps) {
       strip.colored.map((s, i) => h("span", {}, h("span", { class: "m2-swatch", style: `background: ${STRIP_COLORS[i]}` }), `syllable ${s}`)),
       h("span", {}, h("span", { class: "m2-swatch m2-swatch-rest" }), "other syllables")));
 }
+
+// The target syllable length: the changepoints' median (`median`), or a length set here, which starts at
+// that median (`field.median`); the note under it says what the median is.
+function targetControl(field, value, onChange) {
+  const own = value !== "median";
+  const choose = (choice) => {
+    if ((choice !== "median") === own) return;
+    onChange(choice === "median" ? "median" : (field.median ?? field.min));
+  };
+  return h("div", {},
+    segmentedControl(field, own ? "own" : "median", choose),
+    own ? h("div", { style: "margin-top: 8px" }, numberControl({ ...field, hint: null }, value, onChange)) : null,
+    field.hint ? h("div", {}, h("span", { class: "m2-note" }, field.hint)) : null);
+}
+CONTROLS.target = targetControl;
 
 // Settings sections from declarations; a section's `note` sits under its title, and a section with
 // `fold` starts folded.
@@ -63,13 +79,14 @@ function runWarnings(run, lines) {
   return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
 }
 
-// The lead sentence: how many syllables cover 99% of the frames, and how long they last against the target.
+// The lead sentence: how many syllables make up 99% of the times syllables occur (Analysis's count), and how
+// long they last against the target. Claude's draft.
 function resultsLead(r) {
   const median = r.median.toFixed(2);
   const length = r.target == null ? `Their median length is ${median} s.`
     : median === r.target.toFixed(2) ? `Their median length is ${median} s, on the ${median} s target.`
     : `Their median length is ${median} s, aiming for ${r.target.toFixed(2)} s.`;
-  return `${r.used} syllables cover 99% of the frames (the model could use up to ${r.max_states}). ${length}`;
+  return `${r.used} syllables make up 99% of the times syllables occur (the model could use up to ${r.max_states}). ${length}`;
 }
 
 function results(r) {
@@ -82,9 +99,10 @@ function results(r) {
     durationHistogram(r.hist, r.edges, r.median, "How long syllables last"),
     h("div", { class: "m2-section-lead", style: "margin-top: 18px" }, `${seconds} seconds of ${r.strip.session}, as the model labels it.`),
     syllableStrip(r.strip, fps),
+    // Claude's draft: the chart's caption.
     h("div", { class: "m2-section-lead", style: "margin-top: 18px" },
-      `How often each syllable is used, most used first (the first ${r.usage.length}).`),
-    rankedBars(r.usage, (u) => u.share, (u) => u.syllable, new Set(), "Share of frames for each syllable"));
+      `How often each syllable occurs (the first ${r.usage.length}).`),
+    rankedBars(r.usage, (u) => u.share, (u) => u.syllable, new Set(), "Share of occurrences for each syllable"));
 }
 
 // While a fit runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
