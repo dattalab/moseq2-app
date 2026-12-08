@@ -38,9 +38,10 @@ recordings whose group changed since the model was fitted, and leaves syllable
 names given for another fit of the model out of the figures, saying so (W50). It
 ends with W49.
 
-``status`` says whether the analysis is up to date, and why not (W51);
-``analysis_results`` is what the notebook's Analysis step draws; ``crowd_movie``
-finds a syllable's crowd movie.
+``status`` says whether the analysis is up to date, and why not (W51), and
+``status_by_part`` adds each part's own state; ``analysis_results`` is what the
+notebook's Analysis step draws; ``crowd_movie`` finds a syllable's crowd movie,
+and ``FIGURES`` names each part's figure in ``plots/``.
 
 The file layer is reached through its module (``steps.make_df``), never by a name
 imported from it.
@@ -74,9 +75,9 @@ from moseq2_viz import steps
 from moseq2_viz.options import (CROWD_MOVIE_STAGE, CrowdMovieOptions, HeatmapOptions, ScalarSummaryOptions,
                                 StatsPlotOptions, TransitionGraphOptions)
 
-__all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "GROUP_CHART", "MODEL_FILE", "NAMES_FILE", "PARTS", "PLOTS", "SHARE",
-           "TRANSITION_CHART", "AnalysisRun", "analysis_folder", "analysis_results", "analyze", "covering",
-           "crowd_movie", "model_file", "status"]
+__all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "FIGURES", "GROUP_CHART", "MODEL_FILE", "NAMES_FILE", "PARTS", "PLOTS",
+           "SHARE", "TRANSITION_CHART", "AnalysisRun", "AnalysisStatus", "analysis_folder", "analysis_results",
+           "analyze", "covering", "crowd_movie", "model_file", "status", "status_by_part"]
 
 #: Where Fit model writes the project's model, for a project whose ``moseq2-project.yaml`` names none.
 MODEL_FILE = "models/model.p"
@@ -111,6 +112,20 @@ PARTS = {
     "crowd_movies": "the crowd movies",
 }
 
+#: Each part's figure in ``plots/``, by the stem its ``.png``, ``.pdf`` and record share.
+FIGURES = {
+    "transition_matrices": "transition_matrices",
+    "fingerprints": "moseq_fingerprint",
+    "dendrogram": "syllable_dendrogram",
+    "share_of_frames": "share_of_frames",
+    "transition_grids": "transitions_most_used",
+    "scalar_summary": "scalars_summary",
+    "group_heatmaps": "group_heat_map",
+    "recording_heatmaps": "session_heat_map",
+    "transition_graph": "transitions",
+    "usage": "syll_stat",
+}
+
 
 @dataclass(frozen=True)
 class AnalysisRun:
@@ -126,6 +141,16 @@ class AnalysisRun:
     written: list[str]
     skipped: list[str]
     seconds: float
+
+
+@dataclass(frozen=True)
+class AnalysisStatus:
+    """The analysis's status (``status``) and each part's own (``status_by_part``)."""
+
+    status: StepStatus
+    #: Each part a run would write now (``PARTS`` keys, in order): ``current`` (up to date), ``stale`` (out of date)
+    #: or ``none`` (not written yet). Empty when there is no model, or none that can be read.
+    parts: dict[str, str]
 
 
 # ------------------------------------------------------------------------------- wording
@@ -254,6 +279,9 @@ class _Context:
     names_file: Path | None
     #: Why the names file is not drawn: None when it is, or there is none.
     names_problem: str | None
+    #: Names given for another fit: how many syllables they name, and when that model was fitted (ISO, or None when
+    #: its record says no time); None when there are none.
+    earlier_names: dict | None = None
 
     @property
     def by_uuid(self) -> dict[str, str]:
@@ -292,29 +320,37 @@ def _load_model(path: Path) -> tuple[dict[str, np.ndarray], list[int], float, di
     return dict(zip(uuids, labels)), [int(s) for s in ordering], fps, fitted
 
 
-def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None]:
-    """The syllable names saved in the analysis folder that fit ``model``, and their file; with names given for
-    another fit, none and what to say about them (W50)."""
-    path = folder / NAMES_FILE
-    if not path.is_file():
-        return {}, None, None
-    if syllable_labels.stale_syllable_labels(path, model, project) is not None:
-        entry = (syllable_labels.labelled_in(path) or [{}])[0]
-        ended = (entry.get("run") or {}).get("ended")
-        if ended:
-            return {}, None, EARLIER_NAMES.format(date=datetime.fromisoformat(str(ended)).strftime("%Y-%m-%d"))
-        return {}, None, OTHER_NAMES
+def _named(path: Path) -> dict[int, str]:
+    """The syllables the names file at ``path`` gives a name, with their names; none when it can't be read."""
     try:
         saved = syllable_labels.read_syllable_labels(path)
     except Exception:  # noqa: BLE001 -- a names file that can't be read names nothing
-        return {}, None, None
+        return {}
     names = {}
     for key, value in saved.items():
         label = value.get("label") if isinstance(value, Mapping) else value
         with contextlib.suppress(TypeError, ValueError):
             if label:
                 names[int(key)] = str(label)
-    return names, (path if names else None), None
+    return names
+
+
+def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None, dict | None]:
+    """The syllable names saved in the analysis folder that fit ``model``, and their file; with names given for
+    another fit, none, what to say about them (W50), and how many there are with when that model was fitted."""
+    path = folder / NAMES_FILE
+    if not path.is_file():
+        return {}, None, None, None
+    if syllable_labels.stale_syllable_labels(path, model, project) is not None:
+        entry = (syllable_labels.labelled_in(path) or [{}])[0]
+        ended = (entry.get("run") or {}).get("ended")
+        earlier = {"count": len(_named(path)), "fitted": str(ended) if ended else None}
+        if ended:
+            date = datetime.fromisoformat(str(ended)).strftime("%Y-%m-%d")
+            return {}, None, EARLIER_NAMES.format(date=date), earlier
+        return {}, None, OTHER_NAMES, earlier
+    names = _named(path)
+    return names, (path if names else None), None, None
 
 
 def _context(project: Project, *, quiet: bool) -> _Context:
@@ -328,14 +364,15 @@ def _context(project: Project, *, quiet: bool) -> _Context:
     if not files:
         raise ExpectedError(NOTHING_LABELLED.format(n=len(index["files"])), fix=NOTHING_LABELLED_FIX)
     folder = analysis_folder(project)
-    names, names_file, problem = _names(folder, model, project)
+    names, names_file, problem, earlier = _names(folder, model, project)
     return _Context(
         project=project, folder=folder, model=model, scores=_scores_file(project),
         keys=[entry["key"] for entry in files], uuids={entry["key"]: str(entry["uuid"]) for entry in files},
         groups={entry["key"]: str(entry["group"]) for entry in files},
         extractions=[Path(entry["path"][0]) for entry in files],
         labels=labels, ordering=ordering, fps=fps, fitted_groups=fitted,
-        syllables=covering(list(labels.values())), names=names, names_file=names_file, names_problem=problem)
+        syllables=covering(list(labels.values())), names=names, names_file=names_file, names_problem=problem,
+        earlier_names=earlier)
 
 
 def _crowd_options(project: Project, typed: Mapping | None = None) -> CrowdMovieOptions:
@@ -369,6 +406,10 @@ def _figure(stem: Path) -> list[Path]:
     return [stem.with_name(f"{stem.name}.png"), stem.with_name(f"{stem.name}.pdf")]
 
 
+def _record_of(stem: Path) -> Path:
+    return stem.with_name(f"{stem.name}.yaml")
+
+
 def _parts(ctx: _Context, crowd: CrowdMovieOptions) -> list[_Part]:
     """The parts of the analysis for ``ctx``, in order; the share of frames by group only with groups to compare."""
     folder, plots = ctx.folder, ctx.folder / PLOTS
@@ -380,49 +421,51 @@ def _parts(ctx: _Context, crowd: CrowdMovieOptions) -> list[_Part]:
     tables = [folder / f"{stem}.{ext}" for stem in ("moseq_df", "stats_df") for ext in ("parquet", "csv")]
     dendrogram_inputs = [model, scores, *extractions, *([ctx.names_file] if ctx.names_file else [])]
     movies = replace(crowd, max_syllable=n, specific_syllable=None, sort=True, count="usage")
+    stem = {key: plots / name for key, name in FIGURES.items()}
     parts = [
         _Part("statistics", folder / "moseq_df.yaml", tables, [model, scores, *extractions], dict(steps.STATISTICS),
               True, lambda record: steps.make_df(model, extractions, scores, folder, groups=groups, record=record)),
-        _Part("transition_matrices", plots / "transition_matrices.yaml",
-              [*matrices, *counts, *_figure(plots / "transition_matrices")], recordings,
+        _Part("transition_matrices", _record_of(stem["transition_matrices"]),
+              [*matrices, *counts, *_figure(stem["transition_matrices"])], recordings,
               {"normalize": steps.TRANSITION_NORMALIZE, "max_syllable": n}, True,
-              lambda record: steps.transition_matrices(model, extractions, folder, plots / "transition_matrices",
+              lambda record: steps.transition_matrices(model, extractions, folder, stem["transition_matrices"],
                                                        max_syllable=n, groups=groups, record=record)),
-        _Part("fingerprints", plots / "moseq_fingerprint.yaml", _figure(plots / "moseq_fingerprint"),
+        _Part("fingerprints", _record_of(stem["fingerprints"]), _figure(stem["fingerprints"]),
               [folder / "moseq_df.parquet", folder / "stats_df.parquet"], dict(steps.FINGERPRINT), True,
               lambda record: steps.fingerprints(folder / "moseq_df.parquet", folder / "stats_df.parquet",
-                                                plots / "moseq_fingerprint", record=record)),
-        _Part("dendrogram", plots / "syllable_dendrogram.yaml", _figure(plots / "syllable_dendrogram"),
+                                                stem["fingerprints"], record=record)),
+        _Part("dendrogram", _record_of(stem["dendrogram"]), _figure(stem["dendrogram"]),
               dendrogram_inputs, {"distance": "ar[init]", "linkage": "complete", "max_syllable": n,
                                   "names": bool(ctx.names)}, False,
-              lambda record: steps.dendrogram(model, extractions, scores, plots / "syllable_dendrogram",
+              lambda record: steps.dendrogram(model, extractions, scores, stem["dendrogram"],
                                               max_syllable=n, names=ctx.names, record=record)),
-        _Part("share_of_frames", plots / "share_of_frames.yaml", _figure(plots / "share_of_frames"), recordings,
+        _Part("share_of_frames", _record_of(stem["share_of_frames"]), _figure(stem["share_of_frames"]), recordings,
               {"syllables": n, "shown": GROUP_CHART}, True,
-              lambda record: _share_of_frames(_results(ctx), plots / "share_of_frames", record)),
-        _Part("transition_grids", plots / "transitions_most_used.yaml", _figure(plots / "transitions_most_used"),
+              lambda record: _share_of_frames(_results(ctx), stem["share_of_frames"], record)),
+        _Part("transition_grids", _record_of(stem["transition_grids"]), _figure(stem["transition_grids"]),
               recordings, {"syllables": n, "shown": TRANSITION_CHART}, True,
-              lambda record: _transition_grids(_results(ctx), plots / "transitions_most_used", record)),
-        _Part("scalar_summary", plots / "scalars_summary.yaml", _figure(plots / "scalars_summary"), recordings,
+              lambda record: _transition_grids(_results(ctx), stem["transition_grids"], record)),
+        # the scalar summary's step names its figure from a stem of its own, adding "_summary"
+        _Part("scalar_summary", _record_of(stem["scalar_summary"]), _figure(stem["scalar_summary"]), recordings,
               ScalarSummaryOptions().as_dict(), True,
               lambda record: steps.plot_scalar_summary(extractions, plots / "scalars", ScalarSummaryOptions(),
                                                        groups=groups, record=record)),
-        _Part("group_heatmaps", plots / "group_heat_map.yaml", _figure(plots / "group_heat_map"), recordings,
+        _Part("group_heatmaps", _record_of(stem["group_heatmaps"]), _figure(stem["group_heatmaps"]), recordings,
               HeatmapOptions().as_dict(), True,
-              lambda record: steps.plot_group_position_heatmaps(extractions, plots / "group_heat_map",
+              lambda record: steps.plot_group_position_heatmaps(extractions, stem["group_heatmaps"],
                                                                 HeatmapOptions(), groups=groups, record=record)),
-        _Part("recording_heatmaps", plots / "session_heat_map.yaml", _figure(plots / "session_heat_map"), recordings,
-              HeatmapOptions().as_dict(), True,
-              lambda record: steps.plot_verbose_position_heatmaps(extractions, plots / "session_heat_map",
+        _Part("recording_heatmaps", _record_of(stem["recording_heatmaps"]), _figure(stem["recording_heatmaps"]),
+              recordings, HeatmapOptions().as_dict(), True,
+              lambda record: steps.plot_verbose_position_heatmaps(extractions, stem["recording_heatmaps"],
                                                                   HeatmapOptions(), groups=groups, record=record)),
-        _Part("transition_graph", plots / "transitions.yaml", _figure(plots / "transitions"), recordings,
+        _Part("transition_graph", _record_of(stem["transition_graph"]), _figure(stem["transition_graph"]), recordings,
               TransitionGraphOptions(max_syllable=n).as_dict(), True,
-              lambda record: steps.plot_transition_graph(model, extractions, plots / "transitions",
+              lambda record: steps.plot_transition_graph(model, extractions, stem["transition_graph"],
                                                          TransitionGraphOptions(max_syllable=n), groups=groups,
                                                          record=record)),
-        _Part("usage", plots / "syll_stat.yaml", _figure(plots / "syll_stat"), [model, scores, *extractions],
+        _Part("usage", _record_of(stem["usage"]), _figure(stem["usage"]), [model, scores, *extractions],
               StatsPlotOptions(max_syllable=n).as_dict(), True,
-              lambda record: steps.plot_stats(model, extractions, scores, plots / "syll_stat",
+              lambda record: steps.plot_stats(model, extractions, scores, stem["usage"],
                                               StatsPlotOptions(max_syllable=n), groups=groups, record=record)),
         _Part("crowd_movies", folder / f"{CROWD_MOVIES}.yaml", [folder / CROWD_MOVIES], [model, scores, *extractions],
               movies.as_dict(), crowd.separate_by == "groups",
@@ -553,10 +596,11 @@ def _status_text(changes: Sequence[tuple[str, object]]) -> str:
         return EXTRACTED_AGAIN
     if "scores" in kinds:
         return SCORES_AGAIN
-    if "settings" in kinds:
-        return SETTINGS_AGAIN.format(names=", ".join(kinds["settings"]))
+    # ahead of the settings: the dendrogram's "names" setting only says whether there are names to draw
     if "names" in kinds:
         return NAMES_AGAIN
+    if "settings" in kinds:
+        return SETTINGS_AGAIN.format(names=", ".join(kinds["settings"]))
     return UNFINISHED
 
 
@@ -706,34 +750,48 @@ def status(project: Project, *, label: Callable[[str], str] | None = None) -> St
     """Whether the analysis of the project's model is up to date, and why not (W51).
 
     Waiting without a model; not run yet when no part has a record; out of date when a part is (the model fitted
-    again, recordings left out or included, groups changed, recordings extracted or scores computed again, settings
-    changed, a part missing); else up to date. ``label`` names each recording in the text (its key when None).
-    That Fit model itself is out of date is Fit model's status to say.
+    again, recordings left out or included, groups changed, recordings extracted or scores computed again, syllable
+    names or settings changed, a part missing); else up to date. ``label`` names each recording in the text (its
+    key when None). That Fit model itself is out of date is Fit model's status to say.
     """
+    return status_by_part(project, label=label).status
+
+
+def _part_state(changes: Sequence[tuple[str, object]]) -> str:
+    if not changes:
+        return "current"
+    return "none" if list(changes) == [("none", None)] else "stale"
+
+
+def status_by_part(project: Project, *, label: Callable[[str], str] | None = None) -> AnalysisStatus:
+    """``status``, with each part's own state beside it (``AnalysisStatus``), from one reading of the records: what
+    the notebook's Analysis step lists under "Computed"."""
     label = label or (lambda key: key)
     if model_file(project) is None:
-        return StepStatus("blocked", WAITING)
+        return AnalysisStatus(StepStatus("blocked", WAITING), {})
     try:
         ctx = _context(project, quiet=True)
         parts = _parts(ctx, _crowd_options(project))
     except (ExpectedError, OSError, KeyError, ValueError, TypeError, EOFError):
-        return StepStatus("stale", UNFINISHED)
+        return AnalysisStatus(StepStatus("stale", UNFINISHED), {})
     identities = _Identities()
     found = {part.key: _changes(ctx, part, identities) for part in parts}
+    states = {key: _part_state(changes) for key, changes in found.items()}
     if all(changes == [("none", None)] for changes in found.values()):
-        return StepStatus("none", NOT_RUN)
+        return AnalysisStatus(StepStatus("none", NOT_RUN), states)
     stale = [change for changes in found.values() for change in changes]
     if stale:
         labelled = [(kind, [label(key) for key in detail] if kind in ("left out", "included", "groups") else detail)
                     for kind, detail in stale]
-        return StepStatus("stale", _status_text(labelled))
+        return AnalysisStatus(StepStatus("stale", _status_text(labelled)), states)
     ended = []
     for part in parts:
         with contextlib.suppress(Exception):
             ended.append(datetime.fromisoformat(str(read_yaml(str(part.record))["ended"])))
     when = _stamp(max(ended)) if ended else ""
-    return StepStatus("current", CURRENT.format(recordings=_count(len(ctx.keys), "recording"),
-                                                groups=_count(len(ctx.group_names), "group"), when=when))
+    return AnalysisStatus(StepStatus("current", CURRENT.format(recordings=_count(len(ctx.keys), "recording"),
+                                                               groups=_count(len(ctx.group_names), "group"),
+                                                               when=when)), states)
 
 
 # ------------------------------------------------------------------------------- results and figures
@@ -792,6 +850,7 @@ def _results(ctx: _Context) -> dict:
         "transitions": transitions,
         "sessions": len(ctx.keys),
         "names": {s: name for s, name in ctx.names.items() if s < n},
+        "earlier_names": ctx.earlier_names,
         "fps": fps,
     }
 
@@ -804,8 +863,10 @@ def analysis_results(project: Project) -> dict:
     recordings (``mean``, ``sem``, ``n`` recordings); ``durations``, each syllable's median length in seconds;
     ``transitions``, each group's transitions among the ``TRANSITION_CHART`` most used
     (``transition_syllables``), each row the share of that syllable's transitions to each other one;
-    ``sessions``, how many recordings; ``names``, the syllable names that fit this model; ``fps``. Empty when
-    there is no model, or none that can be read.
+    ``sessions``, how many recordings; ``names``, the syllable names that fit this model; ``earlier_names``, for
+    names saved for another fit (left out of ``names``), how many syllables they name (``count``) and when that
+    model was fitted (``fitted``, ISO, or None), else None; ``fps``. Empty when there is no model, or none that can
+    be read.
     """
     try:
         return _results(_context(project, quiet=True))
