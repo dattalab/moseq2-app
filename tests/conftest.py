@@ -82,15 +82,14 @@ def analysis_project_1_6(tmp_path_factory, analysis_bundle):
 
 @pytest.fixture(scope="session")
 def analysis_started(analysis_project):
-    """Cell 1: name the project and show what it holds.
+    """The project the analysis works in.
 
     Every later cell takes the project folder and reads what it needs from
-    the project's ``moseq2-project.yaml``, so this is the only cell that
-    knows where the project is.
+    the project's ``moseq2-project.yaml``.
     """
-    from moseq2_app.project import start
+    from moseq2_common.project import Project
 
-    return start(str(analysis_project))
+    return Project.at(analysis_project)
 
 
 @pytest.fixture(scope="session")
@@ -552,15 +551,14 @@ def configured(project, started):
 
 @pytest.fixture(scope="session")
 def started(project):
-    """Cell 2: name the project folder and show what it holds.
+    """The project the chain works in: a folder that holds nothing but recordings, which is where a user starts.
 
-    Run in a project that holds nothing but recordings, which is where a user
-    starts. Every later cell takes the project folder and reads what earlier
-    cells recorded from its ``moseq2-project.yaml``.
+    Every later step takes the project folder and reads what earlier steps
+    recorded from its ``moseq2-project.yaml``.
     """
-    from moseq2_app.project import start
+    from moseq2_common.project import Project
 
-    return start(str(project))
+    return Project.at(project)
 
 
 @pytest.fixture(scope="session")

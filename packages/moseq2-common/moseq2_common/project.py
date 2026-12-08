@@ -31,8 +31,8 @@ file, ``moseq2-project.yaml`` (``moseq2_common.bookkeeping``).
 A project made by MoSeq2 1.5.0 or earlier shows itself by a ``config.yaml``
 without sections, or by 1.5.0's ``progress.yaml`` or ``moseq2-index.yaml`` with
 no ``moseq2-project.yaml`` beside it. 1.6.0 does not read or convert one:
-``check_not_old`` stops on it with ``OldProjectError``, and every command, setup
-command and the notebooks' project cell call it first. A name a 1.5 notebook
+``check_not_old`` stops on it with ``OldProjectError``, and every command and
+setup command call it first. A name a 1.5 notebook
 imports that 1.6.0 removed stops the import with ``OutdatedNotebookError``
 (``outdated_names``).
 
@@ -40,8 +40,8 @@ One run of a step at a time: a step's project layer holds ``step_lock`` for the
 run's local work, a file in the project's ``.moseq2/`` folder naming the process
 holding it, so a second start from another notebook or a terminal is refused,
 saying where and when the first started (``StepRunning``). ``StepStatus`` is
-what a step's ``status`` says of its output: up to date, out of date and why,
-or not made yet.
+what a step's ``status`` says of its output: not made yet, up to date, out of
+date and why, waiting for the step before it, or being made by a run going on.
 
 A step's project layer (``moseq2_<package>.project``) lists the settings files a
 step in the project reads as its record's inputs (``settings_files``). Where a
@@ -348,8 +348,8 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
 class StepStatus:
     """Whether a step's output is up to date with the project, and why not, as the step's ``status`` says it."""
 
-    #: ``none`` (not run yet), ``current`` (up to date), ``stale`` (out of date) or ``blocked`` (waiting for the
-    #: step before it).
+    #: ``none`` (not run yet), ``current`` (up to date), ``stale`` (out of date), ``blocked`` (waiting for the
+    #: step before it) or ``running`` (a run of the step going on, such as a fit).
     state: str
     #: What the GUI says about it.
     text: str

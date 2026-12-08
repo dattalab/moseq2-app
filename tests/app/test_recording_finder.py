@@ -205,8 +205,8 @@ def test_a_symlinked_folder_is_searched_and_a_loop_ends(callers, tmp_path):
 
 
 def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys):
-    """The progress cell and the arena tool used to report an empty project as
-    "0 out of 0" and "No sessions to show"; extraction said nothing at all."""
+    """The arena tool and extraction say where they looked and what counts as a recording, rather than "No
+    sessions to show" or nothing at all."""
     from moseq2_extract.project import extract
 
     root = tmp_path / "project"
@@ -214,11 +214,6 @@ def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys)
     (root / "notes" / "rig.txt").touch()
     project_config(root)
     capsys.readouterr()
-
-    from moseq2_app.project import start
-
-    start(str(root))
-    progress_out = capsys.readouterr().out
 
     from moseq2_app.roi.widget import ArenaMaskWidget
 
@@ -229,7 +224,7 @@ def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys)
     extract(Project.at(root))
     extract_out = capsys.readouterr().err
 
-    for out in (progress_out, arena_out, extract_out):
+    for out in (arena_out, extract_out):
         for old in OLD_EMPTY:
             assert old not in out
         assert f"No recordings found under {root}." in out

@@ -175,10 +175,8 @@ def test_a_recording_without_metadata_gets_one_subject_name_on_both_front_ends(t
     folder = root / RECORDINGS[0]
     before = listing(folder)
     if front_end == "notebook":
-        from moseq2_app.project import start
         from moseq2_app.util import update_config
 
-        start(str(root))
         with update_config(str(root / "config.yaml"), section="extract") as extract:
             extract["num_frames"] = 30
         extract_in_the_gui(root)
@@ -195,7 +193,7 @@ def test_a_recording_without_metadata_gets_one_subject_name_on_both_front_ends(t
 
 @pytest.fixture(scope="module")
 def notebook_chain(tmp_path_factory, raw_sessions):
-    """The notebooks' steps on two recordings: project, config, the arena tool (Save and move on, for each),
+    """The notebooks' steps on two recordings: config, the arena tool (Save and move on, for each),
     the Extract GUI, Extraction diagnostics, the preview list; then one recording again with ``moseq2 extract``.
 
     Returns the project folder and the listing of each recording's folder before the first cell.
@@ -204,7 +202,6 @@ def notebook_chain(tmp_path_factory, raw_sessions):
 
     from moseq2_app.gui.progress import get_session_paths
     from moseq2_app.notebook import diagnostics
-    from moseq2_app.project import start
     from moseq2_app.roi.widget import ArenaMaskWidget
     from moseq2_app.util import update_config
 
@@ -212,7 +209,6 @@ def notebook_chain(tmp_path_factory, raw_sessions):
 
     root = new_project(tmp_path_factory.mktemp("chain") / "project", raw_sessions)
     before = {name: listing(root / name) for name in RECORDINGS}
-    start(str(root))
     with update_config(str(root / "config.yaml"), section="extract") as extract:
         extract["num_frames"] = 60
 

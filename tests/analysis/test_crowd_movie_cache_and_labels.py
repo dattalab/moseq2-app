@@ -170,9 +170,7 @@ def test_saving_labels_writes_a_record_naming_the_model_run(copy):
 
 def test_a_copied_project_with_new_file_times_is_not_out_of_date(copy, tmp_path, renders, capsys, monkeypatch):
     """Copied with ``shutil.copytree`` and every file time changed, the project keeps its crowd movies and
-    its labels, and its progress display names nothing to run again."""
-    from moseq2_app.project import progress
-
+    its labels."""
     refit_unlabelled(copy)
     label_syllables(str(copy.project.folder), **FEW)
     renders.clear()
@@ -186,7 +184,6 @@ def test_a_copied_project_with_new_file_times_is_not_out_of_date(copy, tmp_path,
     assert renders == [], printed
     assert display.of_type(widgets.Dropdown), "the labeler did not open on the copied labels"
     assert "again" not in printed and "were made for" not in printed, printed
-    assert "again" not in progress(moved.project)
 
 
 def _choice(display):

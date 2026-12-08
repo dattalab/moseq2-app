@@ -83,26 +83,31 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     assert "Head/tail detection: large mice with fiber implants." in again.stderr.splitlines()
 
 
-@pytest.mark.parametrize("first", ["moseq2_app.commands.setup", "moseq2_app.commands.extract",
-                                   "moseq2_app.commands.arena", "moseq2_app.commands.pca"])
+#: One command of each module of ``moseq2_app.commands``, as typed.
+EVERY_MODULE = (["setup"], ["standalone", "generate-config"], ["find-roi"], ["standalone", "find-roi"], ["extract"],
+                ["check-extractions"], ["train-pca"], ["standalone", "train-pca"], ["fit-model"],
+                ["standalone", "fit-model"], ["assign-groups"], ["analyze"], ["show-status"], ["print-record"])
+
+
+@pytest.mark.parametrize("first", ["moseq2_app.commands.setup", "moseq2_app.commands.arena",
+                                   "moseq2_app.commands.extract", "moseq2_app.commands.diagnostics",
+                                   "moseq2_app.commands.pca", "moseq2_app.commands.model",
+                                   "moseq2_app.commands.groups", "moseq2_app.commands.analysis",
+                                   "moseq2_app.commands.status", "moseq2_app.commands.records"])
 def test_every_step_is_a_command_whichever_module_is_imported_first(first):
-    """A step's module imported before ``moseq2_app.cli`` (as a script, or a check that a module exists, may do)
-    still has its commands in ``moseq2``."""
+    """A command module imported before ``moseq2_app.cli`` (as a script, or a check that a module exists, may do)
+    still has its commands in ``moseq2``, and so does every other module."""
     script = (f"import {first}\n"
               "from click.testing import CliRunner\n"
               "from moseq2_app.cli import cli\n"
-              "for args in (['setup', '--help'], ['extract', '--help'], ['standalone', 'generate-config', '--help'],\n"
-              "             ['find-roi', '--help'], ['standalone', 'find-roi', '--help'],\n"
-              "             ['train-pca', '--help'], ['standalone', 'train-pca', '--help']):\n"
-              "    result = CliRunner().invoke(cli, args)\n"
+              f"for args in {EVERY_MODULE!r}:\n"
+              "    result = CliRunner().invoke(cli, [*args, '--help'])\n"
               "    print(' '.join(args), result.exit_code)\n")
 
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["setup --help 0", "extract --help 0", "standalone generate-config --help 0",
-                                          "find-roi --help 0", "standalone find-roi --help 0",
-                                          "train-pca --help 0", "standalone train-pca --help 0"]
+    assert result.stdout.splitlines() == [f"{' '.join(args)} 0" for args in EVERY_MODULE]
 
 
 def test_exclude_and_include_name_recordings_by_key(tmp_path, raw_sessions):
