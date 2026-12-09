@@ -2,10 +2,7 @@
 where fitting runs.
 
 ``fit_model()`` opens it on the project in the notebook's folder. Opening it
-reads the project and writes nothing, except that the latest fit, found to
-have ended without writing a model where its own process could not say so,
-puts the fit settings it saved back (``moseq2_model.project.fit_run``) before
-the page shows them. "Status" is
+reads the project and writes nothing. "Status" is
 ``moseq2_app.status.step_status`` (not run yet, up to date, out of date and why,
 waiting for Scores and changepoints while that is not up to date, or how far a
 running fit has got, W43, "Getting ready…" until its first round ends; while the
@@ -30,9 +27,13 @@ or restarting its kernel leaves it running (W44). While the page shows a fit
 running, it asks every few seconds (``poll``) where the fit stands
 (``moseq2_model.project.fit_run``): its round, with a bar, and the fit's latest
 line about syllable length. Stop ends it (``moseq2_model.project.stop``) and
-the model from before is kept, with the settings it was fitted with (W45).
-When the fit ends, every GUI open on the project reads it again, so the
-results, the settings and the later steps' status follow.
+the model from before is kept (W45); the settings the fit saved stay saved, so
+the fields keep what was typed, and the model from before reads out of date
+once they differ from those it was fitted with. A start refused before the fit
+runs (W28, W30, the cluster refusing the job) puts the fit settings back when
+there is a model from before, and the fields still keep what was typed, as
+changes not yet saved. When the fit ends, every GUI open on the project reads
+it again, so the results, the settings and the later steps' status follow.
 
 A GUI opened while a fit is queued or running follows it, wherever it was
 started; one opened after the latest fit died (killed for memory, a cluster
@@ -212,7 +213,6 @@ class FitWidget(RunningStep):
         from moseq2_app.status import fit_running_text, step_status
         from moseq2_model import project as model
 
-        # where the latest fit stands, first: reading it puts back the settings of one that ended without a model
         fit = model.fit_run(self.project)
         labels = self._labels()
         name = lambda key: labels.get(key, key)  # noqa: E731

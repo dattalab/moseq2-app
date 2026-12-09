@@ -1,14 +1,14 @@
-"""Stopping Train PCA, or Scores and changepoints, keeps what was there before.
+"""Stopping Train PCA, or Scores and changepoints, keeps the outputs from before and the settings typed.
 
 A PCA step stops at its reporter's next checkpoint once the person asks it to
 (the GUI's Stop; ``moseq2_common.report.checkpoint``): at the next extraction
 read, recording scored or changepoints set up or found, missing-data
 iteration, and, while dask computes the components, at the progress bar's
 next redraw. Each output is written whole or not at all, so the outputs from
-before are kept, and the settings the run saved are put back as they were.
-Scores and changepoints writes the scores first: stopped while it finds the
-changepoints, it keeps the new scores and the changepoints from before, and
-puts back only the settings the scores were not computed with.
+before are kept, and the settings the run saved stay in ``config.yaml`` as
+typed, for the next run. Scores and changepoints writes the scores first:
+stopped while it finds the changepoints, it keeps the new scores and the
+changepoints from before.
 """
 
 from __future__ import annotations
@@ -54,13 +54,21 @@ def _made(path: Path) -> tuple:
     return record["step"], record["started"]
 
 
+def _typed(config: dict, pca: dict, computing: dict, step: str) -> dict:
+    """``config``, ``config.yaml`` as read, with the ``pca`` settings ``pca`` and the step's ``computing`` settings
+    ``computing`` saved over it, as a run typed with them saves them."""
+    blocks = dict(config.get("computing") or {})
+    return {**config, "pca": {**config["pca"], **pca},
+            "computing": {**blocks, step: {**dict(blocks.get(step) or {}), **computing}}}
+
+
 def _leftovers(project) -> list[str]:
     folder = Path(project.folder) / "_pca"
     return sorted(p.name for p in folder.iterdir() if "partial" in p.name) if folder.is_dir() else []
 
 
-def test_stopping_training_keeps_the_pca_and_the_settings_from_before(project):
-    from moseq2_pca.project import train_pca
+def test_stopping_training_keeps_the_pca_from_before_and_the_settings_typed(project):
+    from moseq2_pca.project import status, train_pca
 
     train_pca(project)
     components = Path(project.folder) / "_pca" / "pca.h5"
@@ -72,12 +80,14 @@ def test_stopping_training_keeps_the_pca_and_the_settings_from_before(project):
                   reporter=reporter)
 
     assert _made(components) == made
-    assert _config(project) == config
+    assert _config(project) == _typed(config, {"rank": 5, "missing_data": True}, {"cores": 2}, "train-pca")
     assert _leftovers(project) == []
+    # the PCA from before was trained without the missing-data setting now saved
+    assert status(project, "train-pca").text == "Out of date: its settings changed since it was trained (missing_data)."
     assert not any(line.startswith("Training interrupted.") for line in reporter.statuses)  # before dask started
 
 
-def test_stopping_the_first_training_leaves_no_pca_and_takes_out_the_settings_it_added(project):
+def test_stopping_the_first_training_leaves_no_pca_and_keeps_the_settings_it_added(project):
     from moseq2_common.yaml import write_config
     from moseq2_pca.project import train_pca
 
@@ -89,7 +99,7 @@ def test_stopping_the_first_training_leaves_no_pca_and_takes_out_the_settings_it
         train_pca(project, settings={"rank": 5}, reporter=StopAt("Reading the extractions"))
 
     assert not (Path(project.folder) / "_pca" / "pca.h5").exists()
-    assert _config(project) == config
+    assert _config(project)["pca"] == {**config["pca"], "rank": 5}
 
 
 def test_stopping_while_dask_computes_the_components_closes_dask_and_keeps_the_pca(project):
@@ -105,7 +115,7 @@ def test_stopping_while_dask_computes_the_components_closes_dask_and_keeps_the_p
         train_pca(project, settings={"rank": 5}, replace_existing=True, reporter=reporter)
 
     assert _made(components) == made
-    assert _config(project) == config
+    assert _config(project)["pca"] == {**config["pca"], "rank": 5}
     assert [bar.closed for bar in reporter.bars if bar.label == TRAINING_BAR] == [True]
     assert any(line.startswith("Training interrupted. Closing Dask Client.") for line in reporter.statuses)
 
@@ -139,7 +149,7 @@ def _scored(project):
     return folder / "pca_scores.h5", folder / "changepoints.h5"
 
 
-def test_stopping_the_scores_keeps_the_scores_changepoints_and_settings_from_before(project):
+def test_stopping_the_scores_keeps_the_scores_and_changepoints_from_before_and_the_settings_typed(project):
     from moseq2_pca.project import scores_and_changepoints
 
     scores, changepoints = _scored(project)
@@ -150,7 +160,8 @@ def test_stopping_the_scores_keeps_the_scores_changepoints_and_settings_from_bef
                                 replace_existing=True, reporter=StopAt("Loading Data"))
 
     assert (_made(scores), _made(changepoints)) == made
-    assert _config(project) == config
+    assert _config(project) == _typed(config, {"threshold": 0.8, "chunk_size": 100}, {"cores": 2},
+                                      "scores-and-changepoints")
     assert _leftovers(project) == []
 
 
@@ -167,11 +178,7 @@ def test_stopping_while_finding_changepoints_keeps_the_new_scores_and_the_change
 
     assert _made(scores) != made_scores
     assert _made(changepoints) == made_changepoints
-    now = _config(project)
-    # the scores were computed with chunk_size 100, so it stays; the changepoints' threshold and where it runs
-    # go back
-    assert now["pca"]["chunk_size"] == 100
-    assert (now["pca"].get("threshold"), now["computing"]["scores-and-changepoints"]["cores"]) == \
-        (config["pca"].get("threshold"), config["computing"]["scores-and-changepoints"]["cores"])
+    assert _config(project) == _typed(config, {"threshold": 0.8, "chunk_size": 100}, {"cores": 2},
+                                      "scores-and-changepoints")
     assert _leftovers(project) == []
     assert status(project, "scores-and-changepoints").state == "current"

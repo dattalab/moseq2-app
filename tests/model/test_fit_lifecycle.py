@@ -1,12 +1,12 @@
 """What a fit leaves behind when it ends without writing a model, and how fits are started without stepping on each
 other.
 
-A fit saves the fit settings typed for it into ``config.yaml`` before it runs. When it then ends without writing a
-model (stopped, failed, or refused by a check after the save) and the project has a model from before, those
-settings go back as they were, so the kept model stays up to date with ``config.yaml``; with no model from before
-they stay as typed, for the next try. Where it runs is never put back. Whichever process sees the fit end puts them
-back: the start for a refusal, the fit's own process for a stop or a failure it can report, and ``fit_run``, once,
-for a process ended outright or a job cancelled in the queue.
+A fit saves the fit settings typed for it into ``config.yaml`` before it runs. A start refused by a check after the
+save (W28, W30, the cluster refusing the job) puts them back as they were when the project has a model from
+before, so the kept model stays up to date with ``config.yaml``; with no model from before they stay as typed, for
+the next try. Where it runs is never put back. A fit that has started keeps the settings typed however it ends:
+stopped in the queue or while it runs, failed, or ended outright by SLURM or the system, so the retry its message
+gives fits with them. Reading where a fit stands writes nothing.
 
 A Fit model lock left on another computer by a cluster job that ended without removing it is taken over once the
 last fit is known to have failed or stopped, and a cluster job's lock says so ("on the cluster", W8). A job Stop
@@ -106,10 +106,20 @@ def _write_progress(project, **values) -> None:
     (_models(project) / "fit-progress.json").write_text(json.dumps(progress))
 
 
-# ------------------------------------------------------------------------------- settings put back
+#: What a submission record or a job block held only to put the settings back once a fit had ended.
+PUT_BACK_KEYS = {"settings_before", "settings_put_back"}
 
 
-def test_a_job_cancelled_in_the_queue_puts_the_settings_back_once(project, fake_slurm):
+def _nothing_to_put_back(project) -> None:
+    """Neither the submission record nor the job file's block holds anything for putting settings back."""
+    assert not PUT_BACK_KEYS & set(_record(project))
+    assert not PUT_BACK_KEYS & set(_job(project)["job"])
+
+
+# ------------------------------------------------------------------------------- the settings after a fit ends
+
+
+def test_a_job_cancelled_in_the_queue_keeps_the_settings_typed(project, fake_slurm):
     from moseq2_model import project as model
 
     kept = _kept_model(project)
@@ -117,19 +127,15 @@ def test_a_job_cancelled_in_the_queue_puts_the_settings_back_once(project, fake_
     set_computing(project, "fit-model", cluster_type="slurm")
     model.fit_model(project, even_if_out_of_date=True,
                     settings={"num_iter": 70, "target_duration": 0.5, "memory": "32GB"}, reporter=CollectingReporter())
-    assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
-    assert _record(project)["settings_before"] == {"num_iter": FAST["num_iter"], "target_duration": None}
 
     model.stop(project)
 
     assert model.fit_run(project).state == "stopped"
-    section = _section(project)
-    assert (section["num_iter"], section.get("target_duration")) == (FAST["num_iter"], None)
-    # where it runs stays as typed
+    assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
     assert _fit_block(project)["memory"] == "32GB"
-    assert _record(project)["settings_put_back"] is True
     assert kept.read_bytes() == KEPT
-    # done once: a setting edited by hand afterwards stays
+    _nothing_to_put_back(project)
+    # reading where it stands writes nothing: a setting edited by hand afterwards stays
     set_section(project, "model", {"num_iter": 50})
     model.fit_run(project)
     assert _section(project)["num_iter"] == 50
@@ -146,10 +152,65 @@ def test_with_no_model_from_before_the_settings_stay_as_typed(project, fake_slur
 
     assert model.fit_run(project).state == "stopped"
     assert _section(project)["num_iter"] == 70
-    assert _record(project)["settings_put_back"] is False
+    _nothing_to_put_back(project)
 
 
-def test_a_fit_that_goes_nan_puts_the_settings_back(project, monkeypatch):
+def test_a_fit_stopped_on_this_computer_keeps_the_settings_typed(project, monkeypatch):
+    """Ctrl-C (or the reporter's Stop) during a fit in this process: the model from before is kept and the settings
+    typed stay, so `moseq2 fit-model`, as W45 says, starts again with them."""
+    from moseq2_model import project as model
+    from moseq2_model import steps
+
+    kept = _kept_model(project)
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(steps, "fit_model", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 70, "target_duration": 0.5},
+                        reporter=CollectingReporter())
+
+    assert model.fit_run(project).state == "stopped"
+    assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
+    assert kept.read_bytes() == KEPT
+    assert "stopped" in _record(project)
+    _nothing_to_put_back(project)
+
+
+def test_a_job_slurm_ends_outright_keeps_the_settings_typed_for_the_retry_it_names(project, fake_slurm):
+    """A cluster fit killed for memory, which SLURM ends without the job's process saying so: W12's retry, the
+    command with more memory, fits with the settings typed for the fit that failed."""
+    from moseq2_model import project as model
+
+    kept = _kept_model(project)
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    first = model.fit_model(project, even_if_out_of_date=True,
+                            settings={"num_iter": 70, "target_duration": 0.5, "memory": "16GB"},
+                            reporter=CollectingReporter())
+    fake_slurm.set(first.job_id, state="OUT_OF_MEMORY", exit_code="0:125")
+
+    run = model.fit_run(project)
+
+    assert run.state == "failed"
+    assert str(run.problem) == "The job ran out of its 16 GB of memory."
+    assert run.problem.command_line_fix == "run `moseq2 fit-model --memory 24GB`."
+    assert (_section(project)["num_iter"], _section(project)["target_duration"]) == (70, 0.5)
+    assert kept.read_bytes() == KEPT
+    _nothing_to_put_back(project)
+
+    again = model.fit_model(project, even_if_out_of_date=True, settings={"memory": "24GB"},
+                            reporter=CollectingReporter())
+
+    assert again.job_id != first.job_id
+    job = _job(project)
+    assert (job["model"]["num_iter"], job["model"]["target_duration"]) == (70, 0.5)
+    assert _fit_block(project)["memory"] == "24GB"
+
+
+def test_a_fit_that_goes_nan_keeps_the_settings_typed(project, monkeypatch):
     from moseq2_model import project as model
     from moseq2_model.train import util
     from moseq2_model.train.util import FitNaNError
@@ -169,14 +230,16 @@ def test_a_fit_that_goes_nan_puts_the_settings_back(project, monkeypatch):
         model.fit_model(project, even_if_out_of_date=True, settings={"target_duration": 0.5},
                         reporter=CollectingReporter())
 
-    assert _section(project).get("target_duration") is None
-    assert _record(project)["settings_put_back"] is True
+    assert _section(project)["target_duration"] == 0.5
+    _nothing_to_put_back(project)
     assert kept.read_bytes() == KEPT
     assert model.fit_run(project).state == "failed"
 
 
 @pytest.mark.parametrize("kept", [True, False], ids=["a model from before", "no model before"])
 def test_one_group_refused_after_the_save_puts_the_settings_back(project, kept):
+    """W30 for a ``separate_trans`` typed for the fit says so, and says to give it again, since ``config.yaml``
+    holds it again only when there was no model from before."""
     from moseq2_common.errors import ExpectedError
     from moseq2_model import project as model
 
@@ -184,10 +247,16 @@ def test_one_group_refused_after_the_save_puts_the_settings_back(project, kept):
         _kept_model(project)
     before = _section(project)
 
-    with pytest.raises(ExpectedError, match="every included recording is in group default"):
+    with pytest.raises(ExpectedError) as raised:
         model.fit_model(project, even_if_out_of_date=True, settings={"separate_trans": True, "num_iter": 5},
                         reporter=CollectingReporter())
 
+    assert str(raised.value) == ("`separate_trans` is on for this fit, which fits each group its own transitions, "
+                                 "and every included recording is in group default.")
+    assert raised.value.fix == ("give the recordings their groups with `moseq2 assign-groups` (or the notebook's "
+                                "Assign groups step), then fit again with `separate_trans` on.")
+    assert raised.value.command_line_fix == ("give the recordings their groups with `moseq2 assign-groups`, then run "
+                                             "`moseq2 fit-model --separate-trans` again.")
     section = _section(project)
     if kept:
         assert (section["separate_trans"], section["num_iter"]) == (before["separate_trans"], FAST["num_iter"])
@@ -224,30 +293,35 @@ def test_a_refused_job_puts_the_settings_back_and_names_the_gpus(project, fake_s
     assert str(raised.value).startswith("The cluster refused the fit's job. sbatch said: ")
     assert raised.value.fix == ("check that the partition short exists and has GPUs and that this computer can "
                                 "submit jobs (`sbatch --version`), then press Fit the model again.")
+    # the fit's options went back, so the command line's retry gives them again
+    assert raised.value.command_line_fix == ("check that the partition short exists and has GPUs and that this "
+                                             "computer can submit jobs (`sbatch --version`), then run `moseq2 "
+                                             "fit-model` again with the options you gave it.")
     assert _section(project)["num_iter"] == FAST["num_iter"]
     assert _fit_block(project)["gpus"] == 1
     assert not (_models(project) / "fit-submitted.yaml").exists()
 
 
-def test_a_fit_killed_while_nothing_waited_for_it_is_about_memory_and_puts_the_settings_back(project):
+def test_a_fit_killed_while_nothing_waited_for_it_is_about_memory_and_keeps_the_settings_typed(project):
     """A fit's process the system killed after the kernel that started it was restarted: nothing noted its exit
-    code, and its progress file still says running."""
+    code, and its progress file still says running. The settings it was started with stay."""
     from moseq2_model import project as model
 
     _kept_model(project)
     set_section(project, "model", {"num_iter": 70})
     write_yaml({"where": "notebook", "pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
-                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70,
-                "settings_before": {"num_iter": FAST["num_iter"]}}, str(_models(project) / "fit-submitted.yaml"))
+                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70},
+               str(_models(project) / "fit-submitted.yaml"))
     _write_progress(project, done=4, total=70)
+    record = _record(project)
 
     run = model.fit_run(project)
 
     assert run.state == "failed"
     assert str(run.problem) == ("The fit ended at round 4 of 70 without finishing: this computer stopped it, which "
                                 "almost always means it ran out of memory.")
-    assert _section(project)["num_iter"] == FAST["num_iter"]
-    assert _record(project)["settings_put_back"] is True
+    assert _section(project)["num_iter"] == 70
+    assert _record(project) == record
 
 
 def test_a_process_that_ended_on_its_own_is_not_called_out_of_memory(project):
@@ -403,7 +477,6 @@ def test_a_cancelled_job_ending_after_a_new_fit_started_leaves_that_fit_alone(pr
 
     assert [type(error) for error in outcome] == [KeyboardInterrupt]
     assert (lock.read_text(), _record(project), (_models(project) / "fit-progress.json").read_text()) == held
-    assert "settings_put_back" not in _record(project)
     assert _section(project)["num_iter"] == 90
     assert kept.read_bytes() == KEPT
     run = model.fit_run(project)

@@ -27,6 +27,19 @@ function settingsSections(sections, values, folds, setValue) {
   });
 }
 
+// The fields once the saved settings change from `before` to `now` (a run saved them, a refused start put them
+// back, another GUI or the command line changed them): each field keeps what was typed in it, and a field left as
+// saved shows the new saved value. Settings `now` lacks are dropped.
+function keepTyped(draft, before, now) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const kept = {};
+  for (const [key, value] of Object.entries(now)) {
+    const typed = key in draft && key in before && !same(draft[key], before[key]);
+    kept[key] = typed ? draft[key] : value;
+  }
+  return kept;
+}
+
 // Whether the step's saved result is current, and why not.
 function statusBand(status) {
   const s = status.state === "current" ? STATUS.good : STATUS.warning;

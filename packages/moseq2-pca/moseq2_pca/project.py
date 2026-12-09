@@ -24,10 +24,10 @@ first started.
 A step stops at its reporter's next checkpoint once asked to (the GUI's Stop,
 ``moseq2_common.report.checkpoint``), or at Ctrl-C: each output is written
 whole or not at all (``moseq2_common.records.atomic_outputs``), so the outputs
-from before are kept, and the settings the run saved are put back as they were
-before it. Scores and changepoints writes its two outputs one after the other,
-so a run stopped while it finds the changepoints keeps the new scores and the
-changepoints from before.
+from before are kept, and the settings the run saved stay in ``config.yaml`` as
+typed, for the next run. Scores and changepoints writes its two outputs one
+after the other, so a run stopped while it finds the changepoints keeps the new
+scores and the changepoints from before.
 
 Each step reads the sessions the project's ``moseq2-project.yaml`` lists
 (``moseq2_common.bookkeeping.session_index``), the same list the model and
@@ -87,15 +87,14 @@ from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
-from moseq2_common.errors import StepStopped
-from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
+from moseq2_common.options import Options, read_config, read_settings, save_settings
 from moseq2_common.project import (OutOfDateEarlier, Project, StepStatus, check_not_old, earlier_out_of_date,
                                    going_ahead, settings_files, step_lock)
 from moseq2_common.records import Record, read_record, unchanged
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.trained import (ADOPT_STEP, SETTINGS_BEFORE, TrainedModel, missing_pca, own_file, project_of,
                                    settings_before_copy, trained)
-from moseq2_common.yaml import read_yaml, write_config
+from moseq2_common.yaml import read_yaml
 from moseq2_pca import steps
 from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read_trained_settings
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing, TrainPCAComputing,
@@ -297,62 +296,15 @@ def _check_typed(typed: Mapping, classes: Sequence[type[Options]], step: str) ->
         raise TypeError(f"{step} has no setting {', '.join(map(repr, unknown))}.")
 
 
-#: What a setting held before a run saved it, when ``config.yaml`` did not hold it.
-_ABSENT = object()
-
-
-def _block(data: dict, cls: type[Options], *, make: bool = False) -> dict | None:
-    """The mapping of ``data``, ``config.yaml`` as read, that holds ``cls``'s settings (``computing.<STEP>`` for a
-    computing class); with ``make``, made a plain mapping in place, else None when there is none."""
-    def child(parent, key):
-        value = parent.get(key)
-        if not isinstance(value, Mapping):
-            if not make:
-                return None
-            value = {}
-        if make:
-            value = parent[key] = dict(value)
-        return value
-
-    if cls.SECTION == "":
-        return data
-    if cls.SECTION == "computing":
-        computing = child(data, "computing")
-        return None if computing is None else child(computing, cls.STEP)
-    return child(data, cls.SECTION)
-
-
-def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) -> list:
+def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) -> None:
     """Save the settings ``typed`` for a run: each class's into its section (a setting two classes share, once);
-    one-run switches are not saved. What each setting saved held before (``_put_back``)."""
-    data = read_config(project.config_file)
-    before = []
+    one-run switches are not saved."""
     remaining = dict(typed)
     for cls in classes:
         mine = {name: remaining.pop(name) for name in list(remaining) if name in _names(cls)}
-        block = _block(data, cls) or {}
-        before += [(cls, name, block.get(name, _ABSENT)) for name in mine if name in setting_fields(cls)]
         if mine:
             save_settings(project, cls, {name: list(value) if isinstance(value, tuple) else value
                                          for name, value in mine.items()})
-    return before
-
-
-def _put_back(project: Project, before: list) -> None:
-    """Put the settings a run saved back as they were before it (``_save``'s answer)."""
-    if not before:
-        return
-    data = read_config(project.config_file)
-    for cls, name, value in before:
-        block = _block(data, cls, make=True)
-        if value is _ABSENT:
-            block.pop(name, None)
-        else:
-            block[name] = value
-    path = Path(project.config_file)
-    temporary = path.with_name(f".{path.name}.tmp")
-    write_config(data, str(temporary))
-    os.replace(temporary, path)
 
 
 # ------------------------------------------------------------------------------- the steps
@@ -393,16 +345,12 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
 
 def _train(project, opts, computing, typed, output) -> steps.TrainPCAResult:
     """``train_pca``'s work, once nothing stops it and its lock is held."""
-    before = _save(project, TRAIN_CLASSES, typed)
-    try:
-        sessions = _sessions(project)
-        steps.check_extractions("train-pca", sessions.files)
-        record = _start_record("train-pca", opts, sessions, project=project, computing=computing)
-        result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
-                                 replace_existing=True)
-    except (StepStopped, KeyboardInterrupt):
-        _put_back(project, before)
-        raise
+    _save(project, TRAIN_CLASSES, typed)
+    sessions = _sessions(project)
+    steps.check_extractions("train-pca", sessions.files)
+    record = _start_record("train-pca", opts, sessions, project=project, computing=computing)
+    result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
+                             replace_existing=True)
     _record(project, "components", result.components_file)
     return result
 
@@ -610,32 +558,22 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
 
 
 def _scores(project, apply_opts, changepoint_opts, computing, typed, components, scores_output) -> ScoresResult:
-    """``scores_and_changepoints``' work, once nothing stops it and its lock is held. Stopped before the scores
-    are written, every setting the run saved is put back; once they are, those of the changepoints and where it
-    runs, since the scores kept were computed with the rest."""
-    before = _save(project, SCORES_CLASSES, typed)
-    try:
-        sessions = _sessions(project)
-        steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
-        record = _start_record("apply-pca", apply_opts, sessions, components, project=project, computing=computing)
-        scores = steps.apply_pca(sessions.files, components, str(scores_output), apply_opts, computing=computing,
-                                 record=record, replace_existing=True, components_advice=PROJECT_COMPONENTS_ADVICE)
-    except (StepStopped, KeyboardInterrupt):
-        _put_back(project, before)
-        raise
+    """``scores_and_changepoints``' work, once nothing stops it and its lock is held."""
+    _save(project, SCORES_CLASSES, typed)
+    sessions = _sessions(project)
+    steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
+    record = _start_record("apply-pca", apply_opts, sessions, components, project=project, computing=computing)
+    scores = steps.apply_pca(sessions.files, components, str(scores_output), apply_opts, computing=computing,
+                             record=record, replace_existing=True, components_advice=PROJECT_COMPONENTS_ADVICE)
     _record(project, "scores", scores.scores_file)
     if scores.scores_file is None:
         return ScoresResult(scores_file=None, changepoints_file=None)
-    try:
-        record = _start_record("compute-changepoints", changepoint_opts, sessions, components,
-                               str(scores.scores_file), project=project, computing=computing)
-        changepoints = steps.compute_changepoints(
-            sessions.files, components, str(_output(project, CHANGEPOINTS)), changepoint_opts,
-            scores_file=str(scores.scores_file), computing=computing, record=record,
-            components_advice=PROJECT_COMPONENTS_ADVICE)
-    except (StepStopped, KeyboardInterrupt):
-        _put_back(project, [(cls, name, value) for cls, name, value in before if cls is not ApplyPCAOptions])
-        raise
+    record = _start_record("compute-changepoints", changepoint_opts, sessions, components,
+                           str(scores.scores_file), project=project, computing=computing)
+    changepoints = steps.compute_changepoints(
+        sessions.files, components, str(_output(project, CHANGEPOINTS)), changepoint_opts,
+        scores_file=str(scores.scores_file), computing=computing, record=record,
+        components_advice=PROJECT_COMPONENTS_ADVICE)
     _record(project, "changepoints", changepoints.changepoints_file)
     if changepoints.changepoints_file is not None:
         _save_example(project, changepoints.changepoints_file)

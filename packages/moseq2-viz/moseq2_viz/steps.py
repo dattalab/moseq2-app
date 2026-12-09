@@ -26,9 +26,9 @@ labelled.
   because its timestamps don't match its frames.
 - ``transition_matrices`` writes each group's transition matrix and syllable
   counts as ``.csv`` (``{group}_bigram_transition_matrix.csv``,
-  ``{group}_syllable_counts.csv``, each group named in the file by the safe form
-  ``group_file_names`` gives, and as typed in the file's first line), with a
-  figure of the matrices.
+  ``{group}_syllable_counts.csv``, each group named in the file name by the safe
+  form ``group_file_names`` gives), as 1.x wrote them, with a figure of the
+  matrices titled with each group's name as typed.
 - ``fingerprints`` draws each recording's fingerprint from ``moseq_df`` and
   ``stats_df``; ``dendrogram`` draws the syllables clustered by how alike their
   movements are. Each saves the numbers it draws beside its figure
@@ -190,7 +190,7 @@ def group_file_names(groups: Iterable[str]) -> dict[str, str]:
     (``group`` when nothing is left), with ``_`` after a name Windows keeps for a device (``CON``). A name that
     would read the same as one before it in sorted order, ignoring case ("wt" after "WT"), gets ``_2``, ``_3`` and
     so on, so no two groups share a file on a file system that ignores case. The group's own name stays as typed
-    inside the files and on the figures.
+    on the figures and in the records.
     """
     names, taken = {}, set()
     for group in sorted({str(group) for group in groups}):
@@ -353,9 +353,11 @@ def transition_matrices(model_file: str | os.PathLike, extractions: Sequence[str
     ``output_folder`` (``{group}_{normalize}_transition_matrix.csv``, ``{group}_syllable_counts.csv``, each group
     named by ``group_file_names``), and a figure of the matrices at ``figure_stem`` (``.png``, ``.pdf``, record).
 
-    Each file is numpy text, as 1.x's Analysis notebook exported it: no row or column labels, with comment lines
-    (``#``, which ``numpy.loadtxt`` skips) above the numbers: the group's name as typed, and for the counts their
-    columns. The record notes each group's name in the files (``group_files``)."""
+    Each file is numpy text, as 1.x's Analysis notebook exported it, so ``numpy.loadtxt`` and
+    ``pandas.read_csv(path, header=None)`` read it: the matrix is numbers only, with no row or column labels, and
+    the counts have their columns on a comment line (``# syllable id,counts``) above the numbers. The group's name
+    as typed titles its matrix in the figure, and the record notes each group's name with the form its files are
+    named by (``group_files``)."""
     from moseq2_viz.model.trans_graph import get_group_trans_mats, get_trans_graph_groups
 
     _check(extractions, (model_file, MODEL_ADVICE))
@@ -373,12 +375,11 @@ def transition_matrices(model_file: str | os.PathLike, extractions: Sequence[str
         matrices[group] = folder / f"{safe[group]}_{normalize}_transition_matrix.csv"
         with atomic_output(matrices[group]) as temporary:
             with open(temporary, "w", encoding="utf-8") as handle:
-                np.savetxt(handle, matrix, delimiter=",", header=f"group: {group}")
+                np.savetxt(handle, matrix, delimiter=",")
         counts[group] = folder / f"{safe[group]}_syllable_counts.csv"
         with atomic_output(counts[group]) as temporary:
             with open(temporary, "w", encoding="utf-8") as handle:
-                np.savetxt(handle, np.array(list(usage.items())), delimiter=",",
-                           header=f"group: {group}\nsyllable id,counts")
+                np.savetxt(handle, np.array(list(usage.items())), delimiter=",", header="syllable id,counts")
     figure = _matrices_figure(names, trans_mats, normalize)
     record.note("group_files", safe)
     finished = record.finish({"files": [str(path) for path in [*matrices.values(), *counts.values()]]})

@@ -7,8 +7,9 @@ through ``moseq2_pca.project``; when it ends, the results and every open GUI's
 status follow. Both say that the work runs inside the notebook, even on a
 cluster, and "Where it runs" shows every setting the command line takes for
 it: on the cluster, the partition, the jobs at once, each job's memory and
-time, and the commands each job runs first. Train PCA is out of date once the
-recordings included change, and Scores and changepoints waits for it then.
+time, and the commands each job runs first. Stop keeps the outputs from before
+and the settings as typed. Train PCA is out of date once the recordings
+included change, and Scores and changepoints waits for it then.
 Every chart a GUI shows is also saved in the project with the record of the run
 that made it.
 """
@@ -318,13 +319,14 @@ def _stop_at(monkeypatch, label: str, seen: list | None = None) -> None:
     monkeypatch.setattr(gui._PhaseReporter, "progress", progress)
 
 
-def test_stop_ends_training_and_keeps_the_pca_and_settings_from_before(tmp_path, in_folder, monkeypatch):
+def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed(tmp_path, in_folder, monkeypatch):
     project = pca_project(tmp_path / "project")
     in_folder(project.folder)
     _trained(project)
     components = Path(project.folder) / "_pca" / "pca.h5"
     started, config = read_record(components)["started"], read_yaml(str(project.config_file))
     widget = _open(project, in_folder, "train_pca")
+    assert widget.saved["rank"] != 5
     seen = []
     _stop_at(monkeypatch, "Reading the extractions", seen)
 
@@ -338,7 +340,9 @@ def test_stop_ends_training_and_keeps_the_pca_and_settings_from_before(tmp_path,
     assert (widget.problem["title"], widget.problem["fix"]) == (
         f"Stopped at {run['finished_at']}. The PCA from before is kept.", "press Train PCA to start again.")
     assert read_record(components)["started"] == started
-    assert read_yaml(str(project.config_file)) == config
+    assert read_yaml(str(project.config_file))["pca"] == {**config["pca"], "rank": 5}
+    # the saved settings the page shows are those typed, so its fields keep them
+    assert widget.saved["rank"] == 5
     assert widget.status == {"state": "current", "blocked": False,
                              "text": f"Up to date: trained on all 3 included recordings, {_when(components)}."}
 

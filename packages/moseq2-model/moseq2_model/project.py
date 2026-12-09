@@ -31,9 +31,8 @@ take turns and the second finds the first running, and:
 5. write the fit's job file, ``models/fit-job.yaml``: the ``model`` settings, and
    a ``job:`` block naming the project, the included recordings with their uuids
    and groups, the target, the cores a fit on this computer may use, the GPUs a
-   fit on the cluster asks for, when it was prepared, where it was started from
-   (``cluster`` for a job, so the lock it holds says so, W8) and the fit
-   settings ``config.yaml`` held before step 2 (``settings_before``).
+   fit on the cluster asks for, when it was prepared and where it was started
+   from (``cluster`` for a job, so the lock it holds says so, W8).
 
 Then the fit runs from that file (``run_job``): in this process for
 ``fit_model`` on this computer; in a child process of its own, in a session of
@@ -57,24 +56,22 @@ syllables, how often each is used), and ends with W33. A fit that stops (Stop,
 Ctrl-C, its parameters going NaN, W39) writes nothing, so the model from before
 is kept.
 
-A fit that ends without writing a model (stopped, failed, or refused once step 2
-saved its settings) puts the fit settings it saved back as they were
-(``settings_before``) when there is a model from before, so that model, which is
-kept, stays up to date with ``config.yaml``; with no model from before, the
-settings stay as typed for the next try. Where it runs is never put back. The
-settings go back from whichever process sees the fit end: the start, for a fit
-refused before it runs; ``run_job``, for one that stops or fails in its own
-process; and ``fit_run``, once, for one whose process was ended outright (killed
-for memory, a failed node) or whose job was cancelled before it began.
+A fit refused before it runs, once step 2 saved its settings (W28, W30, the
+cluster refusing its job), puts the fit settings it saved back as they were
+when there is a model from before, so that model, which is kept, stays up to
+date with ``config.yaml``; with no model from before, they stay as typed for
+the next try. Where it runs is never put back. A fit that has started keeps the
+settings typed however it ends: stopped (Stop, Ctrl-C, W39) or failed, on this
+computer or the cluster, including a process or job ended outright. The model
+from before is kept, and once the settings typed differ from those it was
+fitted with it reads out of date (``status``), so Analysis asks whether to go
+ahead with it (decision 9).
 
-Every write a fit makes as it ends belongs to that fit. A newer fit saves its
-settings and replaces the submission record while it holds the claim to start,
-so ``run_job`` and ``fit_run`` put settings back, and note it in the record,
-only under that claim and while the record is still the ended fit's; a fit's
-lock is removed only while it names that fit (``step_lock``), and its progress
-file is written only while it is its own (``ProgressFileReporter``). A fit that
-ends after a newer one has started leaves that one's settings, record, lock and
-progress as they are.
+Every write a fit makes as it ends belongs to that fit: its lock is removed
+only while it names that fit (``step_lock``), its progress file is written only
+while it is its own (``ProgressFileReporter``), and the submission record is
+marked stopped only while it is its own. A fit that ends after a newer one has
+started leaves that one's record, lock and progress as they are.
 
 When Setup names a model fitted before (``moseq2_common.trained``), the step
 labels the included recordings with that model instead of fitting one. It stops
@@ -307,53 +304,13 @@ def _before(project: Project, typed: Mapping) -> dict:
     return {name: section.get(name) for name in names}
 
 
-def _from_before(project: Project, since) -> bool:
-    """Whether the project has a model that a fit prepared at ``since`` (an ISO time) did not write: one whose
-    record ended before then, or any model when ``since`` is None."""
-    model = _path(project, MODEL_FILE)
-    if not model.is_file():
-        return False
-    started = _when(since) if since is not None else None
-    if started is None:
-        return True
-    try:
-        ended = _when(read_record(model).get("ended"))
-    except Exception:  # noqa: BLE001 -- a model a person can't tell the making of is not this fit's
-        return True
-    return ended is None or ended < started
-
-
-def _put_back(project: Project, before: Mapping | None, since=None) -> bool:
-    """Put the fit settings a fit saved back as they were, ``before``, when the project has a model from before
-    the fit (prepared at ``since``), so the kept model stays up to date (module docstring). Whether any were."""
-    if not before or not _from_before(project, since):
-        return False
-    try:
-        save_settings(project, FitOptions, dict(before))
-    except Exception:  # noqa: BLE001 -- what ended the fit is the problem to show; the settings stay as typed
-        return False
-    return True
-
-
-def _settle(project: Project, before: Mapping | None, since, mine: Callable[[Mapping], bool], *,
-            wait: float | None = None) -> None:
-    """``_put_back`` for a fit that was submitted and ended without writing a model, noting in the submission
-    record that it was done (``settings_put_back``, whether any settings went back), so it is done once: a
-    setting edited by hand afterwards stays.
-
-    Only while the submission record is still that fit's (``mine``), checked holding the claim to start
-    (``_starting``, waiting ``wait`` seconds for it, ``STARTING_WAIT`` when None): a newer fit saves its settings
-    and replaces the record while it holds that claim, so a record that is still this fit's means no newer fit has
-    saved its own settings. A settle that can't take the claim, or write, is left for a later read."""
-    if not before:
+def _put_back(project: Project, before: Mapping | None) -> None:
+    """Put the fit settings a fit refused before it ran had saved back as they were, ``before``, when the project
+    has a model from before, so the kept model stays up to date (module docstring)."""
+    if not before or not _path(project, MODEL_FILE).is_file():
         return
-    with contextlib.suppress(Exception):  # what ended the fit is the problem to show
-        with _starting(project, wait=wait):
-            record = _submission(project)
-            if record is None or not mine(record) or "settings_put_back" in record:
-                return
-            _write_yaml(_path(project, SUBMITTED_FILE),
-                        {**record, "settings_put_back": _put_back(project, before, since)})
+    with contextlib.suppress(Exception):  # what refused the fit is the problem to show; the settings stay as typed
+        save_settings(project, FitOptions, dict(before))
 
 
 def _names_this_process(record: Mapping) -> bool:
@@ -362,15 +319,6 @@ def _names_this_process(record: Mapping) -> bool:
     if record.get("job_id") is not None:
         return str(record["job_id"]) == os.environ.get("SLURM_JOB_ID")
     return record.get("pid") == os.getpid() and record.get("host") == socket.gethostname()
-
-
-def _same_submission(record: Mapping) -> Callable[[Mapping], bool]:
-    """Whether a submission record read later is still ``record``: the same job or process, submitted at the same
-    time."""
-    def same(found: Mapping) -> bool:
-        return all(found.get(key) == record.get(key) for key in ("job_id", "pid", "host", "started"))
-
-    return same
 
 
 def _now() -> str:
@@ -482,16 +430,32 @@ def _check_inputs(project: Project, opts: FitOptions) -> None:
             command_line_fix=f"{first}, or set the syllable length yourself with `--target-duration SECONDS`.")
 
 
-def _check_groups(project: Project, opts: FitOptions, recordings: Sequence[Mapping]) -> None:
-    """W30: stop when ``separate_trans`` is on and every included recording is in one group."""
+#: W30 when ``separate_trans`` was typed for the fit rather than set in ``config.yaml`` (Claude's drafts).
+SEPARATE_TRANS_TYPED = ("`separate_trans` is on for this fit, which fits each group its own transitions, and every "
+                        "included recording is in group {group}.")
+SEPARATE_TRANS_TYPED_FIX = ("give the recordings their groups with `moseq2 assign-groups` (or the notebook's Assign "
+                            "groups step), then fit again with `separate_trans` on.")
+SEPARATE_TRANS_TYPED_COMMAND = ("give the recordings their groups with `moseq2 assign-groups`, then run "
+                                "`moseq2 fit-model --separate-trans` again.")
+
+
+def _check_groups(project: Project, opts: FitOptions, recordings: Sequence[Mapping], typed: Mapping) -> None:
+    """W30: stop when ``separate_trans`` is on and every included recording is in one group. When it was typed
+    for this fit, the message says so and says to give it again: the refusal puts the typed settings back when
+    there is a model from before (module docstring), so ``config.yaml`` need not hold it."""
     found = {item["group"] for item in recordings}
-    if opts.separate_trans and len(found) < 2:
-        config = project.config_file
-        raise ExpectedError(
-            f"`separate_trans` is on in {config}, which fits each group its own transitions, and every included "
-            f"recording is in group {next(iter(found))}.",
-            fix=f"give the recordings their groups with `moseq2 assign-groups` before fitting, or set "
-                f"`separate_trans: false` in the `model` section of {config}.")
+    if not opts.separate_trans or len(found) >= 2:
+        return
+    group = next(iter(found))
+    if typed.get("separate_trans"):
+        raise ExpectedError(SEPARATE_TRANS_TYPED.format(group=group), fix=SEPARATE_TRANS_TYPED_FIX,
+                            command_line_fix=SEPARATE_TRANS_TYPED_COMMAND)
+    config = project.config_file
+    raise ExpectedError(
+        f"`separate_trans` is on in {config}, which fits each group its own transitions, and every included "
+        f"recording is in group {group}.",
+        fix=f"give the recordings their groups with `moseq2 assign-groups` before fitting, or set "
+            f"`separate_trans: false` in the `model` section of {config}.")
 
 
 def kappa_line(project: Project, kappa: float) -> str:
@@ -587,22 +551,13 @@ STILL_STARTING_FIX = ("wait for it, then see where it stands with `moseq2 show-s
                       "delete {path} and start again.")
 
 
-#: The claims to start (``STARTING_FILE``) the running thread holds, by path, so a block inside one holds it already.
-_held = threading.local()
-
-
 @contextlib.contextmanager
-def _starting(project: Project, *, wait: float | None = None):
-    """Hold the project's claim to start a fit (``STARTING_FILE``) for the block, waiting up to ``wait`` seconds
-    (``STARTING_WAIT`` when None) for another start to finish with it; one left by a start that has ended is taken
-    over. A block run inside one that holds it, in the same thread, holds it already."""
+def _starting(project: Project):
+    """Hold the project's claim to start a fit (``STARTING_FILE``) for the block, waiting up to ``STARTING_WAIT``
+    seconds for another start to finish with it; one left by a start that has ended is taken over."""
     path = _path(project, STARTING_FILE)
-    held = _held.__dict__.setdefault("paths", set())
-    if str(path) in held:
-        yield
-        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    end = time.monotonic() + (STARTING_WAIT if wait is None else wait)
+    end = time.monotonic() + STARTING_WAIT
     while True:
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -624,11 +579,9 @@ def _starting(project: Project, *, wait: float | None = None):
     with os.fdopen(handle, "w") as stream:
         json.dump({"pid": os.getpid(), "host": socket.gethostname(), "started": _now(), "where": started_from()},
                   stream)
-    held.add(str(path))
     try:
         yield
     finally:
-        held.discard(str(path))
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
 
@@ -642,7 +595,8 @@ class _Prepared:
     #: The rounds the fit runs, or the recordings labelling labels.
     rounds: int
     labelling: bool = False
-    #: The fit settings ``config.yaml`` held before the run saved its own (``_before``).
+    #: The fit settings ``config.yaml`` held before the run saved its own (``_before``), put back when the start is
+    #: refused before the fit runs (``_put_back``).
     before: Mapping | None = None
 
 
@@ -688,7 +642,7 @@ def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: 
         check_targets(opts, f"the `model` section of {project.config_file}")
         _check_inputs(project, opts)
         recordings = _included(project)
-        _check_groups(project, opts, recordings)
+        _check_groups(project, opts, recordings, typed)
         fps = _frame_rate(project, recordings)
         seconds = None
         if opts.kappa is None:
@@ -708,7 +662,7 @@ def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: 
             "groups": {item["key"]: item["group"] for item in recordings},
             "exclude": left_out,
             "target_duration": seconds, "target_frames": None if seconds is None else seconds * fps, "fps": fps,
-            **_where_it_runs(computing, where), "started": _now(), "settings_before": before})
+            **_where_it_runs(computing, where), "started": _now()})
         frames = _count(_scores_file(project), [item["uuid"] for item in recordings], opts.var_name)
     except BaseException:
         _put_back(project, before)
@@ -809,7 +763,7 @@ def _prepare_labelling(project: Project, named: TrainedModel, typed: Mapping, wh
             "uuids": {item["key"]: item["uuid"] for item in recordings},
             "groups": {item["key"]: item["group"] for item in recordings},
             "exclude": left_out, "fps": fps,
-            **_where_it_runs(computing, where), "started": _now(), "settings_before": before})
+            **_where_it_runs(computing, where), "started": _now()})
         frames = _count(_scores_file(project), [item["uuid"] for item in recordings], opts.var_name)
     except BaseException:
         _put_back(project, before)
@@ -820,24 +774,24 @@ def _prepare_labelling(project: Project, named: TrainedModel, typed: Mapping, wh
 
 def _refused(partition: str, answer: str, words: _Words = _FITTING, gpus: int = 0) -> SubmitError:
     """W16 with Fit model's words: sbatch refused the fit's job; for a job asking for GPUs, the check names them
-    (Claude's draft)."""
+    (Claude's draft). The command line's fix says to give the options again, since the refusal puts the fit
+    settings typed back when there is a model from before (module docstring; Claude's draft); the GUI's fields
+    keep what was typed."""
     has = " and has GPUs" if gpus else ""
     check = (f"check that the partition {partition} exists{has} and that this computer can submit jobs "
              "(`sbatch --version`), then")
     whose = "the labelling's" if words is _LABELLING else "the fit's"
     return SubmitError(f"The cluster refused {whose} job. sbatch said: {answer}", answer=answer,
                        fix=f"{check} press {words.button} again.",
-                       command_line_fix=f"{check} run `moseq2 fit-model` again.")
+                       command_line_fix=f"{check} run `moseq2 fit-model` again with the options you gave it.")
 
 
 def _submitted(prepared: _Prepared) -> dict:
-    """What every submission record notes of the run: its job file, how many rounds or recordings, whether it
-    labels, and the fit settings ``config.yaml`` held before the run saved its own."""
+    """What every submission record notes of the run: its job file, how many rounds or recordings, and whether it
+    labels."""
     noted = {"settings_file": prepared.job_file.name, "rounds": prepared.rounds}
     if prepared.labelling:
         noted["labelling"] = True
-    if prepared.before:
-        noted["settings_before"] = dict(prepared.before)
     return noted
 
 
@@ -874,8 +828,8 @@ def fit_model(project: Project, *, settings: Mapping | None = None, even_if_out_
 
     While Scores and changepoints is out of date, ``even_if_out_of_date`` decides whether to go ahead with the
     scores as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is done, and None
-    is returned). Ctrl-C, or a stop the reporter asks for, stops the fit and the model from before is kept, with
-    the fit settings it was fitted with; the submission record notes it as stopped.
+    is returned). Ctrl-C, or a stop the reporter asks for, stops the fit: the model from before is kept, the
+    settings typed stay saved, and the submission record notes it as stopped.
     """
     typed = dict(settings or {})
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
@@ -1010,9 +964,8 @@ def run_job(job_file: str | os.PathLike, *,
 
     Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and ends
     with W33. What it does goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
-    ``PROGRESS_FILE``, its rounds (or recordings) counted and how it ended said. A fit that stops or fails puts
-    the fit settings back as the block's ``settings_before`` holds them, when there is a model from before, while
-    the submission record is still its own (module docstring).
+    ``PROGRESS_FILE``, its rounds (or recordings) counted and how it ended said. A fit that stops or fails writes
+    no model and leaves ``config.yaml`` as it is, holding the settings it was started with (module docstring).
     """
     data = read_config(job_file)
     check_top_level(job_file, data)
@@ -1026,13 +979,9 @@ def run_job(job_file: str | os.PathLike, *,
                                         also=reporter)
         with progress, reporting(progress), _terminate_as_interrupt():
             with step_lock(project, "fit-model", where=job.get("where")):
-                try:
-                    _check_gpus(job)
-                    with _cores(job.get("cores")):
-                        return _label(project, opts, job) if labelling else _fit(project, opts, job)
-                except BaseException:
-                    _settle(project, job.get("settings_before"), job.get("started"), _names_this_process)
-                    raise
+                _check_gpus(job)
+                with _cores(job.get("cores")):
+                    return _label(project, opts, job) if labelling else _fit(project, opts, job)
 
 
 def _start_record(project: Project, opts: FitOptions, job: Mapping, scores: Path) -> records.Record:
@@ -1227,11 +1176,8 @@ def fit_run(project: Project) -> FitRun | None:
     it names is ``failed`` with that problem, its fixes and its help page. Otherwise a job is as SLURM says (its
     failures as W12 to W14); a process on this computer is ``running`` while it runs and ``failed`` (W46) once it
     has ended; a process on another computer, or a job SLURM no longer knows, is ``running`` while its progress
-    file is rewritten and ``failed`` once it has not been for ``STALLED_AFTER`` seconds.
-
-    A fit found failed, or stopped before it began (a job cancelled in the queue), whose own process could not
-    put the fit settings back (module docstring) has them put back here, once, unless a start holds its claim
-    meanwhile (a later read then sees whether that start replaced the fit).
+    file is rewritten and ``failed`` once it has not been for ``STALLED_AFTER`` seconds. Reading it writes
+    nothing.
     """
     record = _submission(project)
     if record is None:
@@ -1240,11 +1186,7 @@ def fit_run(project: Project) -> FitRun | None:
     job_id = str(record["job_id"]) if record.get("job_id") is not None else None
     if job_id is not None and progress is not None and str(progress.get("job")) != job_id:
         progress = None
-    run = _fit_run(project, record, progress, job_id)
-    if record.get("settings_before") and "settings_put_back" not in record and (
-            run.state == "failed" or (run.state == "stopped" and progress is None)):
-        _settle(project, record["settings_before"], record.get("started"), _same_submission(record), wait=0)
-    return run
+    return _fit_run(project, record, progress, job_id)
 
 
 def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id: str | None) -> FitRun:

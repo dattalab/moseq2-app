@@ -6,8 +6,9 @@ matrix and syllable counts, and, with crowd movies rendered per group, a folder
 of movies. ``moseq2_viz.steps.group_file_names`` gives the form of each name a
 file or folder name holds: a slash or a space can't be in a file name, and two
 groups whose names differ only in case ("WT", "wt") would share a file on a
-file system that ignores case (macOS, Windows). The name stays as typed inside
-the files and on the figures.
+file system that ignores case (macOS, Windows). The files hold numbers as 1.x
+wrote them, so a 1.x script reading them with pandas still does; the name stays
+as typed on the figures and in the record.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from analysis_projects import analysis_files, light_copy
 from moseq2_common.yaml import read_yaml, write_config
@@ -58,10 +60,12 @@ def test_the_same_groups_get_the_same_names_whatever_their_order():
     assert group_file_names(["wt", "WT", "Shank3 -/-"]) == group_file_names(["Shank3 -/-", "WT", "wt"])
 
 
-def test_transition_matrices_name_each_file_safely_and_keep_the_name_inside(analysis_project_1_6, tmp_path,
-                                                                          monkeypatch):
-    """Each group's matrix and counts are written under the safe form of its name, with the name as typed on the
-    file's first line, which ``numpy.loadtxt`` skips; the figure titles each matrix with the name as typed."""
+def test_transition_matrices_name_each_file_safely_and_write_it_as_1x_did(analysis_project_1_6, tmp_path,
+                                                                         monkeypatch):
+    """Each group's matrix and counts are written under the safe form of its name, as 1.x wrote them: the matrix
+    numbers only, the counts under 1.x's comment line naming their columns, so ``numpy.loadtxt`` and 1.x's
+    ``pandas.read_csv(path, header=None)`` read each. The figure titles each matrix with the name as typed, and
+    the record notes each name with its file's."""
     from moseq2_viz import steps
 
     model, extractions, _, groups = analysis_files(analysis_project_1_6)
@@ -89,10 +93,18 @@ def test_transition_matrices_name_each_file_safely_and_keep_the_name_inside(anal
         [path.name for path in result.matrices.values()] + [path.name for path in result.counts.values()])
     for group in TYPED:
         matrix, counts = result.matrices[group], result.counts[group]
-        assert matrix.read_text(encoding="utf-8").splitlines()[0] == f"# group: {group}"
-        assert counts.read_text(encoding="utf-8").splitlines()[:2] == [f"# group: {group}", "# syllable id,counts"]
-        assert np.loadtxt(matrix, delimiter=",").shape == (10, 10)
-        assert np.loadtxt(counts, delimiter=",").shape[1] == 2
+        assert not [line for line in matrix.read_text(encoding="utf-8").splitlines() if line.startswith("#")]
+        assert [line for line in counts.read_text(encoding="utf-8").splitlines() if line.startswith("#")] == [
+            "# syllable id,counts"]
+        numbers = np.loadtxt(matrix, delimiter=",")
+        assert numbers.shape == (10, 10)
+        # pandas' default float parser can land one unit in the last place away from numpy's
+        np.testing.assert_allclose(pd.read_csv(matrix, header=None).to_numpy(), numbers, rtol=1e-15, atol=0)
+        counted = np.loadtxt(counts, delimiter=",")
+        assert counted.shape[1] == 2
+        read = pd.read_csv(counts, header=None)
+        assert read.iloc[0].tolist() == ["# syllable id", "counts"]
+        np.testing.assert_array_equal(read.iloc[1:].to_numpy(dtype=float), counted)
     (figure,) = drawn
     assert sorted(axes.get_title() for axes in figure.axes if axes.get_title()) == sorted(TYPED)
     record = read_yaml(str(folder / "plots" / "transition_matrices.yaml"))

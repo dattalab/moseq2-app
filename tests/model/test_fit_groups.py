@@ -5,7 +5,8 @@ its own transitions between syllables. Without it, a project whose recordings
 have no groups is fitted without a word about groups or a ``moseq2-index.yaml``
 (1.5.0 warned that no groups were found). With it, a fit whose included
 recordings are all in one group stops before any work and says how to give them
-groups (W30).
+groups (W30): in ``config.yaml``'s words when it is on there, and in the fit's
+own when it was typed for the fit (``tests/model/test_fit_lifecycle.py``).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from model_projects import model_project, set_groups
+from model_projects import model_project, set_groups, set_section
 from pca_projects import SESSIONS
 from reporting import CollectingReporter
 
@@ -47,10 +48,10 @@ def test_separate_trans_with_one_group_stops_naming_assign_groups(tmp_path, monk
 
     project = model_project(tmp_path / "project")
     set_groups(project, {key: "saline" for key, *_ in SESSIONS})
+    set_section(project, "model", {"separate_trans": True})
 
     with pytest.raises(ExpectedError) as raised:
-        model.fit_model(project, even_if_out_of_date=True, settings={"separate_trans": True},
-                        reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     config = project.config_file
     assert str(raised.value) == (f"`separate_trans` is on in {config}, which fits each group its own transitions, "
