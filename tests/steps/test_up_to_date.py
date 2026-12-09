@@ -364,6 +364,47 @@ def test_a_step_two_or_more_before_running_is_waited_for_then_the_rest_run(chain
         "again with `--even-if-out-of-date` to go ahead with what Fit model made before.\n"))
 
 
+def test_a_step_whose_input_is_missing_waits_and_refuses_without_asking(chain):
+    """With the scores gone, Fit model and Analysis wait rather than ask, and each refuses with its own message
+    (W28; Analysis's missing input) instead of offering to go ahead with scores there are none of."""
+    from moseq2_common.errors import ExpectedError
+    from moseq2_common.records import InputError
+    from moseq2_common.up_to_date import judge
+    from moseq2_model import project as model
+    from moseq2_viz import project as analysis
+
+    scores = Path(chain.folder) / "_pca" / "pca_scores.h5"
+    scores.unlink()
+    _check(_rows(chain), {"fit-model": (
+        "blocked", "Waiting for Scores and changepoints: this project has no PC scores yet. Run it first.", None)})
+    with pytest.raises(ExpectedError, match="Fit model needs the PC scores and changepoints, and this project has "
+                                            "no PC scores yet"):
+        model.fit_model(chain, reporter=CollectingReporter())
+
+    judged = judge(chain, "analyze")
+    assert (judged.state, judged.earlier) == ("blocked", None)
+    assert judged.waiting == (f"Can't be analyzed. Analysis needs {scores}, which does not exist. Compute the PC "
+                              "scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
+                              "changepoints step), or give the scores file it wrote.")
+    with pytest.raises(InputError, match="Analysis needs"):
+        analysis.analyze(chain, reporter=CollectingReporter())
+
+
+def test_labelling_with_a_model_that_is_gone_waits_and_refuses_without_asking(chain):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_common.yaml import write_config
+    from moseq2_model import project as model
+
+    gone = Path(chain.folder).parent / "elsewhere" / "models" / "model.p"
+    config = read_yaml(str(chain.config_file))
+    config["trained_model"] = str(gone)
+    write_config(config, str(chain.config_file))
+    _check(_rows(chain), {"fit-model": (
+        "blocked", f"Waiting for Setup: it names the model at {gone}, and there is no file there.", None)})
+    with pytest.raises(ExpectedError, match="and there is no file there"):
+        model.fit_model(chain, reporter=CollectingReporter())
+
+
 def test_fit_model_running_says_how_far_it_has_got(chain):
     write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 3, "log": None,
                 "started": datetime.now().astimezone().isoformat(timespec="seconds")},

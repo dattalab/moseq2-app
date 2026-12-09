@@ -594,11 +594,13 @@ def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
 
 def _outputs(project: Project, walk: Walk) -> list[Output]:
     """Each part of the analysis as the judgement compares it (``_part_output``). Waits when there is no model or
-    the project can't be analyzed as it stands, saying what ``analyze`` would stop with."""
+    the project can't be analyzed as it stands (its scores among them), saying what ``analyze`` would stop
+    with."""
     if model_file(project) is None:
         raise Waits(WAITING_NONE.format(earlier="Fit model", step="Analysis"))
     try:
         ctx = _context(project, quiet=True)
+        check_inputs("Analysis", {ctx.scores: steps.SCORES_ADVICE})
         parts = _parts(ctx, _crowd_options(project))
     except ExpectedError as error:
         raise Waits(_cant_analyze(error)) from None
