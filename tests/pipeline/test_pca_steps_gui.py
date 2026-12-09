@@ -195,7 +195,7 @@ def test_scores_wait_for_an_out_of_date_train_pca_and_go_ahead_when_told(tmp_pat
 
     widget = _open(project, in_folder, "scores_and_changepoints")
 
-    note = "Train PCA is out of date (yak was left out after it was trained)."
+    note = "Train PCA is out of date: yak was left out after it was trained."
     assert widget.status == {"state": "blocked", "blocked": False, "behind": note,
                              "text": "Waiting for Train PCA, which is out of date. Run it again first."}
     widget.start(dict(widget.saved))

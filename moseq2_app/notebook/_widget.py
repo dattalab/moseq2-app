@@ -30,7 +30,10 @@ then asks before any work (``moseq2_common.project.EarlierOutOfDate``, decision
 ``{"title", "text"}``, which the page shows with "Go ahead anyway", sending
 ``{"action": "go_ahead"}``, and "Cancel", sending ``{"action": "cancel"}``.
 Going ahead starts the run again with the settings the button sent, told to go
-ahead (``even_if_out_of_date``); Cancel closes the question.
+ahead (``even_if_out_of_date``); Cancel closes the question. A press that only
+asks leaves the problem panel, the lines and the run shown as they were before
+it, so Cancel leaves the page as it was; they are cleared once a run goes
+ahead.
 """
 
 from __future__ import annotations
@@ -274,6 +277,9 @@ class RunningStep(StepWidget):
         self._going_ahead = False
         #: The settings the run going on, or the last, started with.
         self._started_with: dict = {}
+        #: The problem panel, lines and run shown before the run going on, or the last, started: shown again when
+        #: it only asks whether to go ahead.
+        self._shown_before: dict = {}
         super().__init__(project, run={"state": "idle", "items": {}}, **kwargs)
 
     # ---- what a step gives
@@ -290,13 +296,17 @@ class RunningStep(StepWidget):
 
     def _finish(self, outcome: capture.Outcome) -> dict:
         """The final ``run`` dict for ``outcome``: a run whose step found the step before out of date did nothing,
-        and asks whether to go ahead (module docstring)."""
+        and asks whether to go ahead, with the page as it was before the press (module docstring)."""
         with self._lock:
             run = dict(self.run)
         error = outcome.error
         if isinstance(error, EarlierOutOfDate):
+            shown = self._shown_before
+            with self._lock:
+                self.problem = dict(shown.get("problem") or {})
+                self.lines = list(shown.get("lines") or [])
             self._ask(error.found, self._started_with)
-            return {"state": "idle", "items": {}}
+            return dict(shown.get("run") or {"state": "idle", "items": {}})
         if error is None:
             run["state"] = "finished"
         elif isinstance(error, StepStopped):
@@ -364,6 +374,7 @@ class RunningStep(StepWidget):
                 self._close_question()
             self._going_ahead = bool(even_if_out_of_date)
             self._started_with = settings
+            self._shown_before = {"problem": dict(self.problem), "lines": list(self.lines), "run": dict(self.run)}
             self.problem = {}
             self.lines = []
             self._stopping.clear()

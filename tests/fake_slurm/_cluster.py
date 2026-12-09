@@ -16,6 +16,10 @@ How the cluster behaves is set by the environment of the call:
   state ``REFUSED``, ``sbatch`` refuses it.
 - ``FAKE_SLURM_NO_SACCT=1``: ``sacct`` answers as a cluster with accounting
   turned off.
+- ``FAKE_SLURM_SLOW_CANCEL=1``: ``scancel`` leaves a running job ``COMPLETING``,
+  still listed by ``squeue``, as SLURM does until the job's processes have
+  ended; the job is ``CANCELLED`` once its command ends, and one with no process
+  of its own stays ``COMPLETING`` until a test moves it on.
 
 Otherwise a submitted job starts at once: a local process in a session of its
 own runs the ``--wrap`` command with ``/bin/sh``, its output written to the
@@ -35,6 +39,8 @@ from pathlib import Path
 #: The states a job is in while ``squeue`` lists it.
 QUEUED = ("PENDING",)
 ACTIVE = ("PENDING", "RUNNING")
+#: ``ACTIVE``, and a cancelled job whose processes have not ended yet (``FAKE_SLURM_SLOW_CANCEL``).
+LISTED = (*ACTIVE, "COMPLETING")
 
 
 def folder() -> Path:
@@ -84,13 +90,16 @@ def next_id() -> str:
 
 
 def update(job_id: str, **values) -> dict | None:
-    """Change a job's fields, unless it was cancelled in the meantime (a cancelled job stays cancelled)."""
+    """Change a job's fields, unless it was cancelled in the meantime (a cancelled job stays cancelled, and one
+    ending after a cancel, ``COMPLETING``, ends cancelled)."""
     with locked():
         job = load(job_id)
         if job is None:
             return None
         if job["state"] == "CANCELLED" and values.get("state") != "CANCELLED":
             return job
+        if job["state"] == "COMPLETING" and values.get("state") not in (None, "COMPLETING"):
+            values = {**values, "state": "CANCELLED"}
         job.update(values)
         save(job)
         return job

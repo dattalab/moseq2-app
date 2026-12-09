@@ -379,7 +379,7 @@ def test_a_missing_pca_names_where_it_looked(tmp_path, fitted):
         train_pca(project, reporter=CollectingReporter())
 
     looked = tmp_path / "moved" / "_pca" / "pca.h5"
-    assert (raised.value.message, raised.value.fix) == (f"There is no PCA beside the model at {looked}.", W54_FIX)
+    assert (raised.value.message, raised.value.fix) == (f"There is no PCA at {looked}, beside the model.", W54_FIX)
     assert not pca_file(project).exists()
 
     gone = tmp_path / "gone" / "pca.h5"
@@ -499,7 +499,7 @@ def test_moseq2_setup_takes_the_trained_model_flags(tmp_path, fitted, monkeypatc
     assert result.exit_code == 0, result.output
     assert (_config(project)["trained_model"], _config(project)["trained_pca"]) == (str(missing), None)
     assert _said(f"Setup names the model at {missing}, and there is no file there.", result.output)
-    assert _said(f"There is no PCA beside the model at {tmp_path / 'gone' / '_pca' / 'pca.h5'}. To fix it: "
+    assert _said(f"There is no PCA at {tmp_path / 'gone' / '_pca' / 'pca.h5'}, beside the model. To fix it: "
                  f"{W54_FIX}", result.output)
 
     result = _run(["setup", "--trained-model", "none"], project.folder)

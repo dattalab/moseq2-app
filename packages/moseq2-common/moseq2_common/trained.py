@@ -156,9 +156,10 @@ def missing_model(path: str | os.PathLike) -> ExpectedError:
 
 
 def missing_pca(path: str | os.PathLike, *, named: bool = True) -> ExpectedError:
-    """W54: there is no file where Setup names the PCA (``named``), or, when it names none, beside the model."""
+    """W54: there is no file where Setup names the PCA (``named``), or, when it names none, beside the model (that
+    form Claude's draft, for John)."""
     found = f"Setup names the PCA at {path}, and there is no file there." if named else \
-        f"There is no PCA beside the model at {path}."
+        f"There is no PCA at {path}, beside the model."
     return ExpectedError(
         found,
         fix="find `pca.h5` in the `_pca` folder of the project the model was fitted in, and set it as Its PCA in "

@@ -9,7 +9,10 @@ back: the start for a refusal, the fit's own process for a stop or a failure it 
 for a process ended outright or a job cancelled in the queue.
 
 A Fit model lock left on another computer by a cluster job that ended without removing it is taken over once the
-last fit is known to have failed or stopped, and a cluster job's lock says so ("on the cluster", W8). Only a fit
+last fit is known to have failed or stopped, and a cluster job's lock says so ("on the cluster", W8). A job Stop
+cancelled holds its lock while SLURM still lists it, so a new fit is refused as for one running (W35) until it has
+ended; and a cancelled job that ends only after a new fit has started leaves that fit's lock, submission record,
+settings and progress as they are. Only a fit
 on the cluster asks for GPUs, and a job that finds none says why with its help page, which reaches whoever reads
 the fit's state. Two fits started at once take turns at the start, so the second finds the first running (W35)
 rather than unsettling it. A fit of every recording in a scores file takes them in the order they were recorded,
@@ -42,6 +45,8 @@ from model_projects import FAST, _poses, model_project, set_section
 from pca_projects import set_computing
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
+
+from moseq2_app.status import earlier_out_of_date
 
 from moseq2_common.yaml import read_yaml, write_yaml
 
@@ -267,11 +272,15 @@ def _lock(project) -> Path:
     return Path(project.folder) / ".moseq2" / "fit-model.running"
 
 
-def _left_lock(project, host: str = "another-node") -> Path:
-    """The Fit model lock a cluster job on ``host`` left when SLURM ended it outright."""
+def _left_lock(project, host: str = "another-node", job: str | None = None) -> Path:
+    """The Fit model lock a cluster job on ``host`` holds, or left when SLURM ended it outright; naming its SLURM
+    ``job`` when given, as a job's lock does."""
     path = _lock(project)
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"pid": 4242, "host": host, "started": _now(), "where": "cluster"}))
+    holder = {"pid": 4242, "host": host, "started": _now(), "where": "cluster"}
+    if job is not None:
+        holder["job"] = job
+    path.write_text(json.dumps(holder))
     return path
 
 
@@ -304,6 +313,101 @@ def test_a_lock_on_another_computer_stays_while_nothing_says_the_last_fit_ended(
     model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert json.loads(lock.read_text())["host"] == "another-node"
+
+
+def test_a_new_fit_waits_while_slurm_still_lists_the_cancelled_job(project, fake_slurm):
+    """Stop cancels a job at once and SLURM lists it, COMPLETING, until its process has ended; until then that
+    process holds the lock, and a new fit is refused as for one still running."""
+    from moseq2_common.errors import StepRunning
+    from moseq2_model import project as model
+
+    fake_slurm.hold()
+    fake_slurm.slow_cancel()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    first = model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
+    fake_slurm.set(first.job_id, state="RUNNING")
+    lock = _left_lock(project, job=first.job_id)  # the job, running on its node, holds the lock
+    model.stop(project)
+    assert fake_slurm.jobs()[first.job_id]["state"] == "COMPLETING"
+    assert model.fit_run(project).state == "stopped"
+
+    # started as a person would, without going ahead: the job still ending is named before the question the
+    # project's out-of-date scores would ask
+    assert earlier_out_of_date(project, "fit-model") is not None
+    with pytest.raises(StepRunning) as raised:
+        model.fit_model(project, reporter=CollectingReporter())
+    assert re.fullmatch(rf"A fit is already running in this project: {STARTED} on the cluster \(job "
+                        rf"{first.job_id}\) and is at round 0 of {FAST['num_iter']}\.", str(raised.value))
+    with pytest.raises(StepRunning):
+        model.start(project, even_if_out_of_date=True, reporter=CollectingReporter())
+    assert json.loads(lock.read_text())["job"] == first.job_id
+    assert len(fake_slurm.calls("sbatch")) == 1
+
+    fake_slurm.set(first.job_id, state="CANCELLED")  # its process has ended
+    run = model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
+
+    assert run.state == "queued"
+    assert not lock.exists()
+    assert len(fake_slurm.calls("sbatch")) == 2
+
+
+def test_a_cancelled_job_ending_after_a_new_fit_started_leaves_that_fit_alone(project, fake_slurm, monkeypatch):
+    """A job Stop cancelled whose process ends only once a new fit has started, and that fit's job holds the lock
+    and writes its progress: the old job's end writes nothing of the new fit's."""
+    from moseq2_model import project as model
+    from moseq2_model import steps
+
+    kept = _kept_model(project)
+    fake_slurm.hold()
+    set_computing(project, "fit-model", cluster_type="slurm")
+    first = model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 70},
+                            reporter=CollectingReporter())
+    first_job_file = _models(project) / "first-fit-job.yaml"
+    first_job_file.write_text((_models(project) / "fit-job.yaml").read_text())
+    fake_slurm.set(first.job_id, state="RUNNING")
+
+    fitting, ending = threading.Event(), threading.Event()
+
+    def fit_until_stopped(*args, **kwargs):
+        fitting.set()
+        assert ending.wait(120)
+        raise KeyboardInterrupt  # how the job's process takes SIGTERM
+
+    monkeypatch.setattr(steps, "fit_model", fit_until_stopped)
+    monkeypatch.setenv("SLURM_JOB_ID", first.job_id)
+    outcome = []
+
+    def the_first_job():
+        try:
+            model.run_job(first_job_file, reporter=CollectingReporter())
+        except BaseException as error:  # noqa: BLE001 -- the test reads how it ended
+            outcome.append(error)
+
+    thread = threading.Thread(target=the_first_job)
+    thread.start()
+    assert fitting.wait(120)
+    assert json.loads(_lock(project).read_text())["job"] == first.job_id
+    assert model.fit_run(project).state == "running"
+    model.stop(project)
+
+    # a new fit, started while the cancelled job is still ending, and its job begun on another node
+    second = model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 90},
+                             reporter=CollectingReporter())
+    assert second.job_id != first.job_id
+    lock = _left_lock(project, host="node-b", job=second.job_id)
+    _write_progress(project, done=3, total=90, job=second.job_id)
+    held = (lock.read_text(), _record(project), (_models(project) / "fit-progress.json").read_text())
+
+    ending.set()
+    thread.join(120)
+
+    assert [type(error) for error in outcome] == [KeyboardInterrupt]
+    assert (lock.read_text(), _record(project), (_models(project) / "fit-progress.json").read_text()) == held
+    assert "settings_put_back" not in _record(project)
+    assert _section(project)["num_iter"] == 90
+    assert kept.read_bytes() == KEPT
+    run = model.fit_run(project)
+    assert (run.state, run.job_id, run.done) == ("queued", second.job_id, 3)
 
 
 def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
@@ -364,8 +468,10 @@ def test_a_job_finding_no_gpu_says_so_with_its_help_page(project, fake_slurm, mo
                                  "can use.")
     found = model.fit_run(project)
     assert found.state == "failed"
-    assert (str(found.problem), found.problem.fix, found.problem.help_page) == (
-        str(raised.value), raised.value.fix, "Fitting on a GPU")
+    assert (str(found.problem), found.problem.help_page) == (str(raised.value), "Fitting on a GPU")
+    assert found.problem.fix == ("pick a partition with GPUs and check that this environment has JAX's GPU support "
+                                 "(`python -m pip install \"jax[cuda12]\"`), or set GPUs to 0 to fit on CPUs "
+                                 "(`moseq2 fit-model --gpus 0`).")
     assert not (_models(project) / "model.p").exists()
 
 
@@ -435,8 +541,11 @@ def test_a_start_that_never_finishes_starting_is_named(project, monkeypatch):
     claim.write_text(json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "started": _now(),
                                  "where": "notebook"}))
 
+    # started as a person would, without going ahead: the other start is named before the question the project's
+    # out-of-date scores would ask
+    assert earlier_out_of_date(project, "fit-model") is not None
     with pytest.raises(StepRunning) as raised:
-        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
+        model.fit_model(project, reporter=CollectingReporter())
 
     assert str(raised.value) == (f"Another fit is being started in this project in a notebook (process {os.getpid()} "
                                  f"on {socket.gethostname()}), and it hasn't finished starting after a minute.")

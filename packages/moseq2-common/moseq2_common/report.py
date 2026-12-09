@@ -30,7 +30,9 @@ A step running where no one watches it, such as a cluster job, reports through
 a ``ProgressFileReporter``: a small JSON file replaced whole every couple of
 seconds (``{"state", "stage", "done", "total", "updated", "message", "fix",
 "command_line_fix", "help_page", "job"}``), which whoever follows the step
-reads with ``read_progress``.
+reads with ``read_progress``. The file belongs to the run that wrote it last: a
+run whose file a newer run of the step replaced or removed writes nothing more
+there.
 """
 
 from __future__ import annotations
@@ -235,6 +237,10 @@ class ProgressFileReporter:
     line or bar label; ``done`` and ``total`` count the bar labelled ``bar`` (every bar when None);
     ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job running it
     (``SLURM_JOB_ID``), or None. Every call is passed on to ``also`` as well, when given (a job's log).
+
+    Entering takes the file for this run. From then on it is written only while it holds what this reporter wrote
+    last: once a newer run of the step has replaced or removed it (a fit started while a stopped one was still
+    ending), the file is that run's, and neither this run's progress nor how it ended is written there.
     """
 
     def __init__(self, path: str | os.PathLike, *, every: float = 2.0, bar: str | None = None,
@@ -249,6 +255,10 @@ class ProgressFileReporter:
                        "job": os.environ.get("SLURM_JOB_ID")}
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
+        #: One write at a time; the text this reporter wrote last, while the file is its own; whether it no longer is.
+        self._writing = threading.Lock()
+        self._written: str | None = None
+        self._lost = False
 
     # ---- the reporter
     def status(self, text: str) -> None:
@@ -279,12 +289,29 @@ class ProgressFileReporter:
             self._state["done"] += n
 
     def write(self) -> None:
-        """Write the file now, whole."""
+        """Write the file now, whole, while it is this run's (class docstring)."""
         with self._lock:
             state = {**self._state, "updated": _now()}
-        partial = self.path.with_name(f".{self.path.name}.{os.getpid()}.partial")
-        partial.write_text(json.dumps(state))
-        os.replace(partial, self.path)
+        with self._writing:
+            if self._lost:
+                return
+            if self._written is not None and not self._still_mine():
+                self._lost = True
+                return
+            text = json.dumps(state)
+            partial = self.path.with_name(f".{self.path.name}.{os.getpid()}.partial")
+            partial.write_text(text)
+            os.replace(partial, self.path)
+            self._written = text
+
+    def _still_mine(self) -> bool:
+        """Whether the file holds what this reporter wrote last; a file that can't be read now is taken as its own."""
+        try:
+            return self.path.read_text() == self._written
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
 
     def _beat(self) -> None:
         while not self._stopped.wait(self.every):
@@ -294,6 +321,8 @@ class ProgressFileReporter:
                 pass  # the next beat tries again; a step never fails for its progress file
 
     def __enter__(self) -> ProgressFileReporter:
+        with self._writing:
+            self._written, self._lost = None, False
         self.write()
         self._stopped.clear()
         self._thread = threading.Thread(target=self._beat, name="moseq2-progress-file", daemon=True)

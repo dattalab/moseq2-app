@@ -4,11 +4,15 @@
 reporter current in the thread (``reporting``); outside any, a
 ``TerminalReporter`` on ``sys.stderr``, so a script's own standard output stays
 its own. ``checkpoint`` stops a step when its reporter says the person asked to.
+A ``ProgressFileReporter`` writes its progress file only while the file is still
+its own: once a newer run of the step has replaced or removed it, the run
+writes nothing more there, how it ended included.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import threading
 
 import pytest
@@ -82,3 +86,40 @@ def test_checkpoint_stops_when_asked():
         reporter.request_stop()
         with pytest.raises(StepStopped):
             report.checkpoint()
+
+
+@pytest.mark.parametrize("newer", ["replaced", "removed"])
+def test_a_progress_file_a_newer_run_took_is_left_to_it(tmp_path, newer):
+    """A stopped run still ending while a newer run of its step starts: the newer run removes the file, then writes
+    its own; the older run writes nothing there, neither its progress nor how it ended."""
+    path = tmp_path / "fit-progress.json"
+    older = report.ProgressFileReporter(path, every=3600)
+    with pytest.raises(KeyboardInterrupt):
+        with older:
+            older.status("Fitting")
+            older.write()
+            assert json.loads(path.read_text())["stage"] == "Fitting"
+            path.unlink()
+            if newer == "replaced":
+                path.write_text(json.dumps({"state": "running", "stage": "the newer run", "done": 3}))
+            held = path.read_text() if path.exists() else None
+            older.status("Round 2")
+            older.write()
+            assert (path.read_text() if path.exists() else None) == held
+            raise KeyboardInterrupt
+
+    assert (path.read_text() if path.exists() else None) == held
+
+
+def test_a_run_entering_takes_the_progress_file_it_finds(tmp_path):
+    """A run starting takes the file, whatever an earlier run left there, and keeps writing it to the end."""
+    path = tmp_path / "fit-progress.json"
+    path.write_text(json.dumps({"state": "failed", "stage": "the earlier run"}))
+    run = report.ProgressFileReporter(path, every=3600)
+
+    with run:
+        run.status("Fitting")
+        run.write()
+        assert json.loads(path.read_text())["stage"] == "Fitting"
+
+    assert json.loads(path.read_text())["state"] == "finished"

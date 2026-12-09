@@ -102,7 +102,8 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
 
     submitted = _run(["fit-model", "--even-if-out-of-date"], project.folder)
     job_id = next(iter(fake_slurm.jobs()))
-    again = _run(["fit-model", "--even-if-out-of-date"], project.folder)
+    # run again as a person would: that a fit runs comes before the question the out-of-date scores would ask
+    again = _run(["fit-model"], project.folder)
     stopped = _run(["fit-model", "--stop"], project.folder)
     nothing = _run(["fit-model", "--stop"], project.folder)
 
@@ -113,6 +114,7 @@ def test_on_a_cluster_it_submits_says_where_the_fit_stands_and_stops_it(project,
     assert again.exit_code == 1
     assert re.search(rf"Error: A fit is already running in this project: {STARTED} on the "
                      rf"cluster \(job {job_id}\) and is at round 0 of 3\.", again.output)
+    assert "goes ahead only when told to" not in again.output and "--even-if-out-of-date" not in again.output
     assert len(fake_slurm.calls("sbatch")) == 1
     assert stopped.exit_code == 0, stopped.output
     assert stopped.output.strip() == f"Stopped the fit (job {job_id}) at round 0 of 3; the model from before is kept."
