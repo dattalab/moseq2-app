@@ -34,7 +34,7 @@ from pca_projects import set_computing
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
-from moseq2_app.status import earlier_out_of_date
+from moseq2_common.up_to_date import judge
 
 #: Rounds for a fit the test stops: far more than it reaches.
 LONG = {"num_iter": 1000}
@@ -123,9 +123,9 @@ def test_a_started_fit_is_found_again(project, started, monkeypatch):
 
     assert (found.state, found.pid, found.host, found.total) == ("running", run.pid, socket.gethostname(), 1000)
     assert found.log == Path(project.folder) / "models" / "fit-job.log"
-    # pressed again as a person would, without going ahead: that a fit runs comes before the question the project's
-    # out-of-date scores would ask
-    assert earlier_out_of_date(project, "fit-model") is not None
+    # pressed again as a person would, without going ahead: that a fit runs is said, not the question the project's
+    # out-of-date scores would ask of a step that isn't running
+    assert judge(project, "scores-and-changepoints").reasons  # nothing records how the scores were made
     with pytest.raises(StepRunning) as raised:
         model.start(project, settings=LONG)
     assert re.fullmatch(
@@ -207,9 +207,9 @@ def test_a_rerun_while_the_job_runs_submits_nothing(project, fake_slurm):
     set_computing(project, "fit-model", cluster_type="slurm")
     run = model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
-    # run again as a person would, without going ahead: that a fit runs comes before the question the project's
-    # out-of-date scores would ask
-    assert earlier_out_of_date(project, "fit-model") is not None
+    # run again as a person would, without going ahead: that a fit runs is said, not the question the project's
+    # out-of-date scores would ask of a step that isn't running
+    assert judge(project, "scores-and-changepoints").reasons  # nothing records how the scores were made
     with pytest.raises(StepRunning) as raised:
         model.fit_model(project, reporter=CollectingReporter())
 

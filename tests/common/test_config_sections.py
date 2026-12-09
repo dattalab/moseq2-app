@@ -93,12 +93,15 @@ def listing_a_session(project: Path) -> Path:
 
 
 def run_pca(command, project, *typed):
-    """``moseq2 <command>`` in ``project``, as typed."""
+    """``moseq2 <command>`` in ``project``, as typed. ``moseq2 train-pca`` is told to go ahead: the session's
+    extraction is a stand-in with no record, so Extract counts as out of date."""
     import os
 
     from moseq2_app.cli import cli
 
     listing_a_session(project)
+    if command == "train-pca" and "--even-if-out-of-date" not in typed:
+        typed = (*typed, "--even-if-out-of-date")
     before = os.getcwd()
     os.chdir(project)
     try:
@@ -285,8 +288,9 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     generate_config(str(pca_project / "config.yaml"), overwrite=True)
     listing_a_session(pca_project)
     monkeypatch.chdir(pca_project)
-    # Train PCA's stand-in records nothing, so Scores and changepoints counts it out of date and is told to go ahead
-    for step, command, told in ((train_pca, "train-pca", False),
+    # the session's extraction and Train PCA's stand-in record nothing, so each step counts the one before it out of
+    # date and is told to go ahead
+    for step, command, told in ((train_pca, "train-pca", True),
                                 (scores_and_changepoints, "scores-and-changepoints", True)):
         widget = step()
         widget.start(dict(widget.saved), even_if_out_of_date=told or None)

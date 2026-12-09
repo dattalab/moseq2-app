@@ -5,11 +5,12 @@ movie), how the groups differ, how syllables follow each other, and the figures 
 reads the project and computes nothing. "Computed" holds the step's status
 (``moseq2_app.status.analysis_status``: not run yet, up to date, or out of date
 and why, W51) and each part of the analysis (``moseq2_viz.project.PARTS``) with
-whether it is up to date. While Fit model hasn't been run, the step waits,
-saying so, and shows nothing else. While it is out of date or running, the step
-says it waits, lists its parts and shows what it computed before, and its button
-stays live with a note saying so and asks first whether to go ahead with the
-model as it is (``moseq2_app.notebook._widget``, decision 9). Once the analysis
+whether it is up to date. While Fit model hasn't been run, or the project can't
+be analyzed as it stands, the step waits, saying so, and shows nothing else.
+While Fit model is out of date or running, the step says why it is out of date,
+lists its parts and shows what it computed before, and its button stays live
+with a note saying so and asks first whether to go ahead with the model as it is
+(``moseq2_app.notebook._widget``, decision 9). Once the analysis
 has run, the dashboard
 draws what ``moseq2_viz.project.analysis_results`` gives for the project's model
 and the groups now: "Syllables", those that make up 99% of the times syllables
@@ -274,7 +275,7 @@ class AnalysisWidget(RunningStep):
         self.status = self._status_of(state)
         self.parts = [{"key": key, "name": PART_NAMES.get(key, key), "state": value}
                       for key, value in judged.parts.items()]
-        # waiting for a Fit model that is out of date or running, what was computed before still shows
+        # while Fit model is out of date or running, what was computed before still shows
         computed = any(value != "none" for value in judged.parts.values())
         shown = not self.status["blocked"] and (self._ran or state.state in ("current", "stale") or computed)
         self._show(analysis.analysis_results(self.project) if shown else {})

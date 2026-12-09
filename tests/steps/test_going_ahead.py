@@ -1,7 +1,7 @@
 """Going ahead when an earlier step is out of date (decision 9).
 
 Scores and changepoints runs on what Train PCA made, Fit model on Scores and
-changepoints, and Analysis on Fit model (``moseq2_app.status.EARLIER``). While
+changepoints, and Analysis on Fit model (``moseq2_common.up_to_date``). While
 that earlier step has run and is out of date, or is running, the step asks
 before any work whether to go ahead with what the earlier step made before, the
 same way on every front end: its project layer raises
@@ -14,10 +14,9 @@ nothing and says it didn't run. While the earlier step has never run, the step
 asks nothing: there is nothing to go ahead with. A press of the GUI's button that
 only asks leaves the page as it was, and Cancel keeps it so.
 
-The chain of steps is moseq2-app's: a script calling a step's project layer
-where moseq2-app is not installed is never asked, and one where an older
-moseq2-app is installed, without the chain, stops before any work saying to
-update it.
+The chain of steps is moseq2-common's, which every package installs with it,
+so a script calling a step's project layer where moseq2-app is not installed is
+asked the same way.
 
 Each step's work is stood in for by a recorder, so a test reads whether the step
 ran and what it was told.
@@ -25,9 +24,7 @@ ran and what it was told.
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -44,12 +41,17 @@ from pca_projects import SESSIONS, pca_project, set_exclude
 from reporting import CollectingReporter
 
 from moseq2_app.cli import cli
-from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, StepStatus
+from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, earlier_out_of_date
+from moseq2_common.yaml import write_yaml
 
 #: Train PCA out of date in ``scores_project``, as the project layer and the command name the recording.
-TRAIN_NOTE = "Train PCA is out of date: yak/depth.avi was left out after it was trained."
-#: Scores and changepoints out of date in a ``model_project``, whose scores have no Train PCA behind them.
-SCORES_NOTE = "Scores and changepoints is out of date: it waits for Train PCA, which hasn't been run yet."
+TRAIN_NOTE = "Train PCA is out of date: the PCA includes yak/depth.avi, which Setup now leaves out."
+#: Scores and changepoints out of date in a ``model_project``, whose scores were written with no record.
+SCORES_NOTE = ("Scores and changepoints is out of date: nothing records how the scores were made; nothing records "
+               "how the changepoints were made.")
+#: What going ahead means, after the note, for ``step`` running on ``earlier``.
+MEANS = ("Going ahead uses its results as they are, and what {step} makes will read out of date, for the same "
+         "reasons, until {earlier} is brought up to date and {step} runs again.")
 #: The question a terminal asks after what going ahead means.
 ASKED = "Go ahead anyway? [y -> yes, n -> no]"
 
@@ -123,7 +125,7 @@ def test_scores_and_changepoints_asks_before_any_work_while_train_pca_is_out_of_
         scores_and_changepoints(scores_project, reporter=CollectingReporter())
 
     assert asked.value.found == OutOfDateEarlier("scores-and-changepoints", "train-pca",
-                                                 why="yak/depth.avi was left out after it was trained",
+                                                 why="the PCA includes yak/depth.avi, which Setup now leaves out",
                                                  run_first=("train-pca",))
     assert str(asked.value) == (
         f"{TRAIN_NOTE} Scores and changepoints goes ahead only when told to. Call it again with "
@@ -164,8 +166,8 @@ def test_moseq2_scores_and_changepoints_asks_and_stops_without_a_terminal(scores
     kept = _run(["scores-and-changepoints"], scores_project.folder, input="n\n")
 
     assert kept.exit_code == 0, kept.output
-    assert (f"{TRAIN_NOTE} Going ahead uses its results as they are, and what Scores and changepoints makes will "
-            f"be out of date once Train PCA runs again.\n{ASKED}\n") in kept.stderr
+    means = MEANS.format(step="Scores and changepoints", earlier="Train PCA")
+    assert f"{TRAIN_NOTE} {means}\n{ASKED}\n" in kept.stderr
     assert f"Scores and changepoints didn't run. {TRAIN_NOTE}\n" in kept.stderr
     assert scored == []
 
@@ -187,7 +189,7 @@ def test_moseq2_scores_and_changepoints_asks_and_stops_without_a_terminal(scores
 
 @pytest.fixture
 def fit_project(tmp_path):
-    """A project whose scores have no Train PCA behind them, so Scores and changepoints counts as out of date."""
+    """A project whose scores were written with no record, so Scores and changepoints counts as out of date."""
     return model_project(tmp_path / "project")
 
 
@@ -221,7 +223,8 @@ def test_fit_model_asks_before_any_work_while_the_scores_are_out_of_date(fit_pro
 
     found = asked.value.found
     assert found == OutOfDateEarlier("fit-model", "scores-and-changepoints",
-                                     why="it waits for Train PCA, which hasn't been run yet",
+                                     why="nothing records how the scores were made; nothing records how the "
+                                         "changepoints were made",
                                      run_first=("train-pca", "scores-and-changepoints"))
     assert found.note == SCORES_NOTE
     # nothing saved, and no fit started
@@ -257,8 +260,8 @@ def test_moseq2_fit_model_asks_and_stops_without_a_terminal(fit_project, fitted,
     kept = _run(["fit-model", "--num-iter", "70"], fit_project.folder, input="n\n")
 
     assert kept.exit_code == 0, kept.output
-    assert (f"{SCORES_NOTE} Going ahead uses its results as they are, and what Fit model makes will be out of date "
-            f"once Scores and changepoints runs again.\n{ASKED}\n") in kept.stderr
+    means = MEANS.format(step="Fit model", earlier="Scores and changepoints")
+    assert f"{SCORES_NOTE} {means}\n{ASKED}\n" in kept.stderr
     assert f"Fit model didn't run. {SCORES_NOTE}\n" in kept.stderr
     assert (fitted, _config(fit_project)) == ([], config)
 
@@ -277,12 +280,11 @@ def test_moseq2_fit_model_asks_and_stops_without_a_terminal(fit_project, fitted,
 
 def test_a_step_whose_earlier_step_never_ran_asks_nothing(tmp_path):
     """No scores at all: Fit model asks nothing, and stops as it always has (W28)."""
-    from moseq2_app import status
     from moseq2_common.errors import ExpectedError
     from moseq2_model import project as model
 
     project = model_project(tmp_path / "project", scores=False, changepoints=False)
-    assert status.earlier_out_of_date(project, "fit-model") is None
+    assert earlier_out_of_date(project, "fit-model") is None
 
     with pytest.raises(ExpectedError) as stopped:
         model.fit_model(project, reporter=CollectingReporter())
@@ -291,61 +293,19 @@ def test_a_step_whose_earlier_step_never_ran_asks_nothing(tmp_path):
     assert str(stopped.value).startswith("Fit model needs the PC scores and changepoints")
 
 
-#: A script calling Fit model's project layer, printing the problem it stops on after ``RESULT``.
-_FIT_SCRIPT = """
-import json, sys
-from moseq2_common.errors import ExpectedError
-from moseq2_common.project import Project
-from moseq2_model import project as model
-
-try:
-    model.fit_model(Project.at(sys.argv[1]), settings={"num_iter": 70})
-except ExpectedError as error:
-    print("RESULT", json.dumps({"kind": type(error).__name__, "text": str(error), "fix": error.fix}))
-"""
-
-
-def test_a_step_beside_an_older_moseq2_app_says_to_update_it(fit_project, tmp_path):
-    """moseq2-app 1.5.1 or earlier, which has no chain of steps (``moseq2_app.status``), beside newer MoSeq2 packages:
-    Fit model stops before any work, naming the moseq2-app installed and the one it was released with, rather than
-    going ahead unasked."""
-    from moseq2_common import __version__
-
-    old = tmp_path / "older_moseq2_app"
-    (old / "moseq2_app").mkdir(parents=True)
-    (old / "moseq2_app" / "__init__.py").write_text("")
-    (old / "moseq2_app-1.4.0.dist-info").mkdir()
-    (old / "moseq2_app-1.4.0.dist-info" / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: moseq2-app\nVersion: 1.4.0\n")
-    config = _config(fit_project)
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(old), os.environ.get("PYTHONPATH")]))}
-
-    ran = subprocess.run([sys.executable, "-c", _FIT_SCRIPT, str(fit_project.folder)], capture_output=True,
-                         text=True, env=env, cwd=tmp_path, timeout=600)
-
-    assert ran.returncode == 0, ran.stderr
-    (result,) = [line.removeprefix("RESULT ") for line in ran.stdout.splitlines() if line.startswith("RESULT ")]
-    assert json.loads(result) == {
-        "kind": "ExpectedError",
-        "text": f"Fit model checks the steps before it with moseq2-app {__version__}, the version it was released "
-                "with, and the moseq2-app installed here is version 1.4.0.",
-        "fix": "update moseq2-app, which brings every MoSeq2 package to one version: "
-               "`python -m pip install -U moseq2-app`."}
-    assert _config(fit_project) == config
-    assert not (Path(fit_project.folder) / "models").exists()
-
-
-def test_a_step_where_moseq2_app_is_not_installed_asks_nothing(fit_project, fitted, monkeypatch):
-    """moseq2-model installed without moseq2-app: the chain of steps isn't there, so Fit model never asks, whatever
-    the scores' state, and fits."""
-    from moseq2_common.project import earlier_out_of_date
+def test_a_step_where_moseq2_app_is_not_installed_asks_the_same(fit_project, fitted, monkeypatch):
+    """moseq2-model installed without moseq2-app: the chain of steps is moseq2-common's, so Fit model asks about
+    the scores as the notebook does, and fits when told to go ahead."""
     from moseq2_model import project as model
 
     monkeypatch.setitem(sys.modules, "moseq2_app", None)  # what importing it finds where it is not installed
 
-    assert earlier_out_of_date(fit_project, "fit-model") is None
-    model.fit_model(fit_project, settings={"num_iter": 70}, reporter=CollectingReporter())
+    assert earlier_out_of_date(fit_project, "fit-model").note == SCORES_NOTE
+    with pytest.raises(EarlierOutOfDate):
+        model.fit_model(fit_project, settings={"num_iter": 70}, reporter=CollectingReporter())
+    assert fitted == []
 
+    model.fit_model(fit_project, settings={"num_iter": 70}, even_if_out_of_date=True, reporter=CollectingReporter())
     assert fitted == [str(Path(fit_project.folder) / "models" / "model.p")]
 
 
@@ -354,27 +314,25 @@ def test_the_fit_model_gui_keeps_its_button_on_and_asks_before_any_work(fit_proj
     the question open. Cancel closes it; Go ahead anyway starts the fit with the settings the button sent, told to
     go ahead."""
     from moseq2_app.notebook import fit_model
-    from moseq2_app.status import WAITING_STALE
     from moseq2_model import project as model
 
     in_folder(fit_project.folder)
     widget = fit_model()
 
-    assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": False, "behind": SCORES_NOTE}
+    assert widget.status == {"state": "none", "text": "Not run yet.", "blocked": False, "behind": SCORES_NOTE}
 
     widget.start({**widget.saved, "num_iter": 70})
     run = widget.wait(60)
 
     assert widget.status["question"] == {
-        "title": SCORES_NOTE, "text": "Going ahead uses its results as they are, and what Fit model makes will be "
-                                      "out of date once Scores and changepoints runs again."}
+        "title": SCORES_NOTE, "text": MEANS.format(step="Fit model", earlier="Scores and changepoints")}
     assert (run["state"], widget.problem, model.fit_run(fit_project)) == ("idle", {}, None)
     # opened again meanwhile, every GUI reads the project again; the question stays open
     widget.refresh()
     assert widget.status["question"]["title"] == SCORES_NOTE
 
     widget._on_msg(widget, {"action": "cancel"}, [])
-    assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": False, "behind": SCORES_NOTE}
+    assert widget.status == {"state": "none", "text": "Not run yet.", "blocked": False, "behind": SCORES_NOTE}
     assert (widget.run["state"], model.fit_run(fit_project)) == ("idle", None)
 
     widget.start({**widget.saved, "num_iter": 70})
@@ -455,6 +413,17 @@ def analysis_project(analysis_project_1_6, tmp_path):
     return light_copy(analysis_project_1_6, tmp_path / "project")
 
 
+def _fit_running(project) -> None:
+    """A fit started in a notebook of this process, as Fit model's submission file records it, still getting
+    ready."""
+    import socket
+    from datetime import datetime
+
+    write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 70, "log": None,
+                "started": datetime.now().astimezone().isoformat(timespec="seconds")},
+               str(Path(project.folder) / "models" / "fit-submitted.yaml"))
+
+
 @pytest.fixture
 def analyzed_here(monkeypatch):
     """Analysis' work, once nothing stops it, stood in for: each run's project folder, in a list."""
@@ -467,10 +436,10 @@ def analyzed_here(monkeypatch):
 
 def test_analysis_asks_before_any_work_while_fit_model_is_out_of_date_or_running(analysis_project, analyzed_here,
                                                                                monkeypatch):
-    from moseq2_app import status
+    from moseq2_common import up_to_date
     from moseq2_viz.project import analyze
 
-    found = status.earlier_out_of_date(analysis_project, "analyze")
+    found = earlier_out_of_date(analysis_project, "analyze")
     assert (found.step, found.earlier, found.running, found.run_first[-1]) == (
         "analyze", "fit-model", False, "fit-model")
     config = _config(analysis_project)
@@ -489,24 +458,22 @@ def test_analysis_asks_before_any_work_while_fit_model_is_out_of_date_or_running
     assert analyzed_here == [analysis_project.folder]
 
     # while a fit runs, it asks too, saying so
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("running", "Getting ready…"))
+    _fit_running(analysis_project)
     with pytest.raises(EarlierOutOfDate) as asked:
         analyze(analysis_project, reporter=CollectingReporter())
     assert asked.value.found == OutOfDateEarlier("analyze", "fit-model", running=True)
     assert asked.value.found.note == "Fit model is running now."
-    # Fit model up to date, it asks nothing
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("current", "Up to date."))
+    # every step before it up to date, it asks nothing
+    monkeypatch.setattr(up_to_date, "earlier_out_of_date", lambda project, step, **kwargs: None)
     analyze(analysis_project, reporter=CollectingReporter())
     assert analyzed_here == [analysis_project.folder] * 2
 
 
 def test_moseq2_analyze_asks_and_stops_without_a_terminal(analysis_project, analyzed_here, monkeypatch):
-    from moseq2_app import status
-
-    stale = StepStatus("stale", "Out of date: the scores were computed again since it was fitted.")
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: stale)
-    note = "Fit model is out of date: the scores were computed again since it was fitted."
-    commands = ", then ".join(f"`moseq2 {step}`" for step in status._to_run(analysis_project, "fit-model", None))
+    found = earlier_out_of_date(analysis_project, "analyze")
+    note = found.note
+    assert note.startswith("Fit model is out of date: nothing records how the model was made; ")
+    commands = ", then ".join(f"`moseq2 {step}`" for step in found.run_first)
 
     refused = _run(["analyze"], analysis_project.folder)
 
@@ -521,8 +488,7 @@ def test_moseq2_analyze_asks_and_stops_without_a_terminal(analysis_project, anal
     kept = _run(["analyze"], analysis_project.folder, input="n\n")
 
     assert kept.exit_code == 0, kept.output
-    assert (f"{note} Going ahead uses its results as they are, and what Analysis makes will be out of date once "
-            f"Fit model runs again.\n{ASKED}\n") in kept.stderr
+    assert f"{note} {MEANS.format(step='Analysis', earlier='Fit model')}\n{ASKED}\n" in kept.stderr
     assert f"Analysis didn't run. {note}\n" in kept.stderr
     assert analyzed_here == []
 
@@ -533,7 +499,7 @@ def test_moseq2_analyze_asks_and_stops_without_a_terminal(analysis_project, anal
 
     # while a fit runs, without a terminal it says to wait for it
     _on_a_terminal(monkeypatch, False)
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("running", "Getting ready…"))
+    _fit_running(analysis_project)
     waiting = _run(["analyze"], analysis_project.folder)
 
     assert waiting.exit_code == 1

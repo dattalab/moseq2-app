@@ -4,8 +4,9 @@ It prints one line per step of the pipeline notebook, in the notebook's order
 and numbering, "{n}. {Step}: {status}" (W57). Each status is what the step's GUI
 shows: the GUI's own status line for Train PCA, Scores and changepoints, Fit
 model and Analysis, and for Setup, the Arena tool, Extract and Assign groups what
-their GUIs list. Extraction diagnostics says what its last run saved while that
-is up to date. Recordings are named as the GUIs name them. ``--json`` prints the
+their GUIs list. Each step's status is judged in one place
+(``moseq2_common.up_to_date``); Extraction diagnostics says what its last run
+saved while that is up to date. Recordings are named as the GUIs name them. ``--json`` prints the
 same as a list of ``{"step", "state", "text"}``. Nothing is computed or written.
 Outside a project it says how to start one; in a project made by MoSeq2 1.5.0 it
 stops as every command does (``tests/project/test_old_projects.py``).
@@ -54,7 +55,7 @@ NEW_PROJECT = [
     "2. Arena tool: every recording uses the project's arena settings.",
     "3. Extract: 4 new.",
     "4. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
-    "5. Train PCA: Not run yet.",
+    "5. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
     "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
     "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
     "8. Assign groups: every recording is in group default.",
@@ -181,7 +182,7 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
                       ("fit-model", "fit_model"), ("analyze", "analysis")):
         assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
     assert [lines[name] for name in NAMES[4:7]] + [lines["Analysis"]] == [
-        "Not run yet.",
+        "Waiting for Extract: 1 recording hasn't finished extracting.",
         "Waiting for Train PCA, which hasn't been run yet. Run it first.",
         "Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
         "Waiting for Fit model, which hasn't been run yet. Run it first.",
@@ -220,12 +221,14 @@ def test_the_pca_and_later_lines_name_recordings_as_the_guis_do(tmp_path, in_fol
 
     set_exclude(project, [SESSIONS[1][0]])
     found = _json(project)
-    assert _entry(found["train-pca"]) == {"state": "stale", "text": "Out of date: yak was left out after it was trained."}
-    assert _entry(found["fit-model"]) == {
-        "state": "blocked", "text": "Waiting for Scores and changepoints, which is out of date. Run it first."}
+    left_out = "Out of date: the PCA includes yak, which Setup now leaves out."
+    assert _entry(found["train-pca"]) == {"state": "stale", "text": left_out}
+    assert _entry(found["scores-and-changepoints"]) == {
+        "state": "stale", "text": "Out of date: the scores include yak, which Setup now leaves out."}
+    assert _entry(found["fit-model"]) == {"state": "none", "text": "Not run yet."}
     for step, gui in guis.items():
         assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
-    assert _lines(project)["Train PCA"] == "Out of date: yak was left out after it was trained."
+    assert _lines(project)["Train PCA"] == left_out
 
 
 def test_a_project_copied_with_new_file_times_shows_the_same_status(tmp_path, in_folder):
@@ -292,44 +295,72 @@ def test_a_fit_before_its_first_round_ends_is_getting_ready(tmp_path, in_folder,
     assert _shown(_open(project, in_folder, "fit_model")) == found
 
 
-def test_extraction_diagnostics_reads_what_it_saved_and_compares_nothing(tmp_path, raw_sessions, monkeypatch):
-    """Extraction diagnostics' line is the GUI's lead while what its last run saved is up to date, and otherwise
-    says it has not run or why it is out of date; the recordings are never compared."""
+def _save_comparison(project, flagged=(), *, threshold=None) -> None:
+    """What a run of Extraction diagnostics saves, written without comparing: each extraction listed with no
+    measures, ``flagged`` flagged, a chart, and the run's record, with ``threshold`` as its mouse threshold (the
+    project's when None)."""
     from dataclasses import replace
 
     from moseq2_app import diagnostics
-    from moseq2_common.records import start_record, write_record
+    from moseq2_common.bookkeeping import relative_path
+    from moseq2_common.records import write_sidecar
+    from moseq2_common.yaml import write_yaml
+
+    folder = Path(project.folder) / diagnostics.FOLDER
+    folder.mkdir(exist_ok=True)
+    _, extracted = diagnostics._extractions(project)
+    opts = diagnostics._options(project)
+    if threshold is not None:
+        opts = replace(opts, mouse_threshold=threshold)
+    run = diagnostics._start_record(project, opts, list(extracted.values()))
+    files = [folder / f"{diagnostics.FIGURE}.png", folder / f"{diagnostics.FIGURE}.pdf"]
+    for path in files:
+        path.write_bytes(b"a chart")
+    listed = folder / diagnostics.FLAGGED_FILE
+    write_yaml({"recordings": {key: {} for key in extracted},
+                "flagged": {key: {"reasons": ["Looks bigger than in the other recordings"], "clip": None}
+                            for key in flagged}}, str(listed))
+    write_sidecar(listed, run.finish({"files": [relative_path(project, path) for path in [*files, listed]],
+                                      "flagged": list(flagged)}))
+
+
+def test_extraction_diagnostics_reads_what_it_saved_and_compares_nothing(tmp_path, raw_sessions, monkeypatch):
+    """Extraction diagnostics' line is the GUI's lead while what its last run saved is up to date, and otherwise
+    says it has not run or why it is out of date; the recordings are never compared."""
+    import re
+
+    import h5py
+
+    from moseq2_app import diagnostics
+    from moseq2_common.records import write_h5_record
 
     project = small_project(tmp_path / "project", raw_sessions, RECORDINGS[:2])
-    for key in KEYS[:2]:
-        recorded_extraction(project, key)
+    extractions = [recorded_extraction(project, key) for key in KEYS[:2]]
     monkeypatch.setattr(diagnostics, "_check", lambda *args, **kwargs: pytest.fail("the recordings were compared"))
 
     assert _lines(project)["Extraction diagnostics"] == "Not run yet."
 
-    saved = diagnostics.Diagnostics(values={KEYS[0]: {}, KEYS[1]: {}},
-                                    flagged=[diagnostics.Flagged(KEYS[0], ["Looks bigger than in the other "
-                                                                           "recordings"], None)],
-                                    figure=[], flagged_file=Path(project.folder) / "_diagnostics" / "flagged.yaml")
-    monkeypatch.setattr(diagnostics, "_saved", lambda *args: saved)
+    _save_comparison(project, [KEYS[0]])
     assert _entry(_json(project)["check-extractions"]) == {
         "state": "current", "text": "1 of 2 recordings extracted unusually."}
-    monkeypatch.setattr(diagnostics, "_saved", lambda *args: replace(saved, flagged=[]))
+    _save_comparison(project)
     assert _lines(project)["Extraction diagnostics"] == "Every recording extracted as expected."
 
-    # what a run saved, no longer up to date
-    monkeypatch.setattr(diagnostics, "_saved", lambda *args: None)
-    listed = Path(project.folder) / "_diagnostics" / "flagged.yaml"
-    listed.parent.mkdir()
-    listed.write_text("{}\n")
-    opts = diagnostics._options(project)
-    write_record(listed, start_record("check-extractions", replace(opts, mouse_threshold=opts.mouse_threshold + 5),
-                                      project=project).finish({}))
+    # what a run saved, no longer up to date: run with another mouse threshold, or an extraction made again since
+    threshold = diagnostics._options(project).mouse_threshold
+    _save_comparison(project, threshold=threshold + 5)
     assert _entry(_json(project)["check-extractions"]) == {
-        "state": "stale", "text": "Out of date: its mouse threshold changed since it ran."}
-    write_record(listed, start_record("check-extractions", opts, project=project).finish({}))
-    assert _entry(_json(project)["check-extractions"]) == {
-        "state": "stale", "text": "Out of date: the extractions changed since it ran."}
+        "state": "stale", "text": "Out of date: Extraction diagnostics' settings changed since the recordings were "
+                                  f"compared: `extract.mouse_threshold` {threshold + 5} → {threshold}."}
+    _save_comparison(project)
+    record = read_record(extractions[0])
+    record["ended"] = datetime.now().astimezone().isoformat()
+    with h5py.File(extractions[0], "a") as f:
+        write_h5_record(f, record)
+    found = _entry(_json(project)["check-extractions"])
+    assert found["state"] == "stale"
+    assert re.fullmatch(rf"Out of date: {RECORDINGS[0]} was extracted again since the recordings were compared "
+                        r"\((1[0-2]|[1-9]):[0-5]\d [ap]m\)\.", found["text"]), found
 
 
 def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
@@ -343,7 +374,7 @@ def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
     entries = json.loads(result.stdout)
     assert [entry["step"] for entry in entries] == STEPS
     assert all(set(entry) == {"step", "state", "text"} for entry in entries)
-    assert [entry["state"] for entry in entries] == ["current", "current", "none", "blocked", "none", "blocked",
+    assert [entry["state"] for entry in entries] == ["current", "current", "none", "blocked", "blocked", "blocked",
                                                      "blocked", "none", "blocked"]
     assert [f"{n}. {name}: {entry['text']}" for n, (name, entry) in enumerate(zip(NAMES, entries), 1)] == NEW_PROJECT
 

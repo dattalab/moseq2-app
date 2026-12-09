@@ -16,8 +16,9 @@ first (or last) frames of each recording.
 A step that would replace an output it wrote before, without its
 ``--overwrite-pca-*`` option, asks first when the command runs on a terminal;
 without one (a script, a job) it stops saying how to answer (W21,
-``moseq2_app.cli.decided``). ``moseq2 scores-and-changepoints`` asks the same
-way whether to go ahead while Train PCA is out of date, unless
+``moseq2_app.cli.decided``). Each asks the same way whether to go ahead while
+the step it runs on is out of date or running (``moseq2 train-pca`` on Extract,
+``moseq2 scores-and-changepoints`` on Train PCA), unless
 ``--even-if-out-of-date`` answers in advance.
 """
 
@@ -47,14 +48,17 @@ SCORES_CLASSES = (ChangepointsOptions, ApplyPCAOptions, ScoresComputing)
 @click.command("train-pca", short_help="Learn the main ways the mouse's shape changes, from every included "
                                        "recording.")
 @settings_flags(*TRAIN_CLASSES)
+@even_if_out_of_date_option
 @common_options
 @click.pass_context
-def train_pca(ctx, quiet, debug, **_):
+def train_pca(ctx, even_if_out_of_date, quiet, debug, **_):
     """Learn the components: the main ways the mouse's shape changes from frame to frame.
 
     Run it in the project folder, after extraction. It reads every included recording's extraction and writes
     the components, with their figures, into the project's _pca folder. Settings typed as options are saved to
-    the project first; where it runs is the project's computing settings for train-pca.
+    the project first; where it runs is the project's computing settings for train-pca. When Extract is out of
+    date or running, it asks whether to go ahead with the extractions as they are; without a terminal it stops,
+    unless --even-if-out-of-date is given.
 
     When `moseq2 setup --trained-model` names a model fitted before, it copies that model's PCA into the _pca
     folder instead, with the settings it was trained with.
@@ -66,7 +70,8 @@ def train_pca(ctx, quiet, debug, **_):
     def work(reporter):
         project = project_here("train-pca")
         return decided(lambda **answer: pca.train_pca(project, settings=settings, reporter=reporter, **answer),
-                       command="train-pca", flag="--overwrite-pca-train true")
+                       command="train-pca", flag="--overwrite-pca-train true",
+                       even_if_out_of_date=even_if_out_of_date)
 
     run_step(work, quiet=quiet, debug=debug)
 

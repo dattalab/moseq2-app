@@ -250,7 +250,7 @@ def test_standalone_apply_model_and_count_frames(tmp_path):
 
 
 def test_run_job_runs_a_fit_job_file(project, fake_slurm):
-    from moseq2_model import project as model
+    from moseq2_common.up_to_date import judge
 
     fake_slurm.hold()
     set_computing(project, "fit-model", cluster_type="slurm")
@@ -264,7 +264,8 @@ def test_run_job_runs_a_fit_job_file(project, fake_slurm):
     assert load(project).models["current"] == "models/model.p"
     progress = json.loads((Path(project.folder) / "models" / "fit-progress.json").read_text())
     assert (progress["state"], progress["done"], progress["total"]) == ("finished", 3, 3)
-    assert model.status(project).state == "current"
+    # the model is up to date by its own record; the project's scores, written with none, are not
+    assert judge(project, "fit-model").own == ()
 
 
 def test_the_moseq2_model_script_is_gone(project):

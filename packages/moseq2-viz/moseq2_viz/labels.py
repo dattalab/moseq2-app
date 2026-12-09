@@ -34,8 +34,7 @@ from moseq2_common.records import read_record, run_of, sidecar_path, start_recor
 from moseq2_common.yaml import read_yaml
 
 __all__ = ["FLIP_LABELS_STEP", "SYLLABLE_LABELS_STEP", "WIPE", "STOP", "index_project", "labelled_in",
-           "read_syllable_labels", "remove_labels", "save_record", "stale", "stale_labels_message",
-           "stale_syllable_labels", "stopped_message"]
+           "read_syllable_labels", "remove_labels", "save_record", "stale", "stale_labels_message", "stopped_message"]
 
 #: The steps that save labels, as their records name them.
 SYLLABLE_LABELS_STEP = "save-syllable-labels"
@@ -81,11 +80,6 @@ def read_syllable_labels(path: str | os.PathLike) -> dict:
     return dict(read_yaml(str(path)) or {})
 
 
-def _relative(path, project: Project) -> str:
-    """``path`` relative to ``project``'s folder, as a record's ``relative_path`` holds it."""
-    return Path(os.path.relpath(os.path.abspath(path), Path(project.folder).resolve())).as_posix()
-
-
 def stale(entry: Mapping, path: str | os.PathLike, verb: str, different: str | None = None) -> str | None:
     """Why labels saved for ``entry`` (an input of their record) do not fit ``path`` now, as a clause of
     ``stale_labels_message``; None when they do.
@@ -109,20 +103,6 @@ def stale(entry: Mapping, path: str | os.PathLike, verb: str, different: str | N
     else:
         reason = f"was {verb} again {time_of_day(now['ended'], at=True)}"
     return f"{made}, and {path} {reason}"
-
-
-def stale_syllable_labels(labels_file: str | os.PathLike, model_path: str | os.PathLike,
-                          project: Project | None = None) -> str | None:
-    """Why the syllable labels in ``labels_file`` do not fit ``model_path`` now (``stale``), or None."""
-    entries = labelled_in(labels_file)
-    if not entries:
-        return None
-    entry = entries[0]
-    if project is not None and entry.get("relative_path"):
-        same = entry["relative_path"] == _relative(model_path, project)
-    else:
-        same = entry.get("path") == os.path.abspath(model_path)
-    return stale(entry, os.path.abspath(model_path), "fit", None if same else "is a different model")
 
 
 def stale_labels_message(labels: str | os.PathLike, found: list[str]) -> str:

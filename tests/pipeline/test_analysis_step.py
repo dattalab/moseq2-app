@@ -9,15 +9,16 @@ the numbers saved beside their figures. Opening it computes
 nothing. Its button runs ``moseq2_viz.project.analyze`` in the background, each
 part's row following the run and Watch appearing beside each syllable as its
 crowd movie is done. A name typed is saved with a record naming the model;
-names saved for an earlier fit are a decision first (W50). While Fit model is
-not up to date the step waits (W51): with no model, showing nothing else; with
-one, showing what it computed before, its button asking first whether to go
-ahead (decision 9).
+names saved for an earlier fit are a decision first (W50). With no model the
+step waits (W51), showing nothing else. While Fit model is out of date or
+running, the step says why it is out of date and shows what it computed
+before, its button asking first whether to go ahead (decision 9).
 
 Every test works on a light copy (``analysis_projects.light_copy``) of the
 project ``moseq2 analyze`` ran in (``conftest.analyzed``). Fit model's status
 there is out of date (the bundle was made by 1.5.0, before records), so the
-tests of the dashboard hold it up to date. A part is made to run by deleting
+tests of the dashboard hold every step before Analysis up to date
+(``fit_up_to_date``). A part is made to run by deleting
 its record, and is stood in for by a step that waits for the test, then puts
 the record ``moseq2 analyze`` wrote back, so the part ends up to date.
 
@@ -43,7 +44,6 @@ from pathlib import Path
 import pytest
 
 from analysis_projects import light_copy
-from moseq2_common.project import StepStatus
 from moseq2_common.yaml import read_yaml, write_yaml
 
 #: Each part's record in the analysis folder, for the parts the tests make run.
@@ -63,12 +63,26 @@ def in_folder():
     os.chdir(before)
 
 
+def _hold_up_to_date(monkeypatch) -> None:
+    """Every step before Analysis that has run judged up to date (``moseq2_common.up_to_date``), so Analysis reads
+    only its own record and asks nothing."""
+    from moseq2_common import up_to_date
+
+    real = up_to_date.Walk.step
+
+    def step(walk, key):
+        judged = real(walk, key)
+        if key == "analyze" or judged is None or not judged.has_output:
+            return judged
+        return dataclasses.replace(judged, state="current", own=(), reasons=(), earlier=None, line="")
+
+    monkeypatch.setattr(up_to_date.Walk, "step", step)
+
+
 @pytest.fixture
 def fit_up_to_date(monkeypatch):
-    """Fit model up to date, so Analysis does not wait for it."""
-    from moseq2_app import status
-
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("current", "Up to date."))
+    """Fit model up to date, and every step before it, so Analysis reads only its own record."""
+    _hold_up_to_date(monkeypatch)
 
 
 @pytest.fixture
@@ -287,7 +301,7 @@ def test_watch_appears_per_syllable_as_its_movie_is_ready(analyzed, project, in_
 def test_names_are_saved_as_typed_with_their_record(project, in_folder, fit_up_to_date):
     from moseq2_common.records import sidecar_path
     from moseq2_viz import project as analysis
-    from moseq2_viz.labels import labelled_in, stale_syllable_labels
+    from moseq2_viz.labels import labelled_in
 
     names = _folder(project) / analysis.NAMES_FILE
     # a note the 1.x labeler saved beside a syllable stays as it is
@@ -305,7 +319,7 @@ def test_names_are_saved_as_typed_with_their_record(project, in_folder, fit_up_t
     # the record beside the names names the model whose syllables they name
     assert sidecar_path(names).is_file()
     assert len(labelled_in(names)) == 1
-    assert stale_syllable_labels(names, analysis.model_file(project), project) is None
+    assert analysis._names_fit(names, analysis.model_file(project), project)
     assert analysis.analysis_results(project)["names"] == {0: "rear", 3: "groom"}
     assert _open(project, in_folder).names == {"0": "rear", "3": "groom"}
 
@@ -359,10 +373,16 @@ def test_names_from_an_earlier_fit_ask_before_clearing(project, in_folder, fit_u
     assert widget.problem == {}
 
 
-def test_waits_for_fit_model_and_goes_ahead_when_told(project, in_folder, monkeypatch):
-    """Fit model out of date or running: the step says it waits, shows what it computed before, and its button
-    asks before any work, going ahead only once told to. With no model, it waits with nothing else shown."""
+def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_there_is_no_model(project, in_folder,
+                                                                                               monkeypatch):
+    """Fit model out of date or running: the step says why it is out of date, shows what it computed before, and
+    its button asks before any work, going ahead only once told to. With no model, it waits with nothing else
+    shown."""
+    import socket
+    from datetime import datetime
+
     from moseq2_app import status
+    from moseq2_common.up_to_date import earlier_out_of_date
     from moseq2_viz import project as analysis
 
     ran = []  # the analysis' work, once nothing stops it
@@ -370,21 +390,22 @@ def test_waits_for_fit_model_and_goes_ahead_when_told(project, in_folder, monkey
     # the bundle's model was fitted before records: Fit model is not up to date
     assert status.step_status(project, "fit-model").state not in ("current", "running")
     label = status.gui_labels(project)
-    found = status.earlier_out_of_date(project, "analyze", label=label)
+    found = earlier_out_of_date(project, "analyze", label=label)
     assert (found.step, found.earlier, found.running) == ("analyze", "fit-model", False)
 
     widget = _open(project, in_folder)
 
-    assert widget.status == {"state": "blocked", "text": status.ANALYSIS_WAITING_STALE, "blocked": False,
-                             "behind": found.note}
     judged = status.step_status(project, "analyze", label=label)
-    assert (judged.state, judged.text, judged.earlier) == ("blocked", status.ANALYSIS_WAITING_STALE, found)
+    assert (judged.state, judged.text, judged.earlier) == ("stale", f"Out of date: {found.why}.", found)
+    assert widget.status == {"state": "stale", "text": judged.text, "blocked": False, "behind": found.note}
     # what was computed before shows, each part as up to date as its own record says
     assert {part["state"] for part in widget.parts} == {"current"}
     assert widget.results["syllables"] and widget.movies and sorted(widget.figures) == ["dendrogram", "fingerprints"]
     widget.start()
     widget.wait(60)
     assert widget.status["question"] == {"title": found.note, "text": found.means}
+    assert found.means == ("Going ahead uses its results as they are, and what Analysis makes will read out of date, "
+                           "for the same reasons, until Fit model is brought up to date and Analysis runs again.")
     assert (widget.run["state"], ran) == ("idle", [])
     widget._on_msg(widget, {"action": "cancel"}, [])
     assert "question" not in widget.status
@@ -397,35 +418,39 @@ def test_waits_for_fit_model_and_goes_ahead_when_told(project, in_folder, monkey
     assert len(ran) == 1
     assert "question" not in widget.status
 
-    stale = StepStatus("stale", "Out of date: the scores were computed again since it was fitted.")
-    for fit, text, note, means in (
-            (stale, status.ANALYSIS_WAITING_STALE,
-             "Fit model is out of date: the scores were computed again since it was fitted.",
-             "Going ahead uses its results as they are, and what Analysis makes will be out of date once Fit model "
-             "runs again."),
-            (StepStatus("running", "Fitting: round 3 of 100, started 10:00."), status.ANALYSIS_WAITING_RUNNING,
-             "Fit model is running now.",
-             "Going ahead uses its results from before, and what Analysis makes will be out of date once Fit model "
-             "finishes.")):
-        monkeypatch.setattr(status, "_fit_status", lambda project, label, fit=fit: fit)
-        widget.refresh()
-        assert widget.status == {"state": "blocked", "text": text, "blocked": False, "behind": note}
-        widget.start()
-        widget.wait(60)
-        assert widget.status["question"] == {"title": note, "text": means}
-        widget._on_msg(widget, {"action": "cancel"}, [])
-    # Fit model never run: it waits, with nothing to go ahead on
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("none", "Not run yet."))
+    # a fit running, as its submission file says
+    models = Path(project.folder) / "models"
+    write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 100, "log": None,
+                "started": datetime.now().astimezone().isoformat(timespec="seconds")},
+               str(models / "fit-submitted.yaml"))
     widget.refresh()
-    assert widget.status == {"state": "blocked", "text": status.ANALYSIS_WAITING_NONE, "blocked": True}
+    assert (widget.status["state"], widget.status["blocked"], widget.status["behind"]) == (
+        "stale", False, "Fit model is running now.")
+    widget.start()
+    widget.wait(60)
+    assert widget.status["question"] == {
+        "title": "Fit model is running now.",
+        "text": "Going ahead uses its results from before, and what Analysis makes will read out of date until Fit "
+                "model finishes and Analysis runs again."}
+    widget._on_msg(widget, {"action": "cancel"}, [])
+    (models / "fit-submitted.yaml").unlink()
+
+    # Fit model never run: it waits, with nothing to go ahead on
+    model = analysis.model_file(project)
+    aside = model.with_name("set_aside.p")
+    model.rename(aside)
+    widget.refresh()
+    assert widget.status == {"state": "blocked", "text": "Waiting for Fit model, which hasn't been run yet. Run it "
+                                                         "first.", "blocked": True}
     assert (widget.parts, widget.results, widget.movies, widget.figures, widget.decision, widget.labeler) == (
         [], {}, [], {}, {}, False)
     widget.start()
     widget.wait(60)
     # nothing starts or asks
     assert ("question" in widget.status, len(ran)) == (False, 1)
-    # once Fit model is up to date, it no longer waits
-    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("current", "Up to date."))
+    # once Fit model is up to date, nothing is out of date
+    aside.rename(model)
+    _hold_up_to_date(monkeypatch)
     widget.refresh()
     assert widget.status["state"] == "current"
     assert widget.results["syllables"]

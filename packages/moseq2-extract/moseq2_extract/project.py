@@ -92,12 +92,14 @@ from moseq2_common.computing import available_cores, gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepStopped
 from moseq2_common.options import arena_fields, check_top_level, read_config, read_settings, save_settings, \
     setting_fields
-from moseq2_common.project import Project, check_not_old, read_exclude, session_key, settings_files, step_lock
-from moseq2_common.records import read_record, start_record, unchanged
+from moseq2_common.project import Project, check_not_old, lock_holder, read_exclude, session_key, settings_files, \
+    step_lock
+from moseq2_common.records import start_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
 from moseq2_common.trained import TRAINED_MODEL, restore_learned_settings, trained
+from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, listed
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
 from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
@@ -355,6 +357,10 @@ def _same(a, b) -> bool:
     return a == b
 
 
+def _plain(value):
+    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
 #: The settings the camera sets when ``camera_type`` is ``auto`` (``moseq2_extract.util.CAMERA_DEFAULTS``).
 _CAMERA_SET = ("camera_type", "bg_roi_weights", "pixel_format", "movie_dtype")
 
@@ -363,22 +369,21 @@ _CAMERA_SET = ("camera_type", "bg_roi_weights", "pixel_format", "movie_dtype")
 _NOT_COMPARED = ("flip_classifier", "skip_completed")
 
 
-def _changed_settings(resolved: ExtractOptions, recorded: Mapping) -> list[str]:
-    """The settings ``resolved`` holds that differ from the ``recorded`` options, leaving out the one-run
-    switches and what extraction detects: the floor's depth range unless it is set by hand, and the camera's
-    settings when the camera is told from the recording (``auto``, or a recording that showed another camera
-    than the one stated)."""
+def _compared(resolved: ExtractOptions, recorded: Mapping, entry: Mapping) -> list[Setting]:
+    """The settings an extraction is compared on (``moseq2_common.up_to_date.Setting``), as ``resolved`` holds them
+    now, leaving out the one-run switches and what extraction detects: the floor's depth range unless it is set by
+    hand, and the camera's settings when the camera is told from the recording (``auto``, or a recording that
+    showed another camera than the one stated). A setting the recording's arena entry holds is shown as the
+    arena's."""
     names = [name for name in setting_fields(ExtractOptions) if name not in _NOT_COMPARED]
     if not resolved.manual_set_depth_range:
         names.remove("bg_roi_depth_range")
     if resolved.camera_type == "auto" or recorded.get("camera_type") not in (None, resolved.camera_type):
         names = [name for name in names if name not in _CAMERA_SET]
     values = resolved.as_dict()
-    return [name for name in names if not _same(_plain(values[name]), recorded.get(name))]
-
-
-def _plain(value):
-    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+    return [Setting(name, ARENA_SHOWN.format(name=name) if name in entry else
+                    "`camera_type`" if name == "camera_type" else f"`extract.{name}`", values[name])
+            for name in names]
 
 
 def _recorded_input(record: Mapping, path: Path) -> Mapping | None:
@@ -416,17 +421,26 @@ def _redo_reason(changed: Sequence[str], entry: Mapping) -> str:
     return f"{len(changed)} settings changed"
 
 
-def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[PlannedRecording]:
-    """What a run of extraction in ``project`` would do with each included recording, by key.
+#: How a reason shows a setting the recording's arena entry holds (Claude's draft).
+ARENA_SHOWN = "the arena's `{name}`"
+#: Why a recording is redone, as its row in "What this run will do" says it.
+RECORDING_CHANGED = "the recording changed since it was extracted"
+DETECTION_CHANGED = "its head/tail detection changed"
+#: Extract's reasons, each said of the recordings it holds for, as the steps after it say them (Claude's drafts,
+#: for John). ``{names}`` are the recordings; ``{was}`` is "was" or "were".
+NEW_REASON = "{names} {isnt} extracted yet"
+NO_RECORD_REASON = "nothing records how {names} {was} extracted"
+RECORDING_REASON = "{names} changed since {it} {was} extracted"
+DETECTION_REASON = "the head/tail detection changed since {names} {was} extracted"
+SETTINGS_REASON = "the extraction settings changed since {names} {was} extracted: {changes}"
 
-    ``in progress`` (its reason says how the job stands): its cluster job is queued or running
-    (``cluster_runs``). ``new``: it has no ``results.h5``. ``redo`` (with its reason): its extraction carries
-    no readable record (``NO_RECORD``); the recording changed since it was extracted (a recording that is gone
-    is not a change); the head/tail detection now resolved differs from the one it used; or its options as
-    resolved now (``config.yaml``, its entry in ``session_config.yaml``) differ from the record's in a setting
-    that is not detected or a one-run switch. ``done`` otherwise. ``recordings`` (paths or session keys) are
-    listed too when they are not included, as recordings to extract. Nothing is written or downloaded.
-    """
+
+def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] | None = None) -> tuple[dict, list]:
+    """Each included recording, with its extraction as the judgement compares it (``moseq2_common.up_to_date``):
+    its ``results.h5`` and its record, against the recording itself, the head/tail detection resolved now and its
+    options as resolved now (``config.yaml``, its entry in ``session_config.yaml``); in progress while its cluster
+    job is queued or running. ``recordings`` (paths or session keys) are listed too when they are not included.
+    With where each recording's cluster job stands (``cluster_runs``)."""
     runs = cluster_runs(project)
     detection = head_tail_detection(project)
     search = _search(project)
@@ -438,34 +452,123 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
     everything = set(listed) | set(project_keys(project))
     config = extract_settings(project.config_file)
     entries = read_entries(project)
-    out = []
+    outputs = []
     for key, recording in sorted(listed.items()):
-        if key in runs and runs[key].live:
-            out.append(PlannedRecording(key, recording, "in progress", _how_it_stands(runs[key])))
-            continue
-        h5 = session_outputs(project, key, keys=everything).h5
-        if not h5.is_file():
-            out.append(PlannedRecording(key, recording, "new"))
-            continue
-        try:
-            record = read_record(h5)
-        except Exception:  # noqa: BLE001 -- an unreadable record is no record
-            record = None
-        if not isinstance(record, Mapping) or not isinstance(record.get("options"), Mapping):
-            out.append(PlannedRecording(key, recording, "redo", NO_RECORD))
-            continue
         entry = recording_entry(project, recording, entries)
         resolved = recording_options(config, entry)
-        if _recording_changed(record, recording):
-            out.append(PlannedRecording(key, recording, "redo", "the recording changed since it was extracted"))
-        elif _detection_changed(record, detection):
-            out.append(PlannedRecording(key, recording, "redo", "its head/tail detection changed"))
+        label = walk.label(key)
+
+        def check(record, recording=recording):
+            found = []
+            if _recording_changed(record, recording):
+                found.append(Reason("recording changed", (), RECORDING_CHANGED, "extract", short=RECORDING_CHANGED))
+            elif _detection_changed(record, detection):
+                found.append(Reason("detection", (), DETECTION_CHANGED, "extract", short=DETECTION_CHANGED))
+            return found
+
+        outputs.append((recording, Output(
+            path=session_outputs(project, key, keys=everything).h5, noun=f"the extraction of {label}",
+            since=f"{label} was extracted", name=key, whose="the extraction settings",
+            settings=lambda recorded, resolved=resolved, entry=entry: _compared(resolved, recorded, entry),
+            check=check, running=key in runs and runs[key].live)))
+    return runs, outputs
+
+
+def _outputs(project: Project, walk: Walk) -> list[Output]:
+    """Each included recording's extraction as the judgement compares it (``_recording_outputs``)."""
+    return [output for _, output in _recording_outputs(project, walk)[1]]
+
+
+def _grouped(walk: Walk, key: str, states: Mapping, outputs: Sequence[Output]) -> list[Reason]:
+    """Extract's reasons, each said once of every recording it holds for (``NEW_REASON`` and the rest)."""
+    included = [output.name for output in outputs]
+    found: dict[tuple, list[str]] = {}
+    for output, state in zip(outputs, states.values()):
+        if state.state == "none":
+            found.setdefault(("added", ""), []).append(output.name)
+        for reason in state.reasons:
+            found.setdefault((reason.kind, reason.detail), []).append(output.name)
+    reasons = []
+    for (kind, detail), keys in found.items():
+        one = len(keys) == 1
+        names = (f"all {len(keys)} recordings" if not one and set(keys) == set(included)
+                 else listed([walk.label(name) for name in keys]))
+        words = {"names": names, "was": "was" if one else "were", "isnt": "isn't" if one else "aren't",
+                 "it": "it" if one else "they", "changes": detail}
+        template = {"added": NEW_REASON, "no record": NO_RECORD_REASON, "recording changed": RECORDING_REASON,
+                    "detection": DETECTION_REASON, "settings": SETTINGS_REASON}.get(kind)
+        if template is None:
+            continue
+        reasons.append(Reason(kind, ("extract", kind, detail, tuple(keys)), template.format(**words), "extract",
+                              detail=detail))
+    return reasons
+
+
+def _running(project: Project):
+    """What of Extract runs now: the run holding its lock on this computer, else whether a recording's cluster job
+    is queued or running; None when nothing is."""
+    holder = lock_holder(project, "extract")
+    if holder is not None:
+        return holder
+    return True if any(run.live for run in cluster_runs(project).values()) else None
+
+
+#: W57: Extract's line is its counts, each left out at zero; with no recording to plan (Claude's draft).
+EXTRACT_NONE = "No recordings to extract."
+
+
+def _counts(project: Project, judged: Judged) -> str:
+    """Extract's line (W57): its plan's counts, extracted, new, to redo and in progress, each left out at zero."""
+    counts = {"current": 0, "none": 0, "stale": 0, "running": 0}
+    for state in judged.outputs.values():
+        counts[state.state] += 1
+    parts = [(counts["current"], "extracted"), (counts["none"], "new"), (counts["stale"], "to redo"),
+             (counts["running"], "in progress")]
+    text = ", ".join(f"{n} {what}" for n, what in parts if n)
+    return f"{text}." if text else EXTRACT_NONE
+
+
+#: Extract as the judgement of whether each step's output is up to date reads it (``moseq2_common.up_to_date``).
+DECLARED_STEPS = (Step("extract", (), _outputs, per_recording=True, running=_running, combine=_grouped,
+                       text=_counts),)
+
+#: What a row of "What this run will do" says, by the state the judgement gives the recording.
+_PLANS = {"none": "new", "stale": "redo", "current": "done", "running": "in progress"}
+
+
+def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[PlannedRecording]:
+    """What a run of extraction in ``project`` would do with each included recording, by key, from the judgement
+    of each one's extraction (``moseq2_common.up_to_date``).
+
+    ``in progress`` (its reason says how the job stands): its cluster job is queued or running
+    (``cluster_runs``). ``new``: it has no ``results.h5``. ``redo`` (with its reason): its extraction carries
+    no readable record (``NO_RECORD``); the recording changed since it was extracted (a recording that is gone
+    is not a change); the head/tail detection now resolved differs from the one it used; or its options as
+    resolved now (``config.yaml``, its entry in ``session_config.yaml``) differ from the record's in a setting
+    that is not detected or a one-run switch. ``done`` otherwise. ``recordings`` (paths or session keys) are
+    listed too when they are not included, as recordings to extract. Nothing is written or downloaded.
+    """
+    walk = Walk(project)
+    runs, outputs = _recording_outputs(project, walk, recordings)
+    entries = read_entries(project)
+    out = []
+    for recording, output in outputs:
+        state = walk.output(output, "extract")
+        if state.state == "running":
+            out.append(PlannedRecording(output.name, recording, "in progress", _how_it_stands(runs[output.name])))
+            continue
+        if state.state != "stale":
+            out.append(PlannedRecording(output.name, recording, _PLANS[state.state]))
+            continue
+        first = state.reasons[0]
+        if first.kind == "no record":
+            out.append(PlannedRecording(output.name, recording, "redo", NO_RECORD))
+        elif first.kind == "settings":
+            entry = recording_entry(project, recording, entries)
+            out.append(PlannedRecording(output.name, recording, "redo", _redo_reason(first.changed, entry),
+                                        first.changed))
         else:
-            changed = _changed_settings(resolved, record["options"])
-            if changed:
-                out.append(PlannedRecording(key, recording, "redo", _redo_reason(changed, entry), tuple(changed)))
-            else:
-                out.append(PlannedRecording(key, recording, "done"))
+            out.append(PlannedRecording(output.name, recording, "redo", first.short))
     return out
 
 

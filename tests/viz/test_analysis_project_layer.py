@@ -34,6 +34,14 @@ from moseq2_common.yaml import read_yaml, write_config
 from reporting import CollectingReporter
 from video import index_is_at_the_front, probe
 
+def _own(project) -> list[str]:
+    """Analysis's own reasons for being out of date (``moseq2_common.up_to_date``), leaving out those of the steps
+    before it: the bundle's model was fitted before records, so Fit model reads out of date there."""
+    from moseq2_common.up_to_date import judge
+
+    return [reason.text for reason in judge(project, "analyze").own]
+
+
 #: Each part's record, in the analysis folder.
 RECORDS = {
     "statistics": "moseq_df.yaml",
@@ -103,7 +111,7 @@ def test_analyze_writes_every_table_and_figure_with_a_record(analyzed):
 
 
 def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
-    from moseq2_viz.project import PARTS, SKIPPED, analyze, status
+    from moseq2_viz.project import PARTS, SKIPPED, analyze
 
     folder = analyzed.folder
     records = {name: (folder / name).stat().st_mtime_ns for name in RECORDS.values()}
@@ -117,18 +125,18 @@ def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
     assert reporter.statuses[-1].startswith("Analyzed 20 recordings in 2 groups (47 syllables) in ")
     assert reporter.statuses[-1].endswith(f"0 results written, 12 already up to date. They are in {folder}.")
     assert {name: (folder / name).stat().st_mtime_ns for name in RECORDS.values()} == records
-    assert status(analyzed.project).state == "current"
+    assert _own(analyzed.project) == []
 
 
 def test_changing_groups_redoes_only_what_compares_groups(analyzed, tmp_path, monkeypatch):
-    from moseq2_viz.project import GROUPS_AGAIN, analyze, status
+    from moseq2_viz.project import analyze
 
     project = light_copy(analyzed.project.folder, tmp_path / "project")
     groups = _groups(project.folder)
     moved = sorted(key for key, group in groups.items() if group == "amph")[0]
     _set_groups(project.folder, {**groups, moved: "saline"})
 
-    assert status(project).text == GROUPS_AGAIN.format(keys=moved)
+    assert _own(project) == [f"groups changed since the analysis ran: {moved} amph → saline"]
     ran = only_parts(monkeypatch)
     reporter = CollectingReporter()
     analyze(project, even_if_out_of_date=True, reporter=reporter)
@@ -280,7 +288,7 @@ def test_one_group_is_a_warning(analysis_project_1_6, tmp_path, monkeypatch):
 def test_no_model_says_to_fit_first(tmp_path):
     from model_projects import model_project
     from moseq2_common.errors import ExpectedError
-    from moseq2_viz.project import NO_MODEL, NO_MODEL_FIX, WAITING, analyze, status
+    from moseq2_viz.project import NO_MODEL, NO_MODEL_FIX, analyze, status_by_part
 
     project = model_project(tmp_path / "project")
 
@@ -292,4 +300,4 @@ def test_no_model_says_to_fit_first(tmp_path):
     assert NO_MODEL == "`moseq2 analyze` analyzes the project's model, and this project has none yet."
     assert NO_MODEL_FIX == "fit one with `moseq2 fit-model` (or the notebook's Fit model step) first."
     assert not (Path(project.folder) / "models" / "model").exists()
-    assert status(project).text == WAITING
+    assert status_by_part(project).status.text == "Waiting for Fit model, which hasn't been run yet. Run it first."

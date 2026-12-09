@@ -18,7 +18,7 @@ import pytest
 from moseq2_common import report
 from moseq2_common.interface import answered, ask_choice, ask_go_ahead, ask_overwrite
 from moseq2_common.project import (ChoiceNeeded, DecisionNeeded, EarlierOutOfDate, OutOfDateEarlier, OverwriteNeeded,
-                                   StepStatus, going_ahead)
+                                   going_ahead)
 from reporting import CollectingReporter
 
 FLIPS = {
@@ -126,8 +126,12 @@ def test_decisions_say_what_to_do(tmp_path):
 
 
 #: Fit model's scores out of date: what the note names and what going ahead means.
-STALE = OutOfDateEarlier("fit-model", "scores-and-changepoints", why="it waits for Train PCA, which is out of date",
+STALE = OutOfDateEarlier("fit-model", "scores-and-changepoints",
+                         why="Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20",
                          run_first=("train-pca", "scores-and-changepoints"))
+#: ``STALE``'s note.
+NOTE = ("Scores and changepoints is out of date: Train PCA's settings changed since the PCA was trained: `pca.rank` "
+        "25 → 20.")
 
 
 @pytest.mark.parametrize("typed, expected", [("y", True), ("Y", True), (" y ", True), ("n", False), ("", False)])
@@ -136,8 +140,8 @@ def test_ask_go_ahead_says_what_is_out_of_date_and_asks(monkeypatch, capsys, typ
 
     assert ask_go_ahead(EarlierOutOfDate(STALE)) is expected
     assert capsys.readouterr().out == (
-        "Scores and changepoints is out of date: it waits for Train PCA, which is out of date. Going ahead uses its "
-        "results as they are, and what Fit model makes will be out of date once Scores and changepoints runs again.\n"
+        f"{NOTE} Going ahead uses its results as they are, and what Fit model makes will read out of date, for the "
+        "same reasons, until Scores and changepoints is brought up to date and Fit model runs again.\n"
         "Go ahead anyway? [y -> yes, n -> no]\n\n")
 
 
@@ -167,54 +171,28 @@ def test_going_ahead_asks_only_while_an_earlier_step_is_out_of_date():
     assert asked.value.found == STALE
     assert asked.value.keyword == "even_if_out_of_date"
     assert str(asked.value) == (
-        "Scores and changepoints is out of date: it waits for Train PCA, which is out of date. Fit model goes ahead "
-        "only when told to. Call it again with even_if_out_of_date=True to go ahead with what Scores and "
-        "changepoints made before, or even_if_out_of_date=False to do nothing.")
+        f"{NOTE} Fit model goes ahead only when told to. Call it again with even_if_out_of_date=True to go ahead "
+        "with what Scores and changepoints made before, or even_if_out_of_date=False to do nothing.")
 
     reporter = CollectingReporter()
     with report.reporting(reporter):
         assert going_ahead(STALE, False) is False
-    assert reporter.statuses == [
-        "Fit model didn't run. Scores and changepoints is out of date: it waits for Train PCA, which is out of date."]
+    assert reporter.statuses == [f"Fit model didn't run. {NOTE}"]
 
 
-def test_what_is_out_of_date_reads_from_the_earlier_steps_status():
-    """The note gives the earlier step's status line as its reason; a step blocked on one before it runs that one
-    first; a running step is named as running."""
-    stale = OutOfDateEarlier.of("analyze", "fit-model",
-                                StepStatus("stale", "Out of date: the scores were computed again since it was fitted."))
-    assert stale == OutOfDateEarlier("analyze", "fit-model", why="the scores were computed again since it was fitted",
-                                     run_first=("fit-model",))
-    assert stale.note == "Fit model is out of date: the scores were computed again since it was fitted."
+def test_the_note_names_what_is_out_of_date_and_a_running_step():
+    """The note is "{earlier} is out of date: {why}.", ``why`` the reasons the judgement gives
+    (``moseq2_common.up_to_date``), a reason ending in parentheses keeping them; a running step is named as running.
+    Told not to go ahead, the step says so in a sentence of its own."""
+    stale = OutOfDateEarlier("analyze", "fit-model", why="Scores and changepoints ran again since the model was "
+                                                         "fitted (2:05 pm)", run_first=("fit-model",))
+    assert stale.note == ("Fit model is out of date: Scores and changepoints ran again since the model was fitted "
+                          "(2:05 pm).")
+    assert stale.did_not_run == f"Analysis didn't run. {stale.note}"
 
-    blocked = OutOfDateEarlier.of("fit-model", "scores-and-changepoints",
-                                  StepStatus("blocked", "Waiting for Train PCA, which is out of date. Run it first.",
-                                             OutOfDateEarlier("scores-and-changepoints", "train-pca", why="x",
-                                                              run_first=("train-pca",))))
-    assert blocked == STALE
-
-    running = OutOfDateEarlier.of("analyze", "fit-model", StepStatus("running", "Getting ready…"))
-    assert running == OutOfDateEarlier("analyze", "fit-model", running=True)
+    running = OutOfDateEarlier("analyze", "fit-model", running=True)
     assert (running.note, running.means, running.did_not_run) == (
         "Fit model is running now.",
-        "Going ahead uses its results from before, and what Analysis makes will be out of date once Fit model "
-        "finishes.",
+        "Going ahead uses its results from before, and what Analysis makes will read out of date until Fit model "
+        "finishes and Analysis runs again.",
         "Analysis didn't run. Fit model is running now.")
-
-
-@pytest.mark.parametrize("state, text, note", [
-    ("stale", "Out of date: its settings changed since it was fitted (kappa, num_iter).",
-     "Fit model is out of date: its settings changed since it was fitted (kappa, num_iter)."),
-    ("stale", "Out of date: rec. 1/depth.avi, rec. 2/depth.avi were left out after it was fitted.",
-     "Fit model is out of date: rec. 1/depth.avi, rec. 2/depth.avi were left out after it was fitted."),
-    ("blocked", "Waiting for Scores and changepoints, which is out of date. Run it first.",
-     "Fit model is out of date: it waits for Scores and changepoints, which is out of date."),
-], ids=["settings in parentheses", "labels holding a full stop", "waiting for the step before"])
-def test_the_note_gives_the_reason_whole_in_one_sentence(state, text, note):
-    """The note is "{earlier} is out of date: {reason}.": a reason that ends in parentheses keeps them, with none
-    around it; one holding ". " inside a recording's label is not cut there; a waiting line gives what it waits for.
-    Told not to go ahead, the step says so in a sentence of its own."""
-    found = OutOfDateEarlier.of("analyze", "fit-model", StepStatus(state, text))
-
-    assert found.note == note
-    assert found.did_not_run == f"Analysis didn't run. {note}"

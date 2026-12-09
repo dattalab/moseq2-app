@@ -31,13 +31,15 @@ syllables 0 to n - 1, the n that make up 99% of the times syllables occur
 
 It works in parts (``PARTS``), each written with its record beside its main
 output, by the file layer (``moseq2_viz.steps``). In order, each part is skipped
-when its record shows it up to date: written from the same model and
-extractions, matched by the run that wrote them or their content and never by
-file time, with the same settings and, for a part that uses the groups, the same
-group for each recording. The run says, part by part, what it wrote and what it
-skipped. Changing a recording's group redoes every part but the dendrogram and
-the crowd movies (unless those are rendered per group); fitting the model again
-redoes them all.
+when the judgement of whether an output is up to date
+(``moseq2_common.up_to_date``) finds it so by its record: written from the same
+model, scores, extractions and syllable names, matched by the run that wrote
+them or their content and never by file time, for the same recordings, with the
+same settings and, for a part that uses the groups, the same group for each
+recording. The run says, part by part, what it wrote and what it skipped.
+Changing a recording's group redoes every part but the dendrogram and the crowd
+movies (unless those are rendered per group); fitting the model again redoes
+them all.
 
 Before any work it asks, while Fit model is out of date or running, whether to
 go ahead with the model as it is (``moseq2_common.project.EarlierOutOfDate``,
@@ -50,11 +52,15 @@ and holds the step's lock (``step_lock``). The recordings
 recording in one group it warns and leaves out the share of frames by group
 (W48); it names the recordings whose group changed since the model was fitted,
 and leaves syllable names given for another fit of the model out of the
-figures, saying so (W50). It ends with W49.
+figures, saying so (W50): the names fit the model when the judgement finds
+them up to date with it by their record (``moseq2_viz.labels.save_record``),
+and names with no record are drawn as they are. It ends with W49.
 
-``status`` says whether the analysis is up to date, and why not (W51), or,
-when the project can't be analyzed as it stands, what ``analyze`` would stop
-with; ``status_by_part`` adds each part's own state; ``analysis_results`` and
+Whether the analysis is up to date is the judgement's, which reads the step as
+``DECLARED_STEPS`` declares it: each part an output, and, when the project
+can't be analyzed as it stands, waiting with what ``analyze`` would stop with.
+``status_by_part`` is the step's status with each part's own state, as the
+notebook's Analysis step lists them; ``analysis_results`` and
 ``figure_data`` are what the notebook's Analysis step draws; ``crowd_movie``
 finds a syllable's crowd movie, and ``FIGURES`` names each part's figure in
 ``plots/``.
@@ -86,17 +92,19 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import read_settings, save_settings, setting_fields
 from moseq2_common.project import Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, step_lock
-from moseq2_common.records import Record, check_inputs, fingerprint, record_text, run_of, start_record
+from moseq2_common.records import Record, check_inputs, start_record
 from moseq2_common.report import Reporter, reporting
+from moseq2_common.up_to_date import WAITING_NONE, Input, Judged, Output, Reason, Setting, Step, Walk, Waits, \
+    input_entry
 from moseq2_common.yaml import read_yaml
 from moseq2_viz import labels as syllable_labels
 from moseq2_viz import steps
 from moseq2_viz.options import (CROWD_MOVIE_STAGE, CrowdMovieOptions, HeatmapOptions, ScalarSummaryOptions,
                                 StatsPlotOptions, TransitionGraphOptions)
 
-__all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "FIGURES", "GROUP_CHART", "MODEL_FILE", "NAMES_FILE", "PARTS", "PLOTS",
-           "SHARE", "TRANSITION_CHART", "AnalysisRun", "AnalysisStatus", "analysis_folder", "analysis_results",
-           "analyze", "covering", "crowd_movie", "figure_data", "model_file", "status", "status_by_part"]
+__all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "DECLARED_STEPS", "FIGURES", "GROUP_CHART", "MODEL_FILE", "NAMES_FILE",
+           "PARTS", "PLOTS", "SHARE", "TRANSITION_CHART", "AnalysisRun", "AnalysisStatus", "analysis_folder",
+           "analysis_results", "analyze", "covering", "crowd_movie", "figure_data", "model_file", "status_by_part"]
 
 #: Where Fit model writes the project's model, for a project whose ``moseq2-project.yaml`` names none.
 MODEL_FILE = "models/model.p"
@@ -164,11 +172,11 @@ class AnalysisRun:
 
 @dataclass(frozen=True)
 class AnalysisStatus:
-    """The analysis's status (``status``) and each part's own (``status_by_part``)."""
+    """The analysis's status and each part's own (``status_by_part``)."""
 
     status: StepStatus
     #: Each part a run would write now (``PARTS`` keys, in order): ``current`` (up to date), ``stale`` (out of date)
-    #: or ``none`` (not written yet). Empty when there is no model, or none that can be read.
+    #: or ``none`` (not written yet). Empty when there is no model, or the project can't be analyzed as it stands.
     parts: dict[str, str]
 
 
@@ -205,20 +213,13 @@ NOTHING_INCLUDED = "This project leaves out all {n} of its recordings, so there 
 NOTHING_INCLUDED_ONE = "This project leaves out its only recording, so there is nothing to analyze."
 NOTHING_INCLUDED_FIX = ("include the recordings to analyze again in the notebook's Setup step, or with `moseq2 setup "
                         "--include RECORDING` for each one, then run `moseq2 analyze` again.")
-#: W51: the step's status.
-NOT_RUN = "Not run yet."
+#: W51: the step's status when up to date.
 CURRENT = "Up to date: {recordings} in {groups}, {when}."
-MODEL_AGAIN = "Out of date: the model was fitted again since it ran."
-GROUPS_AGAIN = "Out of date: groups changed since it ran ({keys})."
-WAITING = "Waiting for Fit model, which hasn't been run yet. Run it first."
-#: The step's other out-of-date statuses (Claude's drafts, after W43's).
-LEFT_OUT = "Out of date: {keys} {verb} left out after it ran."
-INCLUDED = "Out of date: {keys} {verb} included again since it ran."
-EXTRACTED_AGAIN = "Out of date: recordings were extracted again since it ran."
-SETTINGS_AGAIN = "Out of date: its settings changed since it ran ({names})."
-SCORES_AGAIN = "Out of date: Scores and changepoints ran again since it ran."
-NAMES_AGAIN = "Out of date: the syllable names changed since it ran."
-UNFINISHED = "Out of date: it stopped before it finished, or some of its results are missing."
+#: The reasons particular to Analysis (Claude's drafts, for John): the model or the syllable names made again since
+#: it ran, and a part missing or missing some of its results.
+FIT_AGAIN = "Fit model ran again"
+NAMES_CHANGED = "the syllable names changed"
+UNFINISHED = "some of the analysis's results are missing"
 #: The status when the project can't be analyzed as it stands, saying why, or can't be read (Claude's drafts).
 CANT_ANALYZE = "Can't be analyzed. {problem}"
 CANT_ANALYZE_FIX = " To fix it: {fix}"
@@ -228,10 +229,6 @@ UNREADABLE = ("Can't tell whether it is up to date: reading the project and its 
 
 def _count(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
-
-
-def _were(keys: Sequence[str]) -> str:
-    return "was" if len(keys) == 1 else "were"
 
 
 # ------------------------------------------------------------------------------- where things are
@@ -358,13 +355,24 @@ def _named(path: Path) -> dict[int, str]:
     return names
 
 
+def _names_fit(path: Path, model: Path, project: Project) -> bool:
+    """Whether the syllable names in ``path`` fit ``model``: their record names it as labelled, as it is now, by
+    the judgement of whether an output is up to date; names with no record fit whatever model is there."""
+    if not syllable_labels.labelled_in(path):
+        return True
+    names = Output(path, "the syllable names", "the syllable names were given", plural=True,
+                   inputs=[Input(model, "fit-model", FIT_AGAIN, gone="the model is gone")])
+    return Walk(project).output(names, "analyze").state == "current"
+
+
 def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None, dict | None]:
-    """The syllable names saved in the analysis folder that fit ``model``, and their file; with names given for
-    another fit, none, what to say about them (W50), and how many there are with when that model was fitted."""
+    """The syllable names saved in the analysis folder that fit ``model`` (``_names_fit``), and their file; with
+    names given for another fit, none, what to say about them (W50), and how many there are with when that model
+    was fitted."""
     path = folder / NAMES_FILE
     if not path.is_file():
         return {}, None, None, None
-    if syllable_labels.stale_syllable_labels(path, model, project) is not None:
+    if not _names_fit(path, model, project):
         entry = (syllable_labels.labelled_in(path) or [{}])[0]
         ended = (entry.get("run") or {}).get("ended")
         earlier = {"count": len(_named(path)), "fitted": str(ended) if ended else None}
@@ -517,106 +525,6 @@ def _parts(ctx: _Context, crowd: CrowdMovieOptions) -> list[_Part]:
 # ------------------------------------------------------------------------------- whether a part is up to date
 
 
-def _relative(project: Project, path) -> str | None:
-    try:
-        return Path(os.path.relpath(abspath(path), Path(project.folder).resolve())).as_posix()
-    except ValueError:
-        return None
-
-
-def _entry_for(entries: Sequence[Mapping], project: Project, path) -> Mapping | None:
-    """The input among ``entries`` that is ``path``: by its path relative to the project, else its absolute path."""
-    relative, absolute = _relative(project, path), abspath(path)
-    for item in entries:
-        if (relative is not None and item.get("relative_path") == relative) or item.get("path") == absolute:
-            return item
-    return None
-
-
-class _Identities:
-    """Each input's run (``run_of``) and, only when needed, its content (``fingerprint``), read once per check."""
-
-    def __init__(self):
-        self._runs, self._prints = {}, {}
-
-    def unchanged(self, entry: Mapping, path: Path) -> bool:
-        """``moseq2_common.records.unchanged``, with each file read once."""
-        key = abspath(path)
-        if key not in self._runs:
-            self._runs[key] = run_of(path)
-        run = self._runs[key]
-        if run is not None or entry.get("run") is not None:
-            return run == entry.get("run")
-        recorded = entry.get("fingerprint")
-        if not isinstance(recorded, Mapping):
-            return False
-        if key not in self._prints:
-            self._prints[key] = fingerprint(path)
-        now = self._prints[key]
-        return (now["size"], now["sha256"]) == (recorded.get("size"), recorded.get("sha256"))
-
-
-def _as_recorded(values: Mapping) -> dict:
-    """``values`` as a record holds them once read back (tuples as lists, paths as text)."""
-    return read_yaml(io.StringIO(record_text(dict(values)))) or {}
-
-
-def _changes(ctx: _Context, part: _Part, identities: _Identities) -> list[tuple[str, object]]:
-    """Why ``part`` is not up to date, as (kind, detail) pairs; empty when it is.
-
-    Kinds: ``none`` (no record), ``missing`` (an output or the record can't be found or read), ``model``,
-    ``left out`` and ``included`` (keys), ``extracted`` (a recording's extraction rewritten), ``scores``,
-    ``names``, ``inputs`` (another part's output, rewritten), ``settings`` (names) and ``groups`` (keys).
-    """
-    if not part.record.is_file():
-        return [("none", None)]
-    try:
-        record = read_yaml(str(part.record))
-    except Exception:  # noqa: BLE001 -- a record that can't be read records nothing
-        record = None
-    if not isinstance(record, Mapping) or any(not path.exists() for path in part.outputs):
-        return [("missing", None)]
-    if part.key == "crowd_movies" and _movies_missing(record, part.outputs[0]):
-        return [("missing", None)]
-    entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
-    notes = record.get("notes") or {}
-    found: list[tuple[str, object]] = []
-    then = [str(key) for key in notes.get("sessions") or []]
-    gone = [key for key in then if key not in ctx.keys]
-    back = [key for key in ctx.keys if key not in then]
-    if gone:
-        found.append(("left out", gone))
-    if back:
-        found.append(("included", back))
-    kinds = {abspath(ctx.model): "model", abspath(ctx.scores): "scores"}
-    kinds.update({abspath(h5): "extracted" for h5 in ctx.extractions})
-    if ctx.names_file is not None:
-        kinds[abspath(ctx.names_file)] = "names"
-    for path in part.inputs:
-        entry = _entry_for(entries, ctx.project, path)
-        kind = kinds.get(abspath(path), "inputs")
-        if entry is None:
-            if kind == "extracted" and (gone or back):
-                continue  # said as left out or included
-            found.append((kind, None))
-        elif not path.exists() or not identities.unchanged(entry, path):
-            found.append((kind, None))
-    if len(entries) > len(part.inputs) and not (gone or back):
-        recorded_names = any(_entry_for([item], ctx.project, ctx.folder / NAMES_FILE) for item in entries)
-        found.append(("names" if recorded_names else "inputs", None))
-    recorded, now = record.get("options") or {}, _as_recorded(part.options)
-    changed = sorted(name for name in set(recorded) | set(now)
-                     if name not in part.not_compared and recorded.get(name) != now.get(name))
-    if changed:
-        found.append(("settings", changed))
-    if part.uses_groups:
-        fitted = {str(key): str(value) for key, value in (notes.get("groups") or {}).items()}
-        moved = [key for key in ctx.keys if key in fitted and fitted[key] != ctx.groups[key]]
-        if moved:
-            found.append(("groups", moved))
-    return found
-
-
 def _movies_missing(record: Mapping, folder: Path) -> bool:
     """Whether a crowd movie the record in ``record`` lists is gone from ``folder`` (deleted by hand): each is found
     by its name in ``folder`` or one of its folders, never by the path the record holds (``_remove_listed``)."""
@@ -628,29 +536,88 @@ def _movies_missing(record: Mapping, folder: Path) -> bool:
     return any(found[name] < n for name, n in listed.items())
 
 
-def _status_text(changes: Sequence[tuple[str, object]]) -> str:
-    """W51's out-of-date line for the first change that says most."""
-    kinds = {kind: detail for kind, detail in reversed(list(changes))}
-    if "model" in kinds:
-        return MODEL_AGAIN
-    if "left out" in kinds:
-        keys = kinds["left out"]
-        return LEFT_OUT.format(keys=", ".join(keys), verb=_were(keys))
-    if "included" in kinds:
-        keys = kinds["included"]
-        return INCLUDED.format(keys=", ".join(keys), verb=_were(keys))
-    if "groups" in kinds:
-        return GROUPS_AGAIN.format(keys=", ".join(kinds["groups"]))
-    if "extracted" in kinds:
-        return EXTRACTED_AGAIN
-    if "scores" in kinds:
-        return SCORES_AGAIN
-    # ahead of the settings: the dendrogram's "names" setting only says whether there are names to draw
-    if "names" in kinds:
-        return NAMES_AGAIN
-    if "settings" in kinds:
-        return SETTINGS_AGAIN.format(names=", ".join(kinds["settings"]))
-    return UNFINISHED
+def _check(ctx: _Context, part: _Part, record: Mapping) -> list[Reason]:
+    """What the judgement can't see in ``part``'s record from its inputs alone: a crowd movie deleted by hand, and
+    an input the record lists that the part no longer reads (syllable names cleared, or a recording's extraction
+    gone from the analysis, which is said as the recordings left out)."""
+    unfinished = Reason("unfinished", ("unfinished", "analyze"), UNFINISHED, "analyze")
+    if part.key == "crowd_movies" and _movies_missing(record, part.outputs[0]):
+        return [unfinished]
+    entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
+    read = {id(input_entry(record, ctx.project, path)) for path in part.inputs}
+    extra = [item for item in entries if id(item) not in read]
+    if not extra or any(str(key) not in ctx.keys for key in (record.get("notes") or {}).get("sessions") or []):
+        return []
+    names = input_entry({"inputs": extra}, ctx.project, ctx.folder / NAMES_FILE)
+    if names is not None:
+        return [Reason("made again", ("made again", "", NAMES_CHANGED, ()),
+                       f"{NAMES_CHANGED} since the analysis ran", "analyze")]
+    return [unfinished]
+
+
+def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
+    """``part`` as the judgement compares it (``moseq2_common.up_to_date``): against the model, the scores, the
+    extractions, the syllable names and the other parts it reads, the recordings it covers, its settings (all but
+    those that say how it is made, ``_Part.not_compared``, and whether there are names to draw, which the names
+    themselves say) and, when it uses them, the groups."""
+    extractions = {abspath(h5): key for key, h5 in zip(ctx.keys, ctx.extractions)}
+    names = abspath(ctx.names_file) if ctx.names_file is not None else None
+    inputs = []
+    for path in part.inputs:
+        found = abspath(path)
+        if found == abspath(ctx.model):
+            inputs.append(Input(path, "fit-model", FIT_AGAIN, gone="the model is gone"))
+        elif found == abspath(ctx.scores):
+            inputs.append(Input(path, "scores-and-changepoints", "Scores and changepoints ran again",
+                                gone="the scores are gone"))
+        elif found in extractions:
+            key = extractions[found]
+            inputs.append(Input(path, "extract", "{keys} {was} extracted again",
+                                gone=f"the extraction of {walk.label(key)} is gone", key=key))
+        elif found == names:
+            inputs.append(Input(path, "", NAMES_CHANGED))
+        else:
+            inputs.append(Input(path, "analyze", ""))
+    shown = "`crowd_movies.{}`" if part.key == "crowd_movies" else "`{}`"
+    settings = [Setting(name, shown.format(name), value) for name, value in part.options.items()
+                if name not in part.not_compared and name != "names"]
+    return Output(part.outputs[0], "the analysis", "the analysis ran", name=part.key, record_file=part.record,
+                  files=part.outputs, inputs=inputs, settings=settings, whose="Analysis's settings",
+                  recordings=list(ctx.keys), groups=dict(ctx.groups) if part.uses_groups else None,
+                  unfinished=UNFINISHED, check=lambda record: _check(ctx, part, record))
+
+
+def _outputs(project: Project, walk: Walk) -> list[Output]:
+    """Each part of the analysis as the judgement compares it (``_part_output``). Waits when there is no model or
+    the project can't be analyzed as it stands, saying what ``analyze`` would stop with."""
+    if model_file(project) is None:
+        raise Waits(WAITING_NONE.format(earlier="Fit model", step="Analysis"))
+    try:
+        ctx = _context(project, quiet=True)
+        parts = _parts(ctx, _crowd_options(project))
+    except ExpectedError as error:
+        raise Waits(_cant_analyze(error)) from None
+    except (OSError, KeyError, ValueError, TypeError, EOFError) as error:
+        raise Waits(UNREADABLE.format(error=_error_text(error)), stale=True) from None
+    return [_part_output(ctx, part, walk) for part in parts]
+
+
+def _current(project: Project, judged: Judged) -> str:
+    """W51's line when every part is up to date: the recordings and groups analyzed, and when it last ran."""
+    records = [state.record for state in judged.outputs.values() if isinstance(state.record, Mapping)]
+    ended = []
+    for record in records:
+        with contextlib.suppress(TypeError, ValueError):
+            ended.append(datetime.fromisoformat(str(record["ended"])))
+    notes = next((record.get("notes") or {} for record in records if (record.get("notes") or {}).get("groups")), {})
+    sessions = next(((record.get("notes") or {}).get("sessions") for record in records), None) or []
+    groups = set((notes.get("groups") or {}).values()) or {None}
+    return CURRENT.format(recordings=_count(len(sessions), "recording"), groups=_count(len(groups), "group"),
+                          when=time_of_day(max(ended)) if ended else "")
+
+
+#: Analysis as the judgement of whether each step's output is up to date reads it (``moseq2_common.up_to_date``).
+DECLARED_STEPS = (Step("analyze", ("fit-model",), _outputs, current=_current),)
 
 
 def _start(ctx: _Context, part: _Part) -> Record:
@@ -771,10 +738,10 @@ def _analyze(project: Project) -> AnalysisRun:
         out.warning(ctx.names_problem)
     ctx.folder.mkdir(parents=True, exist_ok=True)
     written, skipped = [], []
-    identities = _Identities()
+    walk = Walk(project)
     for part in _parts(ctx, crowd):
         report.checkpoint()
-        if not _changes(ctx, part, identities):
+        if walk.output(_part_output(ctx, part, walk), "analyze").state == "current":
             out.status(SKIPPED.format(title=part.title))
             skipped.append(part.key)
             continue
@@ -784,7 +751,7 @@ def _analyze(project: Project) -> AnalysisRun:
             _clear_movies(ctx.folder / CROWD_MOVIES)
         with _without_library_warnings():
             part.run(_start(ctx, part))
-        identities = _Identities()  # what this part wrote may be the next one's input
+        walk.forget()  # what this part wrote may be the next one's input
         out.status(WROTE.format(title=part.title))
         written.append(part.key)
     seconds = time.monotonic() - started
@@ -798,19 +765,6 @@ def _analyze(project: Project) -> AnalysisRun:
 # ------------------------------------------------------------------------------- status
 
 
-def status(project: Project, *, label: Callable[[str], str] | None = None) -> StepStatus:
-    """Whether the analysis of the project's model is up to date, and why not (W51).
-
-    Waiting without a model; what ``analyze`` would stop with when the project can't be analyzed as it stands
-    (every recording left out, none the model labels); not run yet when no part has a record; out of date when a
-    part is (the model fitted again, recordings left out or included, groups changed, recordings extracted or scores
-    computed again, syllable names or settings changed, a part or a crowd movie missing); else up to date.
-    ``label`` names each recording in the text (its key when None). That Fit model itself is out of date is Fit
-    model's status to say.
-    """
-    return status_by_part(project, label=label).status
-
-
 def _cant_analyze(error: ExpectedError) -> str:
     """The status for a project that can't be analyzed as it stands: what ``analyze`` would stop with."""
     text = CANT_ANALYZE.format(problem=str(error))
@@ -822,43 +776,13 @@ def _error_text(error: BaseException) -> str:
     return f"{type(error).__name__}: {detail}" if detail else type(error).__name__
 
 
-def _part_state(changes: Sequence[tuple[str, object]]) -> str:
-    if not changes:
-        return "current"
-    return "none" if list(changes) == [("none", None)] else "stale"
-
-
 def status_by_part(project: Project, *, label: Callable[[str], str] | None = None) -> AnalysisStatus:
-    """``status``, with each part's own state beside it (``AnalysisStatus``), from one reading of the records: what
-    the notebook's Analysis step lists under "Computed"."""
-    label = label or (lambda key: key)
-    if model_file(project) is None:
-        return AnalysisStatus(StepStatus("blocked", WAITING), {})
-    try:
-        ctx = _context(project, quiet=True)
-        parts = _parts(ctx, _crowd_options(project))
-    except ExpectedError as error:
-        return AnalysisStatus(StepStatus("stale", _cant_analyze(error)), {})
-    except (OSError, KeyError, ValueError, TypeError, EOFError) as error:
-        return AnalysisStatus(StepStatus("stale", UNREADABLE.format(error=_error_text(error))), {})
-    identities = _Identities()
-    found = {part.key: _changes(ctx, part, identities) for part in parts}
-    states = {key: _part_state(changes) for key, changes in found.items()}
-    if all(changes == [("none", None)] for changes in found.values()):
-        return AnalysisStatus(StepStatus("none", NOT_RUN), states)
-    stale = [change for changes in found.values() for change in changes]
-    if stale:
-        labelled = [(kind, [label(key) for key in detail] if kind in ("left out", "included", "groups") else detail)
-                    for kind, detail in stale]
-        return AnalysisStatus(StepStatus("stale", _status_text(labelled)), states)
-    ended = []
-    for part in parts:
-        with contextlib.suppress(Exception):
-            ended.append(datetime.fromisoformat(str(read_yaml(str(part.record))["ended"])))
-    when = time_of_day(max(ended)) if ended else ""
-    return AnalysisStatus(StepStatus("current", CURRENT.format(recordings=_count(len(ctx.keys), "recording"),
-                                                               groups=_count(len(ctx.group_names), "group"),
-                                                               when=when)), states)
+    """Analysis's status (``moseq2_common.up_to_date``), with each part's own state beside it, from one judgement:
+    what the notebook's Analysis step lists under "Computed". ``label`` names each recording in the text (its
+    session key when None)."""
+    walk = Walk(project, label)
+    judged = walk.step("analyze")
+    return AnalysisStatus(walk.status("analyze"), {name: state.state for name, state in judged.outputs.items()})
 
 
 # ------------------------------------------------------------------------------- results and figures
@@ -1028,12 +952,10 @@ def crowd_movie(project: Project, syllable: int) -> Path | None:
     record_file = folder.with_name(f"{CROWD_MOVIES}.yaml")
     if record_file.is_file():
         model = model_file(project)
-        try:
-            record = read_yaml(str(record_file))
-            entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
-        except Exception:  # noqa: BLE001 -- a record that can't be read can't vouch for the movies
+        if model is None:
             return None
-        entry = _entry_for(entries, project, model) if model is not None else None
-        if entry is None or not _Identities().unchanged(entry, model):
+        movies = Output(folder, "the crowd movies", "the crowd movies were rendered", plural=True,
+                        record_file=record_file, inputs=[Input(model, "fit-model", FIT_AGAIN)])
+        if Walk(project).output(movies, "analyze").state != "current":
             return None
     return found[0]

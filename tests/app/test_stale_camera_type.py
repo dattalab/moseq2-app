@@ -195,7 +195,8 @@ def run_pca_training(monkeypatch):
         write_session_labels(root, ["aggregate_results/session_1"])
         monkeypatch.chdir(root)
         widget = train_pca()
-        widget.start(dict(widget.saved))
+        # the session's extraction is a stand-in with no record, so Extract counts as out of date
+        widget.start(dict(widget.saved), even_if_out_of_date=True)
         assert widget.wait(60)["state"] == "finished", widget.problem
         (opts,) = trained
         return {key: list(getattr(opts, key) or []) for key in AZURE_FILTERS}, widget.lines

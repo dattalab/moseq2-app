@@ -2,7 +2,9 @@
 
 ``pca_project`` writes a project folder as extraction leaves it: a
 ``config.yaml`` at its defaults (``moseq2_extract.steps.generate_config``), one
-synthetic ``results.h5`` per session in ``aggregate_results/``, and a
+synthetic ``results.h5`` per session in ``aggregate_results/``, each with the
+record of an extraction run with the settings the project resolves for it now
+(``record_extraction``), so Extract reads up to date, and a
 ``moseq2-project.yaml`` listing them. Each extraction holds 200 frames of
 80 x 80 pixels with timestamps at 30 frames per second: a few poses, each held
 for a third to half a second before the next, with a little noise, so dask has
@@ -69,8 +71,33 @@ def set_exclude(project: Project, keys: Sequence[str]) -> None:
     write_config(data, str(project.config_file))
 
 
-def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: Sequence[str] = ()) -> Project:
-    """A project in ``folder`` holding the extractions of ``sessions`` and nothing PCA wrote."""
+def record_extraction(project: Project, key: str, h5: Path) -> Path:
+    """Give the extraction ``h5`` of session ``key`` the record of an extraction run with the settings ``project``
+    resolves for the recording now and its head/tail detection, as Extract writes it, so the judgement of whether
+    it is up to date (``moseq2_common.up_to_date``) finds it so. Returns ``h5``."""
+    from dataclasses import replace
+
+    from moseq2_common.project import settings_files
+    from moseq2_common.records import record_text, start_record
+    from moseq2_extract.project import head_tail_detection
+    from moseq2_extract.session_config import extract_settings, read_entries, recording_entry, recording_options
+
+    recording = Path(project.folder) / key
+    detection = head_tail_detection(project)
+    opts = recording_options(extract_settings(project.config_file),
+                             recording_entry(project, recording, read_entries(project)))
+    run = start_record("extract", replace(opts, flip_classifier=str(detection.path)), settings_files(project),
+                       project=project)
+    run.add_inputs([{"path": str(recording)}])
+    with h5py.File(h5, "a") as f:
+        f.attrs["provenance"] = record_text(run.finish({"files": [str(h5)]}))
+    return h5
+
+
+def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: Sequence[str] = (),
+                recorded: bool = True) -> Project:
+    """A project in ``folder`` holding the extractions of ``sessions`` and nothing PCA wrote; with ``recorded``,
+    each extraction carries its record (``record_extraction``)."""
     from moseq2_extract.steps import generate_config
 
     folder = Path(folder)
@@ -87,6 +114,9 @@ def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: 
                              for key, where, uuid, _ in sessions},
                 "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
                str(folder / "moseq2-project.yaml"))
+    if recorded:
+        for key, where, *_ in sessions:
+            record_extraction(project, key, folder / "aggregate_results" / where / "results.h5")
     return project
 
 

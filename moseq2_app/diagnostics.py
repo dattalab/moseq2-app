@@ -10,8 +10,11 @@ that is not left out has no extraction yet. A run holds the step's lock
 (``moseq2_common.project.step_lock``), so two at once in one project are
 refused. Asked to reuse what it saved (the GUI, which reads it on opening and
 whenever another GUI saves), it returns the last run's result without comparing
-or writing anything while that result is up to date: made from the extractions
-there are now, each unchanged since, and with the ``mouse_threshold`` set now.
+or writing anything while that result is up to date, as the judgement of whether
+each step's output is up to date finds it (``moseq2_common.up_to_date``, which
+reads the step as ``DECLARED_STEPS`` declares it): made from the extractions
+there are now, each unchanged since, covering every recording the project
+lists, with the ``mouse_threshold`` set now and every file it wrote there.
 
 The tests are in ``moseq2_app.roi.validation``: an outlier
 test across the recordings' mean scalars, and for each recording the share of
@@ -43,7 +46,6 @@ scikit-learn, which moseq2-extract does not depend on.
 from __future__ import annotations
 
 import math
-import os
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -279,39 +281,118 @@ def _check(project: Project, settings: Mapping | None) -> Diagnostics:
     return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=flagged_file)
 
 
-def _saved(project: Project, opts, extracted: Mapping[str, Path]) -> Diagnostics | None:
-    """What the last run saved, when it is up to date: its record names the extractions there are now, each
-    unchanged since, and the ``mouse_threshold`` of ``opts``, and every file it wrote is there. None
-    otherwise."""
-    from moseq2_common.records import read_record, unchanged
+#: Extraction diagnostics' status lines that are its own, in W43's form (Claude's drafts): what the last run found
+#: while it is up to date, and why it waits while no session is listed yet.
+DIAGNOSTICS_FLAGGED = "{n} of {total} recordings extracted unusually."
+DIAGNOSTICS_FINE = "Every recording extracted as expected."
+DIAGNOSTICS_WAITING_NONE = "Waiting for Extract, which hasn't been run yet. Run it first."
+#: Its reasons of its own (Claude's drafts, for John).
+NOT_COMPARED = "the comparison doesn't cover {names}"
+NO_LONGER_LISTED = "the comparison includes {names}, which the project no longer lists"
+UNFINISHED = "some of the comparison's files are missing"
+
+
+def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
+    """What the last run saved, as the judgement compares it (``moseq2_common.up_to_date.Output``): its list and
+    record against the extractions there are now, each unchanged since, the ``mouse_threshold`` of ``opts`` and
+    every file it wrote."""
+    from moseq2_common.records import read_record
+    from moseq2_common.up_to_date import Input, Output, Reason, Setting, listed
     from moseq2_common.yaml import read_yaml
 
     folder = Path(project.folder) / FOLDER
-    listed = folder / FLAGGED_FILE
+    flagged = folder / FLAGGED_FILE
     try:
-        record = read_record(listed)
-        data = read_yaml(str(listed))
-    except Exception:  # noqa: BLE001 -- nothing saved, or nothing readable: the recordings are compared again
+        data = read_yaml(str(flagged)) or {}
+    except Exception:  # noqa: BLE001 -- a list that can't be read compares nothing; the record says the rest
+        data = {}
+    recordings = dict(data.get("recordings") or {}) if isinstance(data, Mapping) else {}
+    listed_flags = dict(data.get("flagged") or {}) if isinstance(data, Mapping) else {}
+    try:
+        record = read_record(flagged)
+    except Exception:  # noqa: BLE001 -- no record: nothing records how it was made
+        record = None
+    if isinstance(record, Mapping) and record.get("step") != STEP:
+        record = None
+    clips = [resolve_path(project, item["clip"]) for item in listed_flags.values()
+             if isinstance(item, Mapping) and item.get("clip")]
+
+    def check(_record):
+        found = []
+        added = [key for key in extracted if key not in recordings]
+        gone = [key for key in recordings if key not in extracted]
+        if added:
+            found.append(Reason("added", ("added", tuple(added)),
+                                NOT_COMPARED.format(names=listed([walk.label(key) for key in added])), STEP))
+        if gone:
+            found.append(Reason("left out", ("no longer listed", tuple(gone)),
+                                NO_LONGER_LISTED.format(names=listed([walk.label(key) for key in gone])), STEP))
+        return found
+
+    return Output(
+        path=flagged, noun="the comparison", since="the recordings were compared", record=record,
+        files=[folder / f"{FIGURE}.png", folder / f"{FIGURE}.pdf", *clips], whose="Extraction diagnostics' settings",
+        inputs=[Input(h5, "extract", "{keys} {was} extracted again",
+                      gone=f"the extraction of {walk.label(key)} is gone", key=key)
+                for key, h5 in extracted.items() if key in recordings],
+        settings=[Setting("mouse_threshold", "`extract.mouse_threshold`", opts.mouse_threshold)],
+        unfinished=UNFINISHED, check=check)
+
+
+def _saved(project: Project, opts, extracted: Mapping[str, Path]) -> Diagnostics | None:
+    """What the last run saved, when it is up to date by its own record (``_comparison``); None otherwise."""
+    from moseq2_common.up_to_date import Walk
+    from moseq2_common.yaml import read_yaml
+
+    walk = Walk(project)
+    if walk.output(_comparison(project, walk, opts, extracted), STEP).state != "current":
         return None
-    if record.get("step") != STEP or (record.get("options") or {}).get("mouse_threshold") != opts.mouse_threshold:
-        return None
-    inputs = {os.path.abspath(entry.get("path", "")): entry for entry in record.get("inputs") or []}
-    paths = {os.path.abspath(h5) for h5 in extracted.values()}
-    if set(inputs) != paths or not all(unchanged(inputs[path], path) for path in paths):
-        return None
+    folder = Path(project.folder) / FOLDER
+    listed = folder / FLAGGED_FILE
+    data = read_yaml(str(listed))
     recordings, listed_flags = data.get("recordings") or {}, data.get("flagged") or {}
-    if set(recordings) != set(extracted):
-        return None
     values = {key: {name: math.nan if value is None else float(value) for name, value in recordings[key].items()}
               for key in extracted}
     flagged = [Flagged(key=key, reasons=list(item["reasons"]),
                        clip=resolve_path(project, item["clip"]) if item.get("clip") else None)
                for key, item in listed_flags.items()]
     figure = [folder / f"{FIGURE}.png", folder / f"{FIGURE}.pdf"]
-    if not all(path.is_file() for path in figure) or any(item.clip is not None and not item.clip.is_file()
-                                                         for item in flagged):
-        return None
     return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=listed)
+
+
+def _outputs(project: Project, walk) -> list:
+    """The judgement's view of the step (``DECLARED_STEPS``): what the last run saved, against the extractions
+    there are now. Waits while a session not left out has no extraction (W25), or none is listed yet."""
+    from moseq2_common.bookkeeping import BookkeepingError
+    from moseq2_common.up_to_date import Waits, waiting_for_extractions
+
+    try:
+        _, extracted = _extractions(project)
+    except UnfinishedExtractionsError as unfinished:
+        raise Waits(waiting_for_extractions(unfinished.keys)) from None
+    except BookkeepingError:
+        raise Waits(DIAGNOSTICS_WAITING_NONE) from None
+    return [_comparison(project, walk, _options(project), extracted)]
+
+
+def _found(project: Project, judged) -> str:
+    """The step's line while what it saved is up to date: how many recordings it flagged."""
+    from moseq2_common.yaml import read_yaml
+
+    data = read_yaml(str(Path(project.folder) / FOLDER / FLAGGED_FILE)) or {}
+    n, total = len(data.get("flagged") or {}), len(data.get("recordings") or {})
+    return DIAGNOSTICS_FLAGGED.format(n=n, total=total) if n else DIAGNOSTICS_FINE
+
+
+def _declared():
+    from moseq2_common.up_to_date import Step
+
+    return (Step(STEP, ("extract",), _outputs, current=_found),)
+
+
+#: Extraction diagnostics as the judgement of whether each step's output is up to date reads it
+#: (``moseq2_common.up_to_date``). It never asks before comparing: it is what shows the extractions as they are.
+DECLARED_STEPS = _declared()
 
 
 def _values(scalars, extracted: Mapping[str, Path], uuids: Mapping[str, str]) -> dict[str, dict[str, float]]:

@@ -46,8 +46,7 @@ from pca_projects import set_computing
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
-from moseq2_app.status import earlier_out_of_date
-
+from moseq2_common.project import earlier_out_of_date
 from moseq2_common.yaml import read_yaml, write_yaml
 
 #: What the model from before holds in these tests, where only whether it is kept matters.

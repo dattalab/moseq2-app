@@ -97,8 +97,8 @@ def model_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude
     """A project in ``folder`` as Scores and changepoints leaves it (module docstring); without ``scores`` or
     ``changepoints`` the project has not got that far.
 
-    Its scores were written without a Train PCA behind them, so Fit model counts Scores and changepoints as out
-    of date (``moseq2_app.status``) and asks whether to go ahead with them; a test that fits answers yes
+    Its scores were written with no record, so Fit model counts Scores and changepoints as out of date
+    (``moseq2_common.up_to_date``) and asks whether to go ahead with them; a test that fits answers yes
     (``even_if_out_of_date``, ``--even-if-out-of-date``)."""
     project = pca_project(folder, sessions, exclude=exclude)
     set_section(project, "model", FAST)

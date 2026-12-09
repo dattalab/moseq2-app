@@ -59,7 +59,6 @@ W44 = ("Fitting runs apart from this notebook: closing it or restarting its kern
        "step picks it up again when you run the cell.")
 #: Fit model waiting for Scores and changepoints (W43).
 WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. Run it first."
-WAITING_STALE = "Waiting for Scores and changepoints, which is out of date. Run it first."
 #: A time of day today as the GUI writes it (``moseq2_common.clock.time_of_day``).
 CLOCK = r"(1[0-2]|[1-9]):[0-5]\d [ap]m"
 #: What the status says while a fit runs, until its first round ends.
@@ -302,8 +301,8 @@ def test_stop_keeps_the_previous_model(tmp_path, in_folder, fits):
 
 
 def test_waits_for_scores_and_changepoints_until_there_are_some(tmp_path, in_folder):
-    """Fit model waits while there are no scores, its button off; once the scores are out of date, it still says it
-    waits, and its button stays on with a note naming what is out of date (decision 9)."""
+    """Fit model waits while there are no scores, its button off; once the scores are out of date, it says it has
+    not run, and its button stays on with a note naming what is out of date (decision 9)."""
     from moseq2_app.status import step_status
     from moseq2_common.project import OutOfDateEarlier
     from moseq2_pca.project import scores_and_changepoints, train_pca
@@ -320,15 +319,17 @@ def test_waits_for_scores_and_changepoints_until_there_are_some(tmp_path, in_fol
     widget.refresh()
     assert widget.status == {"state": "none", "text": "Not run yet.", "blocked": False}
 
-    # a recording left out makes Train PCA out of date, and Scores and changepoints waits for it
-    set_exclude(project, [SESSIONS[0][0]])
+    # a recording left out puts Train PCA and Scores and changepoints out of date, said once
+    key = SESSIONS[0][0]
+    set_exclude(project, [key])
     widget.refresh()
-    behind = "Scores and changepoints is out of date: it waits for Train PCA, which is out of date."
-    assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": False, "behind": behind}
+    behind = (f"Scores and changepoints is out of date: the scores include {key.split('/')[0]}, which Setup now "
+              "leaves out.")
+    assert widget.status == {"state": "none", "text": "Not run yet.", "blocked": False, "behind": behind}
     found = step_status(project, "fit-model")
-    assert (found.state, found.text) == ("blocked", WAITING_STALE)
+    assert (found.state, found.text) == ("none", "Not run yet.")
     assert found.earlier == OutOfDateEarlier("fit-model", "scores-and-changepoints",
-                                             why="it waits for Train PCA, which is out of date",
+                                             why=f"the scores include {key}, which Setup now leaves out",
                                              run_first=("train-pca", "scores-and-changepoints"))
 
 
@@ -566,8 +567,7 @@ def test_the_page_and_the_command_give_the_fit_the_same_settings(tmp_path, in_fo
 
 def test_a_stopped_fit_keeps_the_settings_typed_and_analysis_asks_about_the_model_from_before(  # noqa: F811
         tmp_path, in_folder, fake_slurm):
-    from moseq2_app.status import earlier_out_of_date
-    from moseq2_common.project import EarlierOutOfDate
+    from moseq2_common.project import EarlierOutOfDate, earlier_out_of_date
     from moseq2_model import project as model
     from moseq2_pca.project import scores_and_changepoints, train_pca
     from moseq2_viz import project as analysis
@@ -591,11 +591,13 @@ def test_a_stopped_fit_keeps_the_settings_typed_and_analysis_asks_about_the_mode
     # the saved settings the page shows are those typed, so its fields keep them
     assert (widget.saved["num_iter"], widget.saved["target_duration"]) == (70, 0.5)
     assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (70, 0.5)
-    changed = "its settings changed since it was fitted (target_duration, num_iter)"
-    assert widget.status == {"state": "stale", "text": f"Out of date: {changed}.", "blocked": False}
+    changed = (r"Fit model's settings changed since the model was fitted: `model\.target_duration` \S+ → 0\.5, "
+               r"`model\.num_iter` 3 → 70")
+    assert (widget.status["state"], widget.status["blocked"]) == ("stale", False)
+    assert re.fullmatch(rf"Out of date: {changed}\.", widget.status["text"]), widget.status
     # Analysis offers to go ahead with the model from before (decision 9)
     found = earlier_out_of_date(project, "analyze")
-    assert found.note == f"Fit model is out of date: {changed}."
+    assert re.fullmatch(rf"Fit model is out of date: {changed}\.", found.note), found.note
     with pytest.raises(EarlierOutOfDate):
         analysis.analyze(project)
 

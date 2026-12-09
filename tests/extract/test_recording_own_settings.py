@@ -317,5 +317,6 @@ def test_train_pca_gets_one_frame_size_after_an_arena_save_and_a_crop_change(pro
 
     monkeypatch.setattr(wrappers, "check_frame_shapes", check_then_stop)
     with pytest.raises(Checked):
-        pca.train_pca(project, replace_existing=True)
+        # extracted without the head/tail classifier config.yaml names, so Extract counts as out of date
+        pca.train_pca(project, replace_existing=True, even_if_out_of_date=True)
     assert shapes == [(100, 100), (100, 100)]

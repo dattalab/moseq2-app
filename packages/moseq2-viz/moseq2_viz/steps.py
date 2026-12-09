@@ -36,8 +36,8 @@ labelled.
   Analysis step draws in the page, and each figure is drawn at the page's width
   in the page's colors.
 - ``make_crowd_movies`` renders a crowd movie of each syllable, most used first,
-  each written and reported as it is done; ``crowd_movies_out_of_date`` says why a
-  folder of them cannot be reused, and ``rerender_message`` says so.
+  each written and reported as it is done; ``NOT_COMPARED`` names the settings
+  that say how they are rendered rather than what a movie shows.
 - ``plot_scalar_summary``, ``plot_group_position_heatmaps``,
   ``plot_verbose_position_heatmaps``, ``plot_transition_graph`` and ``plot_stats``
   draw the figures of 1.x's plotting commands.
@@ -65,7 +65,6 @@ progress goes through ``moseq2_common.report``.
 
 from __future__ import annotations
 
-import io
 import json
 import math
 import os
@@ -80,18 +79,17 @@ from moseq2_common import report
 from moseq2_common.bookkeeping import DEFAULT_GROUP, SESSION_ADVICE, recording_order
 from moseq2_common.figures import save_figure
 from moseq2_common.h5 import extraction_labels
-from moseq2_common.records import (InputError, Record, atomic_output, atomic_outputs, check_inputs, read_record,
-                                   record_text, sidecar_path, start_record, unchanged, write_record)
-from moseq2_common.yaml import read_yaml
+from moseq2_common.records import (InputError, Record, atomic_output, atomic_outputs, check_inputs, record_text,
+                                   sidecar_path, start_record, write_record)
 from moseq2_viz.options import (CrowdMovieOptions, HeatmapOptions, ScalarSummaryOptions, StatsPlotOptions,
                                 TransitionGraphOptions)
 
 __all__ = ["CHANGEPOINTS_ADVICE", "FINGERPRINT", "FINGERPRINT_CAPTION", "FINGERPRINT_PANELS", "GROUP_COLORS",
            "MODEL_ADVICE", "SCORES_ADVICE", "STATISTICS", "TIMESTAMPS_LEFT_OUT", "TIMESTAMPS_LEFT_OUT_FIX",
-           "CrowdMoviesResult", "FiguresResult", "MakeDfResult", "TransitionsResult", "crowd_movies_out_of_date",
-           "dendrogram", "fingerprint_data", "fingerprints", "group_file_names", "make_crowd_movies", "make_df",
+           "NOT_COMPARED", "CrowdMoviesResult", "FiguresResult", "MakeDfResult", "TransitionsResult", "dendrogram",
+           "fingerprint_data", "fingerprints", "group_file_names", "make_crowd_movies", "make_df",
            "plot_group_position_heatmaps", "plot_scalar_summary", "plot_stats", "plot_transition_graph",
-           "plot_verbose_position_heatmaps", "recordings", "rerender_message", "transition_matrices", "tree_data"]
+           "plot_verbose_position_heatmaps", "recordings", "transition_matrices", "tree_data"]
 
 #: What to do about each kind of file an analysis step reads, when it is unusable.
 MODEL_ADVICE = ("Fit the model again (`moseq2 fit-model`, or the notebook's Fit model step), or give the path of "
@@ -669,76 +667,6 @@ def make_crowd_movies(model_file: str | os.PathLike, extractions: Sequence[str |
 
 #: Crowd-movie settings that say how the movies are rendered or which syllables get one, not what a movie shows.
 NOT_COMPARED = ("processes", "progress_bar", "max_syllable", "n_explained", "specific_syllable")
-
-
-def _as_recorded(values: Mapping) -> dict:
-    """``values`` as a record holds them once read back (tuples as lists)."""
-    return read_yaml(io.StringIO(record_text(dict(values)))) or {}
-
-
-def compared_settings(opts: CrowdMovieOptions) -> dict:
-    """The settings of ``opts`` that decide what a crowd movie shows, as a record holds them."""
-    return {name: value for name, value in _as_recorded(opts.as_dict()).items() if name not in NOT_COMPARED}
-
-
-def _recorded(entries: Sequence[Mapping], path: str | os.PathLike) -> Mapping | None:
-    """The entry of a record's inputs for the file at ``path``: the one recorded at that path, else the one whose
-    path in its project (``relative_path``) ``path`` ends with, as in a project copied or moved since."""
-    absolute = os.path.abspath(path)
-    for entry in entries:
-        if entry.get("path") == absolute:
-            return entry
-    posix = Path(absolute).as_posix()
-    for entry in entries:
-        relative = entry.get("relative_path")
-        if relative and posix.endswith(f"/{relative}"):
-            return entry
-    return None
-
-
-def crowd_movies_out_of_date(output_dir: str | os.PathLike, model_file: str | os.PathLike,
-                             extractions: Sequence[str | os.PathLike], scores_file: str | os.PathLike,
-                             opts: CrowdMovieOptions, *, groups: Mapping[str, str] | None = None) -> list[str]:
-    """Why the crowd movies in ``output_dir`` cannot be reused for ``model_file``, ``extractions``, ``scores_file``
-    and ``opts``; an empty list when they can.
-
-    The folder's record (``crowd_movies.yaml`` beside it) names what the movies were rendered from: the model with
-    the run that fit it, the scores, the extractions and the settings. A file is matched by its path, or by its
-    path in the project for a project copied or moved since, and then by the run that wrote it or its content
-    (``unchanged``), never by file time. The groups count only when the movies are rendered per group
-    (``separate_by: groups``), against the record's ``movie_groups``.
-    """
-    try:
-        record = read_record(output_dir)
-    except FileNotFoundError:
-        return ["there is no record of what they were rendered from"]
-    entries = [entry for entry in record.get("inputs") or [] if isinstance(entry, Mapping)]
-    reasons = []
-    model, scores = _recorded(entries, model_file), _recorded(entries, scores_file)
-    if model is None or not unchanged(model, model_file):
-        reasons.append("the model changed since they were made")
-    if scores is None or not unchanged(scores, scores_file):
-        reasons.append("the PC scores changed since they were made")
-    recorded, current = record.get("options") or {}, compared_settings(opts)
-    changed = sorted(name for name in set(recorded) | set(current)
-                     if name not in NOT_COMPARED and recorded.get(name) != current.get(name))
-    if changed:
-        reasons.append(f"the crowd_movies settings changed: {', '.join(changed)}")
-    sessions = [(_recorded(entries, h5), h5) for h5 in extractions]
-    others = [entry for entry in entries if entry is not model and entry is not scores]
-    if any(entry is None or not unchanged(entry, h5) for entry, h5 in sessions) \
-            or sorted(map(id, others)) != sorted(id(entry) for entry, _ in sessions):
-        reasons.append("the sessions changed")
-    elif opts.separate_by == "groups":
-        now = {entry["uuid"]: entry["group"] for entry in recordings(extractions, None, groups)["files"]}
-        if (record.get("notes") or {}).get("movie_groups") != now:
-            reasons.append("the groups changed")
-    return reasons
-
-
-def rerender_message(output_dir: str | os.PathLike, reasons: list[str]) -> str:
-    """What is said before the crowd movies in ``output_dir`` are rendered again, for ``reasons``."""
-    return f"Rendering the crowd movies in {str(output_dir).rstrip(os.sep + '/')} again: {'; '.join(reasons)}."
 
 
 # ------------------------------------------------------------------------------- 1.x's plotting commands
