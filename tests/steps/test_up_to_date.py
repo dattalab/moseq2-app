@@ -311,7 +311,8 @@ def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
                                          ("scores-and-changepoints", "Scores and changepoints")])
 def test_a_step_running_puts_the_steps_after_it_out_of_date_and_they_ask(chain, step, title):
     after = CHAIN[CHAIN.index(step) + 1:]
-    with step_lock(chain, step):
+    # where the run started is said, not detected: a test before this one may have left an IPython shell
+    with step_lock(chain, step, where="script"):
         rows = _rows(chain)
     running = "3 extracted." if step == "extract" else "Running: started {T} in a Python script."
     _check(rows, {step: ("running", running, None)})
