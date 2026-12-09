@@ -24,6 +24,7 @@ import pytest
 from click.testing import CliRunner
 
 import moseq2_pca.util as util
+from pca_projects import record_extractions
 from reporting import CollectingReporter
 
 from moseq2_common.project import Project
@@ -73,6 +74,7 @@ def root(tmp_path, monkeypatch):
                              for key, folder, uuid, _ in SESSIONS},
                 "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
                str(root / "moseq2-project.yaml"))
+    record_extractions(Project.at(root))
     return root
 
 

@@ -32,6 +32,7 @@ import moseq2_pca.helpers.wrappers as wrappers
 import moseq2_pca.util as util
 from moseq2_pca.options import TrainPCAComputing, TrainPCAOptions, dask_settings
 from moseq2_pca.util import write_yaml
+from pca_projects import record_extractions
 
 FRAMES = 200
 SESSIONS = 3
@@ -203,6 +204,7 @@ def test_the_project_step_gets_the_same_check(tmp_path, sessions, workers_have):
     from configs import write_bookkeeping
 
     write_bookkeeping(tmp_path, sorted(path.relative_to(tmp_path) for path in sessions.iterdir()))
+    record_extractions(Project.at(tmp_path))
     with pytest.warns(Warning) as record, pytest.raises(ReachedDask):
         train_pca(Project.at(tmp_path))
     message = "\n".join(str(w.message) for w in record if "the dask workers have" in str(w.message))

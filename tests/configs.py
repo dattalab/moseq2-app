@@ -91,14 +91,22 @@ def write_bookkeeping(project, session_files=(), **pca) -> None:
 
 def write_session_labels(project, session_files=()) -> None:
     """For each folder in ``session_files`` (as ``write_bookkeeping`` takes them), an extraction file holding
-    only the session's uuid (``uuid-<i>``), for tests whose PCA work is replaced but whose steps read the
-    project's sessions."""
+    only the session's uuid (``uuid-<i>``) and the record Extract writes (``pca_projects.record_extraction``, with
+    the settings the project resolves now), for tests whose PCA work is replaced but whose steps read the
+    project's sessions. A 1.5.0 ``config.yaml``, which every step refuses before reading an extraction, leaves
+    the extractions without a record."""
+    import contextlib
     from pathlib import Path
 
     import h5py
+
+    from moseq2_common.project import OldProjectError, Project
+    from pca_projects import record_extraction
 
     for i, path in enumerate(session_files):
         folder = Path(project) / path
         folder.mkdir(parents=True, exist_ok=True)
         with h5py.File(folder / "results.h5", "a") as f:
             f["metadata/uuid"] = f"uuid-{i}"
+        with contextlib.suppress(OldProjectError):
+            record_extraction(Project.at(project), f"session_{i}/depth.avi", folder / "results.h5")

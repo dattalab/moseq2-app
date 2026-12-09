@@ -15,6 +15,9 @@ import numpy as np
 import pytest
 
 import moseq2_pca.util as util
+from pca_projects import record_extractions
+
+from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
 
 SESSIONS = (("cohort/xerus/depth.avi", "cohort_xerus", "uuid-x"), ("cohort/yak/depth.avi", "cohort_yak", "uuid-y"))
@@ -45,6 +48,7 @@ def project(tmp_path, monkeypatch):
             f["metadata/acquisition/SessionName"] = key.split("/")[1]
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid in SESSIONS}}, str(root / "moseq2-project.yaml"))
+    record_extractions(Project.at(root))
     return root
 
 
