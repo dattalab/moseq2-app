@@ -233,19 +233,68 @@ def test_a_recording_left_out_is_said_once_by_each_step(chain):
     })
 
 
-def test_a_recording_added_and_extracted_puts_each_step_after_extract_out_of_date(chain):
+def _analysis_written(monkeypatch) -> None:
+    """Make ``moseq2_viz.project.analyze`` write each part's files, empty, with the record the part writes, in place
+    of computing it: the small project's extractions hold no scalars to analyze."""
+    import dataclasses
+
+    from moseq2_common.records import record_text
+    from moseq2_viz import project as analysis
+
+    def write(part, record):
+        for path in map(Path, part.outputs):
+            if path.suffix:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+        Path(part.record).write_text(record_text(record.finish({"files": [str(path) for path in part.outputs]})))
+
+    real = analysis._parts
+    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [
+        dataclasses.replace(part, run=lambda record, part=part: write(part, record)) for part in real(ctx, crowd)])
+
+
+def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, monkeypatch):
+    """A recording Setup includes that the PCA wasn't trained on leaves Train PCA up to date, saying so in a note no
+    step after it repeats: Scores and changepoints computes the recording's scores with the PCA as it is, then a
+    refit covers it, and Analysis runs on that model, each without a question."""
+    from moseq2_common.up_to_date import judge
+    from moseq2_model import project as model
+    from moseq2_pca import project as pca
+    from moseq2_viz import project as analysis
+
     _add_session(chain, extracted=True)
-    pca_reason = (f"the PCA doesn't cover {W} (Scores and changepoints can still compute its scores with the PCA "
-                  "as it is)")
+    note = f"The PCA was trained without {W}; Scores and changepoints computes its scores with the PCA as it is."
+    trained = ("current", f"Up to date: trained on 3 of the 4 included recordings, {{T}}. {note}", None)
     scores_reason = f"the scores don't cover {W}"
     _check(_rows(chain), {
         "extract": ("current", "4 extracted.", None),
-        "train-pca": ("stale", f"Out of date: {pca_reason}.", None),
-        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.",
-                                    f"Train PCA is out of date: {pca_reason}."),
+        "train-pca": trained,
+        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.", None),
         "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out).",
                       f"Scores and changepoints is out of date: {scores_reason}."),
     })
+
+    pca.scores_and_changepoints(chain, replace_existing=True, reporter=CollectingReporter())
+    _check(_rows(chain), {
+        "train-pca": trained,
+        "scores-and-changepoints": ("current", "Up to date: computed for all 4 included recordings, {T}.", None),
+        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out); Scores and "
+                               "changepoints ran again since the model was fitted ({T}).", None),
+    })
+
+    model.fit_model(chain, reporter=CollectingReporter())
+    _check(_rows(chain), {
+        "train-pca": trained,
+        "fit-model": ("current", "Up to date: fitted to all 4 included recordings, {T}.", None),
+    })
+
+    _analysis_written(monkeypatch)
+    analysis.analyze(chain, reporter=CollectingReporter())
+    judged = judge(chain, "analyze")
+    assert (judged.state, judged.reasons, judged.earlier) == ("current", (), None)
+    assert set(analysis.status_by_part(chain).parts.values()) == {"current"}
 
 
 def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):

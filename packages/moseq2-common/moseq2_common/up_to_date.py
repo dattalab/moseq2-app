@@ -40,6 +40,13 @@ step whose package is not installed is left out of the chain, so a script that
 installs only one package gets the same judgement as the notebook and the
 command line for the steps it has.
 
+A step can say a note beside its state (``Judged.notes``): a recording Setup
+includes that the PCA wasn't trained on leaves Train PCA up to date, since
+Scores and changepoints computes that recording's scores with the PCA as it is,
+and Train PCA's status line says so. A note is the step's own and never reaches
+the steps after it; each of them says for itself whether it covers the
+recording.
+
 An output with no record was not made by the project's steps; it is out of date,
 and nothing more is read from it. Setup, the Arena tool and Assign groups write
 settings, not outputs: their settings are what the records are compared against.
@@ -256,6 +263,9 @@ class Output:
     recordings: Sequence[str] | None = None
     #: What a reason adds after the recordings it does not cover ("{it}" the recordings).
     added_note: str = ""
+    #: A note said in place of that reason, leaving the output up to date ("{keys}" the recordings, "{its}" their
+    #: possessive): its own, never reaching the steps after it. "" to say the recordings as a reason.
+    added_as_note: str = ""
     #: Each recording's group now, by session key, when the groups change it; None when they don't.
     groups: Mapping[str, str] | None = None
     #: What a reason says when a file it is made of is missing or an input of the same step was made after it.
@@ -275,6 +285,8 @@ class OutputState:
     state: str
     reasons: tuple[Reason, ...] = ()
     record: Mapping | None = None
+    #: What it notes without being out of date for it (``Output.added_as_note``).
+    notes: tuple[Reason, ...] = ()
 
 
 class Waits(Exception):
@@ -338,6 +350,9 @@ class Judged:
     earlier: OutOfDateEarlier | None = None
     #: Its status line, when it is the declaration's or ``Waits``' own.
     line: str = ""
+    #: What its outputs note without being out of date for it, said after its status line, never by the steps
+    #: after it (module docstring).
+    notes: tuple[Reason, ...] = ()
 
     @property
     def title(self) -> str:
@@ -470,13 +485,14 @@ class Walk:
             return OutputState("stale" if reasons else "current", tuple(reasons), record)
         if any(not Path(path).exists() for path in output.files):
             reasons.append(Reason("unfinished", ("unfinished", step), output.unfinished, step, output.name or None))
-        added = self._recordings(output, record, step, reasons)
+        notes = []
+        added = self._recordings(output, record, step, reasons, notes)
         self._inputs(output, record, step, added, reasons)
         self._settings(output, record, step, reasons)
         self._groups(output, record, step, reasons)
-        return OutputState("stale" if reasons else "current", tuple(reasons), record)
+        return OutputState("stale" if reasons else "current", tuple(reasons), record, tuple(notes))
 
-    def _recordings(self, output: Output, record: Mapping, step: str, reasons: list) -> list[str]:
+    def _recordings(self, output: Output, record: Mapping, step: str, reasons: list, notes: list) -> list[str]:
         if output.recordings is None:
             return []
         recorded = [str(key) for key in (record.get("notes") or {}).get("sessions") or []]
@@ -487,7 +503,10 @@ class Walk:
             names = [self.label(key) for key in gone]
             reasons.append(Reason("left out", ("left out", tuple(gone)), LEFT_OUT.format(
                 noun=output.noun, include="include" if output.plural else "includes", keys=listed(names)), step))
-        if added:
+        if added and output.added_as_note:
+            notes.append(Reason("added", ("added", tuple(added)), output.added_as_note.format(
+                keys=listed([self.label(key) for key in added]), its="its" if len(added) == 1 else "their"), step))
+        elif added:
             names = [self.label(key) for key in added]
             note = output.added_note.format(it="it" if len(added) == 1 else "them",
                                             its="its" if len(added) == 1 else "their")
@@ -610,8 +629,9 @@ class Walk:
         found = None
         if state in ("none", "stale"):
             found = self._earlier(key, earlier)
+        notes = _once(note for output in states.values() for note in output.notes)
         return Judged(step=key, state=state, has_output=has_output, own=own, reasons=reasons, outputs=states,
-                      waiting=waiting, running=running, earlier=found, line=line)
+                      waiting=waiting, running=running, earlier=found, line=line, notes=notes)
 
     def _earlier(self, key: str, earlier: Sequence[tuple[str, Judged]]) -> OutOfDateEarlier | None:
         """The step ``key`` runs on that is out of date or running, the latest in the pipeline, with every reason
@@ -657,8 +677,10 @@ class Walk:
         if judged.state == "none":
             return NOT_RUN
         if judged.state == "stale":
-            return OUT_OF_DATE.format(reasons="; ".join(reason.text for reason in judged.reasons))
-        return declared.current(self.project, judged) if declared.current is not None else "Up to date."
+            line = OUT_OF_DATE.format(reasons="; ".join(reason.text for reason in judged.reasons))
+        else:
+            line = declared.current(self.project, judged) if declared.current is not None else "Up to date."
+        return " ".join([line, *(note.text for note in judged.notes)])
 
 
 def _once(reasons: Iterable[Reason]) -> tuple[Reason, ...]:
