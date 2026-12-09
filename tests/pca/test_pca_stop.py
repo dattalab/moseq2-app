@@ -68,7 +68,8 @@ def _leftovers(project) -> list[str]:
 
 
 def test_stopping_training_keeps_the_pca_from_before_and_the_settings_typed(project):
-    from moseq2_pca.project import status, train_pca
+    from moseq2_common.up_to_date import step_status
+    from moseq2_pca.project import train_pca
 
     train_pca(project)
     components = Path(project.folder) / "_pca" / "pca.h5"
@@ -82,8 +83,10 @@ def test_stopping_training_keeps_the_pca_from_before_and_the_settings_typed(proj
     assert _made(components) == made
     assert _config(project) == _typed(config, {"rank": 5, "missing_data": True}, {"cores": 2}, "train-pca")
     assert _leftovers(project) == []
-    # the PCA from before was trained without the missing-data setting now saved
-    assert status(project, "train-pca").text == "Out of date: its settings changed since it was trained (missing_data)."
+    # the PCA from before was trained without the settings now saved
+    assert step_status(project, "train-pca").text == (
+        "Out of date: Train PCA's settings changed since the PCA was trained: `pca.missing_data` false → true, "
+        "`pca.rank` 25 → 5.")
     assert not any(line.startswith("Training interrupted.") for line in reporter.statuses)  # before dask started
 
 
@@ -166,7 +169,8 @@ def test_stopping_the_scores_keeps_the_scores_and_changepoints_from_before_and_t
 
 
 def test_stopping_while_finding_changepoints_keeps_the_new_scores_and_the_changepoints_from_before(project):
-    from moseq2_pca.project import scores_and_changepoints, status
+    from moseq2_common.up_to_date import step_status
+    from moseq2_pca.project import scores_and_changepoints
 
     scores, changepoints = _scored(project)
     made_scores, made_changepoints = _made(scores), _made(changepoints)
@@ -181,4 +185,8 @@ def test_stopping_while_finding_changepoints_keeps_the_new_scores_and_the_change
     assert _config(project) == _typed(config, {"threshold": 0.8, "chunk_size": 100}, {"cores": 2},
                                       "scores-and-changepoints")
     assert _leftovers(project) == []
-    assert status(project, "scores-and-changepoints").state == "current"
+    # the changepoints from before were found from the scores from before, with the threshold from before
+    found = step_status(project, "scores-and-changepoints")
+    assert (found.state, found.text) == (
+        "stale", "Out of date: a run stopped after computing the scores, before finding the changepoints; Scores and "
+                 "changepoints' settings changed since the changepoints were found: `pca.threshold` 0.5 → 0.8.")

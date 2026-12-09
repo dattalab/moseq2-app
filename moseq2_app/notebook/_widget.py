@@ -20,7 +20,7 @@ stays usable while it runs. ``stop`` asks the work to stop at its next chunk;
 ``{"state", "where", "items", "finished_at"}``, ``state`` one of ``idle``,
 ``running``, ``finished``, ``failed``, ``stopped``.
 
-A step that runs on an earlier step (``moseq2_app.status.EARLIER``) keeps its
+A step that runs on an earlier step (``moseq2_common.up_to_date``) keeps its
 button live while that step is out of date or running, rather than one that has
 never run, and its status (``_status_of``) carries ``behind``, the note naming
 it, which the page shows beside the button. Pressing the button starts the run,
@@ -320,11 +320,10 @@ class RunningStep(StepWidget):
     # ---- going ahead while the step before is out of date (module docstring)
     def _status_of(self, found: StepStatus) -> dict:
         """The ``status`` trait for the step's status ``found``: its state and text; ``blocked``, which keeps the
-        button from being pressed, only while it waits for a step that has never run; ``behind`` while the step
+        button from being pressed, only while it waits (there is nothing to run on); ``behind`` while the step
         before is out of date or running; ``question`` while "go ahead anyway?" is open, which closes once the
         step before no longer is."""
-        waits = found.state == "blocked" and found.earlier is None
-        shown = {"state": found.state, "text": found.text, "blocked": waits}
+        shown = {"state": found.state, "text": found.text, "blocked": found.state == "blocked"}
         if found.earlier is None:
             self._asking = None
             return shown

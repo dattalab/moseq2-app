@@ -5,10 +5,12 @@ an output that already exists (with ``overwrite_pca_*`` off) before they print
 anything: the command line asks on a terminal, the notebook's button is the
 answer. The stops that print nothing come before that question, in the notebook
 and on the command line alike: a project whose ``moseq2-project.yaml`` lists no
-sessions yet or cannot be read; and, for the scores, components trained with
-another value of a setting the ``pca`` section of ``config.yaml`` sets. The
-person is not asked a question the step cannot act on, and answering "n" cannot
-hide the problem.
+sessions yet or cannot be read, and components that cannot be read. The person
+is not asked a question the step cannot act on, and answering "n" cannot hide
+the problem. The project's components trained with another value of a setting
+the ``pca`` section of ``config.yaml`` sets are not a stop: Train PCA is out of
+date, and Scores and changepoints asks whether to go ahead with the PCA as
+trained (decision 9), before it asks whether to overwrite.
 """
 
 from __future__ import annotations
@@ -139,9 +141,14 @@ def test_the_command_line_stops_on_the_sessions_as_before(root, step, bookkeepin
 
 @pytest.fixture
 def trained(root):
-    """``root`` with two sessions listed and components trained with config.yaml's settings, recorded in
-    ``moseq2-project.yaml``; config.yaml's ``max_height`` then set to another value."""
+    """``root`` with two sessions listed and components trained with config.yaml's settings, with the record of
+    that run, recorded in ``moseq2-project.yaml``; config.yaml's ``max_height`` then set to another value."""
+    from moseq2_common.options import setting_fields
+    from moseq2_common.records import start_record, write_record
+    from moseq2_pca.options import TrainPCAOptions
+
     rng = np.random.default_rng(0)
+    extractions = []
     for key, folder, uuid, start in SESSIONS:
         path = root / "aggregate_results" / folder
         path.mkdir(parents=True)
@@ -151,48 +158,54 @@ def trained(root):
             f["metadata/uuid"] = uuid
             f["metadata/acquisition/SessionName"] = key.split("/")[1]
             f["metadata/acquisition/StartTime"] = start
+        extractions.append(path / "results.h5")
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS},
                 "pca": {"components": "_pca/pca.h5"}},
                str(root / "moseq2-project.yaml"))
     config = read_yaml(str(root / "config.yaml"))
-    (root / "_pca" / "pca.h5").unlink()
-    with h5py.File(root / "_pca" / "pca.h5", "w") as f:
+    components = root / "_pca" / "pca.h5"
+    components.unlink()
+    with h5py.File(components, "w") as f:
         f["components"] = np.zeros((10, 6400))
         write_trained_settings(f, {key: config["pca"][key] for key in TRAINED_SETTINGS})
+    fields = setting_fields(TrainPCAOptions)
+    opts = TrainPCAOptions.resolve(config={key: value for key, value in config["pca"].items() if key in fields})
+    write_record(components, start_record("train-pca", opts, extractions, project=Project.at(root)).finish(
+        {"files": [str(components)]}))
     assert config["pca"]["max_height"] == 120
     config["pca"]["max_height"] = 100
     write_yaml(config, str(root / "config.yaml"))
     return root
 
 
-def trained_settings_stop(root) -> str:
-    return (f"The PCA components in {root / '_pca' / 'pca.h5'} were trained with max_height 120, but the pca "
-            f"section of {root / 'config.yaml'} sets 100. Scores and changepoints must use the trained value: set "
-            f"max_height back to 120 in {root / 'config.yaml'}, or train PCA again with these settings.")
+#: Why Train PCA is out of date in ``trained``, as the question names it.
+TRAINED_AGAIN = "Train PCA's settings changed since the PCA was trained: `pca.max_height` 120 → 100"
 
 
-def test_the_notebook_stops_on_changed_trained_settings_before_asking(trained, monkeypatch, capsys):
+def test_the_notebook_asks_about_changed_trained_settings_before_whether_to_overwrite(trained, monkeypatch,
+                                                                                       capsys):
     components = (trained / "_pca" / "pca.h5").read_bytes()
     monkeypatch.setattr("builtins.input", asked)
     capsys.readouterr()
 
     widget = pressed(trained, "scores-and-changepoints")
 
-    assert widget.run["state"] == "failed"
-    assert widget.problem["title"] == trained_settings_stop(trained)
+    assert widget.run["state"] == "idle"
+    assert widget.status["question"]["title"].startswith("Train PCA is out of date: ")
+    assert TRAINED_AGAIN in widget.status["question"]["title"]
     assert capsys.readouterr().out == ""
     assert (trained / "_pca" / "pca_scores.h5").read_bytes() == EARLIER
     assert (trained / "_pca" / "pca.h5").read_bytes() == components
 
 
-def test_the_command_line_stops_on_changed_trained_settings_before_asking(trained, monkeypatch):
-    monkeypatch.setattr("moseq2_app.cli.on_a_terminal", lambda: True)
-
-    result = command_line(trained, "scores-and-changepoints", input="y\n")
+def test_the_command_line_says_to_go_ahead_or_train_again_on_changed_trained_settings(trained):
+    result = command_line(trained, "scores-and-changepoints")
 
     assert result.exit_code == 1, result.output
-    assert result.stderr == f"Error: {trained_settings_stop(trained)}\n"
+    assert result.stderr.startswith("Error: Train PCA is out of date: "), result.stderr
+    assert TRAINED_AGAIN in result.stderr
+    assert "`--even-if-out-of-date`" in result.stderr
     assert (trained / "_pca" / "pca_scores.h5").read_bytes() == EARLIER
 
 

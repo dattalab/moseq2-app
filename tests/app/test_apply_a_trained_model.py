@@ -23,6 +23,7 @@ recordings with it.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,8 +53,6 @@ W54_FIX = ("find `pca.h5` in the `_pca` folder of the project the model was fitt
 #: What to do about a file that is not a usable model (W55).
 W55_FIX = ("set Model in Setup to the `models/model.p` of the project it was fitted in (`moseq2 setup "
            "--trained-model PATH`), or refit that project with this version.")
-#: Fit model waiting for Scores and changepoints (W43).
-WAITING_STALE = "Waiting for Scores and changepoints, which is out of date. Run it first."
 
 
 @pytest.fixture(scope="module")
@@ -204,7 +203,9 @@ def test_the_pcas_trained_settings_are_written_so_scores_run(tmp_path, fitted):
         result = pca.scores_and_changepoints(project, reporter=reporter)
     with h5py.File(result.scores_file, "r") as f:
         assert sorted(f["scores"]) == ["uuid-ant", "uuid-bee"]
-    assert pca.status(project, "scores-and-changepoints").state == "current"
+    from moseq2_app.status import step_status
+
+    assert step_status(project, "scores-and-changepoints").state == "current"
 
 
 def test_a_different_crop_size_stops_with_the_fix(tmp_path, fitted):
@@ -422,15 +423,16 @@ def test_switching_back_makes_pca_and_fit_out_of_date(tmp_path, fitted):
     # and so does going back to learning the syllables
     name_model(project, None)
 
+    from moseq2_common.up_to_date import judge
+
     source = Path(fitted.folder)
-    assert step_status(project, "train-pca") == StepStatus(
-        "stale", f"Out of date: it's the PCA from {source}, and Setup now says to learn syllables from these "
-                 "recordings.")
-    assert model.status(project) == StepStatus(
-        "stale", f"Out of date: these recordings were labelled with the model from {source}, and Setup now says to "
-                 "learn syllables from them.")
+    adopted = f"the PCA is the one from {source}, and Setup now says to learn syllables from these recordings"
+    assert step_status(project, "train-pca") == StepStatus("stale", f"Out of date: {adopted}.")
+    labelled = (f"these recordings were labelled with the model from {source}, and Setup now says to learn "
+                "syllables from them")
+    assert [reason.text for reason in judge(project, "fit-model").own] == [labelled]
     fit = step_status(project, "fit-model")
-    assert (fit.state, fit.text) == ("blocked", WAITING_STALE)
+    assert (fit.state, fit.text) == ("stale", f"Out of date: {labelled}; {adopted}.")
     # with scores to go ahead on (decision 9)
     assert fit.earlier.earlier == "scores-and-changepoints"
 
@@ -472,8 +474,11 @@ def test_going_back_to_learning_puts_back_the_pca_settings_the_copy_wrote(tmp_pa
     assert _config(project)["pca"] == {**before, "max_height": 90}
 
     name_model(project, model_file(fitted))
-    assert step_status(project, "train-pca") == StepStatus(
-        "stale", "Out of date: its settings changed since it was copied (gaussfilter_time, min_height, max_height).")
+    found = step_status(project, "train-pca")
+    assert found.state == "stale"
+    assert found.text.startswith("Out of date: Train PCA's settings changed since the PCA was copied: "), found.text
+    assert sorted(re.findall(r"`pca\.(\w+)`", found.text)) == ["gaussfilter_time", "max_height", "min_height"]
+    assert f"`pca.max_height` {trained['max_height']} → 90" in found.text
 
 
 def test_moseq2_setup_takes_the_trained_model_flags(tmp_path, fitted, monkeypatch):

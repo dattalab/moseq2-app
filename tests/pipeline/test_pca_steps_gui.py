@@ -17,6 +17,7 @@ that made it.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -178,13 +179,13 @@ def test_train_pca_is_out_of_date_once_a_recording_is_left_out(tmp_path, in_fold
     widget = _open(project, in_folder, "train_pca")
 
     assert widget.status == {"state": "stale", "blocked": False,
-                             "text": "Out of date: yak was left out after it was trained."}
+                             "text": "Out of date: the PCA includes yak, which Setup now leaves out."}
 
 
-def test_scores_wait_for_an_out_of_date_train_pca_and_go_ahead_when_told(tmp_path, in_folder):
-    """Train PCA out of date: Scores and changepoints says it waits, and its button stays on with a note naming
-    what is out of date. Pressed, it asks before any work; Cancel closes the question, and Go ahead anyway computes
-    the scores with the components as they are (decision 9)."""
+def test_scores_go_ahead_when_told_while_train_pca_is_out_of_date(tmp_path, in_folder):
+    """Train PCA out of date: Scores and changepoints says why it is out of date too, and its button stays on with
+    a note naming what is out of date. Pressed, it asks before any work; Cancel closes the question, and Go ahead
+    anyway computes the scores with the components as they are (decision 9)."""
     project = pca_project(tmp_path / "project")
     in_folder(project.folder)
     _trained(project)
@@ -196,14 +197,15 @@ def test_scores_wait_for_an_out_of_date_train_pca_and_go_ahead_when_told(tmp_pat
 
     widget = _open(project, in_folder, "scores_and_changepoints")
 
-    note = "Train PCA is out of date: yak was left out after it was trained."
-    assert widget.status == {"state": "blocked", "blocked": False, "behind": note,
-                             "text": "Waiting for Train PCA, which is out of date. Run it again first."}
+    note = "Train PCA is out of date: the PCA includes yak, which Setup now leaves out."
+    assert widget.status == {"state": "stale", "blocked": False, "behind": note,
+                             "text": "Out of date: the scores include yak, which Setup now leaves out."}
     widget.start(dict(widget.saved))
     widget.wait(60)
     assert widget.status["question"] == {
         "title": note, "text": "Going ahead uses its results as they are, and what Scores and changepoints makes "
-                               "will be out of date once Train PCA runs again."}
+                               "will read out of date, for the same reasons, until Train PCA is brought up to date "
+                               "and Scores and changepoints runs again."}
     assert widget.run["state"] == "idle"
     widget._on_msg(widget, {"action": "cancel"}, [])
     assert "question" not in widget.status and widget.run["state"] == "idle"
@@ -274,20 +276,22 @@ def test_scores_again_replace_without_asking(tmp_path, in_folder):
 
 
 def test_train_pca_is_out_of_date_once_a_recording_is_extracted_again(tmp_path, in_folder):
-    from pca_projects import write_extraction
+    from pca_projects import record_extraction, write_extraction
 
     project = pca_project(tmp_path / "project")
     in_folder(project.folder)
     _trained(project)
     key, where, uuid, start = SESSIONS[1]
     extraction = Path(project.folder) / "aggregate_results" / where / "results.h5"
-    # written under another name and renamed into place, as extraction writes it
+    # written under another name and renamed into place, as extraction writes it, with its record
     os.replace(write_extraction(extraction.with_name("partial.h5"), uuid, where, start, frames=180), extraction)
+    record_extraction(project, key, extraction)
 
     widget = _open(project, in_folder, "train_pca")
 
-    assert widget.status == {"state": "stale", "blocked": False,
-                             "text": "Out of date: yak was extracted again since it was trained."}
+    assert (widget.status["state"], widget.status["blocked"]) == ("stale", False)
+    assert re.fullmatch(r"Out of date: yak was extracted again since the PCA was trained \((1[0-2]|[1-9]):[0-5]\d "
+                        r"[ap]m\)\.", widget.status["text"]), widget.status
 
 
 def test_train_pca_is_out_of_date_once_a_recording_is_included_again(tmp_path, in_folder):
@@ -300,7 +304,8 @@ def test_train_pca_is_out_of_date_once_a_recording_is_included_again(tmp_path, i
     widget = _open(project, in_folder, "train_pca")
 
     assert widget.status == {"state": "stale", "blocked": False,
-                             "text": "Out of date: yak was included again since it was trained."}
+                             "text": "Out of date: the PCA doesn't cover yak (Scores and changepoints can still "
+                                     "compute its scores with the PCA as it is)."}
 
 
 def _stop_at(monkeypatch, label: str, seen: list | None = None) -> None:
@@ -341,10 +346,12 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
         f"Stopped at {run['finished_at']}. The PCA from before is kept.", "press Train PCA to start again.")
     assert read_record(components)["started"] == started
     assert read_yaml(str(project.config_file))["pca"] == {**config["pca"], "rank": 5}
-    # the saved settings the page shows are those typed, so its fields keep them
+    # the saved settings the page shows are those typed, so its fields keep them, and the PCA from before reads out of
+    # date against them
     assert widget.saved["rank"] == 5
-    assert widget.status == {"state": "current", "blocked": False,
-                             "text": f"Up to date: trained on all 3 included recordings, {_when(components)}."}
+    assert widget.status == {"state": "stale", "blocked": False,
+                             "text": f"Out of date: Train PCA's settings changed since the PCA was trained: "
+                                     f"`pca.rank` {config['pca']['rank']} → 5."}
 
 
 def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, monkeypatch):

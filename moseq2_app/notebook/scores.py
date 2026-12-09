@@ -1,9 +1,9 @@
 """Step 6, Scores and changepoints, as a GUI: whether they are up to date, their results, and where they run.
 
 ``scores_and_changepoints()`` opens it on the project in the notebook's folder.
-Opening it reads the project and writes nothing: "Status" is
-``moseq2_pca.project.status`` (waiting for Train PCA while that is not up to
-date, not run yet, up to date, or out of date and why), "Results" what the
+Opening it reads the project and writes nothing: "Status" is the step's status
+(``moseq2_app.status.step_status``: waiting while Train PCA has never run, not
+run yet, up to date, or out of date and why), "Results" what the
 project's changepoints and scores show (``moseq2_pca.project.scores_results``):
 how long the mouse holds a movement before switching, and a few seconds of one
 recording's first three components with the switches found; "Where it runs" and
@@ -12,10 +12,11 @@ recording's first three components with the switches found; "Where it runs" and
 then the changepoints, with the settings changed on the page, which it saves
 first, as ``moseq2 scores-and-changepoints`` saves the options typed; the button
 is the answer to replacing the scores computed before. While Train PCA is out of
-date, the button stays live with a note saying so, and asks first whether to go
-ahead with the components as they are (``moseq2_app.notebook._widget``,
-decision 9); it waits while Train PCA has never run or was trained with other
-settings than ``config.yaml`` sets. While it runs, "Status"
+date or running, including when it was trained with other settings than
+``config.yaml`` sets now, the button stays live with a note saying so, and asks
+first whether to go ahead with the components as they are
+(``moseq2_app.notebook._widget``, decision 9); going ahead computes the scores
+with the PCA as it was trained. While it runs, "Status"
 says so, with how far along it is through both and when it started, and Stop
 ends it at the step's next checkpoint: an output it hasn't finished keeps what
 was there before, and the problem panel says when it stopped and which were

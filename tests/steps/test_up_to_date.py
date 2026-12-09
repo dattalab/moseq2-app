@@ -1,0 +1,515 @@
+"""Whether each step's output is up to date, and why not: one rule, judged in one place (``moseq2_common.up_to_date``).
+
+Each test is a row of a table: a kind of change upstream of a step (its step run
+again, a setting that changes it changed, a recording left out or added, the step
+before it running or never run, a setting that says only where or how fast a step
+runs changed) and, for each step after it, the state, the status line and the
+question the step asks before it goes ahead (``StepStatus.earlier``), as
+``moseq2 show-status`` and each step's GUI show them.
+
+The projects are built the way the pipeline's tests build them:
+
+- Extract, Train PCA, Scores and changepoints and Fit model on a copy of a small
+  project of synthetic extractions (``pca_projects.pca_project``) where all four
+  ran, in order, and are up to date (``fitted``);
+- Extraction diagnostics on a copy of the extracted chain's sessions
+  (``conftest.extracted``), compared once;
+- Analysis on a light copy of the project ``moseq2 analyze`` ran in
+  (``conftest.analyzed``), whose model 1.5.0 fitted, before records, so Fit model
+  there is out of date and only Analysis's own reasons (``Judged.own``) and its
+  parts' states are read.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import socket
+from datetime import datetime
+from pathlib import Path
+
+import h5py
+import pytest
+
+from model_projects import FAST, set_section
+from pca_projects import SESSIONS, pca_project, record_extraction, set_computing, set_exclude, write_extraction
+from reporting import CollectingReporter
+
+from moseq2_common.project import OutOfDateEarlier, step_lock
+from moseq2_common.yaml import read_yaml, write_yaml
+
+#: A time of day as a reason says it (``moseq2_common.clock.time_of_day``).
+T = r"(\d{4}-\d\d-\d\d at )?(1[0-2]|[1-9]):[0-5]\d [ap]m"
+#: The small project's recordings, and one more.
+X, Y, Z = (key for key, *_ in SESSIONS)
+W = "wombat/depth.avi"
+#: The steps of the small project, in order.
+CHAIN = ("extract", "train-pca", "scores-and-changepoints", "fit-model")
+
+
+def _pattern(text: str) -> str:
+    """``text`` as a pattern, each ``{T}`` a time of day."""
+    return re.escape(text).replace(re.escape("{T}"), T)
+
+
+def _matches(text, expected) -> bool:
+    return expected is None if text is None else expected is not None and re.fullmatch(_pattern(expected), text)
+
+
+def _rows(project, steps=CHAIN) -> dict:
+    """Each of ``steps``' state, status line and question (the note naming the step before), as its GUI shows it."""
+    from moseq2_app.status import step_status
+
+    out = {}
+    for step in steps:
+        found = step_status(project, step)
+        out[step] = (found.state, found.text, found.earlier.note if found.earlier is not None else None)
+    return out
+
+
+def _check(rows: dict, expected: dict) -> None:
+    for step, (state, text, note) in expected.items():
+        got = rows[step]
+        assert got[0] == state, (step, got)
+        assert _matches(got[1], text), (step, got[1], text)
+        assert _matches(got[2], note), (step, got[2], note)
+
+
+def _h5(project, key) -> Path:
+    where = next(where for name, where, *_ in [*SESSIONS, (W, "wombat")] if name == key)
+    return Path(project.folder) / "aggregate_results" / where / "results.h5"
+
+
+def _add_session(project, *, extracted: bool) -> None:
+    """List a fourth recording, wombat, in ``moseq2-project.yaml``; with ``extracted``, with its extraction and its
+    record."""
+    if extracted:
+        write_extraction(_h5(project, W), "uuid-wombat", "wombat", "2020-01-04T10:00:00.000000-05:00")
+    bookkeeping = read_yaml(str(project.bookkeeping_file))
+    bookkeeping["sessions"][W] = {"recording": W, "folder": "aggregate_results/wombat", "uuid": "uuid-wombat"}
+    write_yaml(bookkeeping, str(project.bookkeeping_file))
+    if extracted:
+        record_extraction(project, W, _h5(project, W))
+
+
+# ------------------------------------------------------------------------------- Extract to Fit model
+
+
+@pytest.fixture(scope="module")
+def fitted(tmp_path_factory):
+    """The small project with Extract, Train PCA, Scores and changepoints and Fit model run, in order: every step up
+    to date."""
+    from moseq2_model import project as model
+    from moseq2_pca import project as pca
+
+    project = pca_project(tmp_path_factory.mktemp("up_to_date") / "project")
+    set_section(project, "model", FAST)
+    pca.train_pca(project, reporter=CollectingReporter())
+    pca.scores_and_changepoints(project, reporter=CollectingReporter())
+    model.fit_model(project, reporter=CollectingReporter())
+    return project
+
+
+@pytest.fixture
+def chain(fitted, tmp_path):
+    """A copy of ``fitted`` for one test to change."""
+    from moseq2_common.project import Project
+
+    shutil.copytree(fitted.folder, tmp_path / "project")
+    return Project.at(tmp_path / "project")
+
+
+UP_TO_DATE = {
+    "extract": ("current", "3 extracted.", None),
+    "train-pca": ("current", "Up to date: trained on all 3 included recordings, {T}.", None),
+    "scores-and-changepoints": ("current", "Up to date: computed for all 3 included recordings, {T}.", None),
+    "fit-model": ("current", "Up to date: fitted to all 3 included recordings, {T}.", None),
+}
+
+
+def test_every_step_is_up_to_date_after_running_each_in_order(chain):
+    _check(_rows(chain), UP_TO_DATE)
+
+
+def test_an_extraction_run_again_puts_every_step_after_it_out_of_date(chain):
+    record_extraction(chain, X, _h5(chain, X))
+    pca_reason = f"{X} was extracted again since the PCA was trained ({{T}})"
+    scores_reason = f"{X} was extracted again since the scores were computed ({{T}})"
+    _check(_rows(chain), {
+        "extract": UP_TO_DATE["extract"],
+        "train-pca": ("stale", f"Out of date: {pca_reason}.", None),
+        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.",
+                                    f"Train PCA is out of date: {pca_reason}."),
+        "fit-model": ("stale", f"Out of date: {scores_reason}.",
+                      f"Scores and changepoints is out of date: {scores_reason}."),
+    })
+
+
+def test_train_pca_run_again_puts_the_steps_after_it_out_of_date(chain):
+    from moseq2_pca import project as pca
+
+    pca.train_pca(chain, replace_existing=True, reporter=CollectingReporter())
+    reason = "Train PCA was trained again since the scores were computed ({T})"
+    _check(_rows(chain), {
+        "train-pca": UP_TO_DATE["train-pca"],
+        "scores-and-changepoints": ("stale", f"Out of date: {reason}.", None),
+        "fit-model": ("stale", f"Out of date: {reason}.", f"Scores and changepoints is out of date: {reason}."),
+    })
+
+
+def test_scores_and_changepoints_run_again_puts_fit_model_out_of_date(chain):
+    from moseq2_pca import project as pca
+
+    pca.scores_and_changepoints(chain, replace_existing=True, reporter=CollectingReporter())
+    _check(_rows(chain), {
+        "scores-and-changepoints": UP_TO_DATE["scores-and-changepoints"],
+        "fit-model": ("stale", "Out of date: Scores and changepoints ran again since the model was fitted ({T}).",
+                      None),
+    })
+
+
+def test_an_extraction_setting_changed_puts_extract_out_of_date_and_train_pca_asks(chain):
+    set_section(chain, "extract", {"min_height": 12})
+    reason = "the extraction settings changed since all 3 recordings were extracted: `extract.min_height` 10 → 12"
+    _check(_rows(chain), {
+        "extract": ("stale", "3 to redo.", None),
+        "train-pca": ("stale", f"Out of date: {reason}.", f"Extract is out of date: {reason}."),
+        "scores-and-changepoints": ("stale", f"Out of date: {reason}.", f"Train PCA is out of date: {reason}."),
+        "fit-model": ("stale", f"Out of date: {reason}.", f"Scores and changepoints is out of date: {reason}."),
+    })
+
+
+def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
+    """Rank changes the components; Scores and changepoints asks rather than waits, and going ahead computes the
+    scores with the PCA as it was trained, which read out of date for the same reason."""
+    from moseq2_pca import project as pca
+
+    set_section(chain, "pca", {"rank": 20})
+    reason = "Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20"
+    expected = {
+        "train-pca": ("stale", f"Out of date: {reason}.", None),
+        "scores-and-changepoints": ("stale", f"Out of date: {reason}.", f"Train PCA is out of date: {reason}."),
+        "fit-model": ("stale", f"Out of date: {reason}.", f"Scores and changepoints is out of date: {reason}."),
+    }
+    _check(_rows(chain), expected)
+
+    pca.scores_and_changepoints(chain, replace_existing=True, even_if_out_of_date=True, reporter=CollectingReporter())
+    _check(_rows(chain), {"scores-and-changepoints": expected["scores-and-changepoints"]})
+    with h5py.File(Path(chain.folder) / "_pca" / "pca_scores.h5", "r") as f:
+        assert f["scores/uuid-xerus"].shape[1] == 25
+
+
+def test_a_changepoints_setting_changed_puts_scores_out_of_date_and_fit_model_asks(chain):
+    set_section(chain, "pca", {"threshold": 0.6})
+    reason = "Scores and changepoints' settings changed since the changepoints were found: `pca.threshold` 0.5 → 0.6"
+    _check(_rows(chain), {
+        "train-pca": UP_TO_DATE["train-pca"],
+        "scores-and-changepoints": ("stale", f"Out of date: {reason}.", None),
+        "fit-model": ("stale", f"Out of date: {reason}.", f"Scores and changepoints is out of date: {reason}."),
+    })
+
+
+def test_a_fit_setting_changed_puts_fit_model_out_of_date(chain):
+    set_section(chain, "model", {"num_iter": 4})
+    _check(_rows(chain), {
+        "scores-and-changepoints": UP_TO_DATE["scores-and-changepoints"],
+        "fit-model": ("stale", "Out of date: Fit model's settings changed since the model was fitted: "
+                               "`model.num_iter` 3 → 4.", None),
+    })
+
+
+def test_a_recording_left_out_is_said_once_by_each_step(chain):
+    set_exclude(chain, [Z])
+    pca_reason = f"the PCA includes {Z}, which Setup now leaves out"
+    scores_reason = f"the scores include {Z}, which Setup now leaves out"
+    _check(_rows(chain), {
+        "extract": ("current", "2 extracted.", None),
+        "train-pca": ("stale", f"Out of date: {pca_reason}.", None),
+        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.",
+                                    f"Train PCA is out of date: {pca_reason}."),
+        "fit-model": ("stale", f"Out of date: the model includes {Z}, which Setup now leaves out.",
+                      f"Scores and changepoints is out of date: {scores_reason}."),
+    })
+
+
+def test_a_recording_added_and_extracted_puts_each_step_after_extract_out_of_date(chain):
+    _add_session(chain, extracted=True)
+    pca_reason = (f"the PCA doesn't cover {W} (Scores and changepoints can still compute its scores with the PCA "
+                  "as it is)")
+    scores_reason = f"the scores don't cover {W}"
+    _check(_rows(chain), {
+        "extract": ("current", "4 extracted.", None),
+        "train-pca": ("stale", f"Out of date: {pca_reason}.", None),
+        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.",
+                                    f"Train PCA is out of date: {pca_reason}."),
+        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out).",
+                      f"Scores and changepoints is out of date: {scores_reason}."),
+    })
+
+
+def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
+    """An included recording with no extraction is an input missing: the PCA steps wait, with no question."""
+    _add_session(chain, extracted=False)
+    waiting = "Waiting for Extract: 1 recording hasn't finished extracting."
+    _check(_rows(chain), {
+        "train-pca": ("blocked", waiting, None),
+        "scores-and-changepoints": ("blocked", waiting, None),
+    })
+
+
+@pytest.mark.parametrize("step, title", [("extract", "Extract"), ("train-pca", "Train PCA"),
+                                         ("scores-and-changepoints", "Scores and changepoints")])
+def test_a_step_running_puts_the_steps_after_it_out_of_date_and_they_ask(chain, step, title):
+    after = CHAIN[CHAIN.index(step) + 1:]
+    with step_lock(chain, step):
+        rows = _rows(chain)
+    running = "3 extracted." if step == "extract" else "Running: started {T} in a Python script."
+    _check(rows, {step: ("running", running, None)})
+    reason = f"{title} is running now"
+    first = after[0]
+    _check(rows, {first: ("stale", f"Out of date: {reason}.", f"{reason}.")})
+    for later in after[1:]:
+        earlier = {"scores-and-changepoints": "Train PCA", "fit-model": "Scores and changepoints"}[later]
+        _check(rows, {later: ("stale", f"Out of date: {reason}.", f"{earlier} is out of date: {reason}.")})
+
+
+def test_fit_model_running_says_how_far_it_has_got(chain):
+    write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 3, "log": None,
+                "started": datetime.now().astimezone().isoformat(timespec="seconds")},
+               str(Path(chain.folder) / "models" / "fit-submitted.yaml"))
+    (Path(chain.folder) / "models" / "fit-progress.json").unlink(missing_ok=True)
+    _check(_rows(chain), {"fit-model": ("running", "Getting ready…", None)})
+
+
+def test_a_step_never_run_leaves_the_steps_after_it_waiting(tmp_path):
+    project = pca_project(tmp_path / "project")
+    _check(_rows(project), {
+        "extract": UP_TO_DATE["extract"],
+        "train-pca": ("none", "Not run yet.", None),
+        "scores-and-changepoints": ("blocked", "Waiting for Train PCA, which hasn't been run yet. Run it first.", None),
+        "fit-model": ("blocked", "Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
+                      None),
+    })
+    with step_lock(project, "train-pca"):
+        _check(_rows(project), {"scores-and-changepoints": (
+            "blocked", "Waiting for Train PCA, which is running now. Scores and changepoints can run once it finishes.",
+            None)})
+
+
+def test_settings_that_say_where_or_how_fast_a_step_runs_change_nothing(chain):
+    for step in ("extract", "train-pca", "scores-and-changepoints", "fit-model"):
+        set_computing(chain, step, cores=2)
+    set_section(chain, "pca", {"chunk_size": 1234, "dask_port": "8788", "timeout": 7})
+    _check(_rows(chain), UP_TO_DATE)
+
+
+def test_going_ahead_never_reads_up_to_date(chain):
+    """A model fitted by going ahead says it is out of date, and why, for as long as it exists (review finding 6)."""
+    from moseq2_model import project as model
+
+    set_exclude(chain, [Z])
+    model.fit_model(chain, even_if_out_of_date=True, reporter=CollectingReporter())
+    reason = f"the scores include {Z}, which Setup now leaves out"
+    _check(_rows(chain), {"fit-model": ("stale", f"Out of date: {reason}.",
+                                        f"Scores and changepoints is out of date: {reason}.")})
+
+
+def test_the_question_names_what_to_run_first(chain):
+    from moseq2_common.up_to_date import earlier_out_of_date
+
+    set_section(chain, "pca", {"rank": 20})
+    found = earlier_out_of_date(chain, "fit-model")
+    assert found == OutOfDateEarlier(
+        "fit-model", "scores-and-changepoints",
+        why="Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20",
+        run_first=("train-pca", "scores-and-changepoints"))
+
+
+# ------------------------------------------------------------------------------- Extraction diagnostics
+
+
+@pytest.fixture
+def compared(tmp_path, extracted):
+    """A copy of the chain's extracted sessions, without the recordings, compared once by Extraction
+    diagnostics."""
+    from moseq2_app.diagnostics import check_extractions
+    from moseq2_common.project import Project
+
+    root = tmp_path / "project"
+    root.mkdir()
+    for name in ("config.yaml", "session_config.yaml", "moseq2-project.yaml"):
+        if (Path(extracted) / name).exists():
+            shutil.copy2(Path(extracted) / name, root / name)
+    shutil.copytree(Path(extracted) / "aggregate_results", root / "aggregate_results")
+    project = Project.at(root)
+    check_extractions(project)
+    return project
+
+
+def _diagnostics(project):
+    return _rows(project, ("check-extractions",))["check-extractions"]
+
+
+def _first_extraction(project) -> tuple[str, Path]:
+    from moseq2_common.bookkeeping import load
+
+    key, session = sorted(load(project).sessions.items())[0]
+    return key, Path(project.folder) / session.folder / "results.h5"
+
+
+def test_diagnostics_is_up_to_date_after_it_compared(compared):
+    state, text, note = _diagnostics(compared)
+    assert state == "current" and note is None
+    assert re.fullmatch(r"(\d+ of 4 recordings extracted unusually|Every recording extracted as expected)\.", text)
+
+
+def test_diagnostics_goes_out_of_date_when_an_extraction_is_run_again(compared):
+    from moseq2_common.records import read_record, write_h5_record
+
+    key, h5 = _first_extraction(compared)
+    record = read_record(h5)
+    record["ended"] = datetime.now().astimezone().isoformat()
+    with h5py.File(h5, "a") as f:
+        write_h5_record(f, record)
+    state, text, _ = _diagnostics(compared)
+    assert state == "stale"
+    assert re.fullmatch(_pattern(f"Out of date: {key} was extracted again since the recordings were compared ({{T}})")
+                        + r"(; .*)?\.", text)
+
+
+def test_diagnostics_goes_out_of_date_when_its_threshold_changes_and_not_when_a_recording_is_left_out(compared):
+    from moseq2_common.bookkeeping import load
+    from moseq2_common.options import save_settings
+    from moseq2_extract.options import DiagnosticsOptions
+
+    set_exclude(compared, [sorted(load(compared).sessions)[0]])
+    assert _diagnostics(compared)[0] == "current"
+    save_settings(compared, DiagnosticsOptions, {"mouse_threshold": 3})
+    assert _diagnostics(compared) == (
+        "stale", "Out of date: Extraction diagnostics' settings changed since the recordings were compared: "
+                 "`extract.mouse_threshold` 0 → 3.", None)
+
+
+def test_diagnostics_says_while_extract_runs(compared):
+    with step_lock(compared, "extract"):
+        assert _diagnostics(compared)[:2] == ("stale", "Out of date: Extract is running now.")
+
+
+# ------------------------------------------------------------------------------- Analysis
+
+
+@pytest.fixture
+def analysis_copy(analyzed, tmp_path):
+    from analysis_projects import light_copy
+
+    return light_copy(analyzed.project.folder, tmp_path / "project")
+
+
+def _analysis(project):
+    """Analysis's state, its own reasons, each part's state and the step before it that it can go ahead on."""
+    from moseq2_common.up_to_date import judge
+
+    judged = judge(project, "analyze")
+    return judged, [reason.text for reason in judged.own], {name: state.state for name, state in judged.outputs.items()}
+
+
+def test_analysis_is_up_to_date_by_its_own_record_after_it_ran(analysis_copy):
+    """The bundle's model was fitted before records, so Fit model is out of date and Analysis says so; its own
+    record, and every part's, is up to date."""
+    from moseq2_viz.project import PARTS
+
+    judged, own, parts = _analysis(analysis_copy)
+    assert (judged.state, own, parts) == ("stale", [], dict.fromkeys(PARTS, "current"))
+    assert judged.earlier.earlier == "fit-model" and not judged.earlier.running
+
+
+def test_fit_model_run_again_puts_every_part_of_analysis_out_of_date(analysis_copy):
+    from moseq2_common.records import start_record, write_record
+    from moseq2_viz.project import PARTS, model_file
+
+    model = model_file(analysis_copy)
+    write_record(model, start_record("fit-model", {}, [], project=analysis_copy).finish({"files": [str(model)]}))
+    judged, own, parts = _analysis(analysis_copy)
+    assert len(own) == 1 and re.fullmatch(_pattern("Fit model ran again since the analysis ran ({T})"), own[0])
+    assert parts == dict.fromkeys(PARTS, "stale")
+
+
+def test_an_analysis_setting_changed_puts_only_its_part_out_of_date(analysis_copy):
+    from moseq2_common.options import save_settings
+    from moseq2_viz.options import CrowdMovieOptions
+    from moseq2_viz.project import PARTS, _crowd_options
+
+    before = _crowd_options(analysis_copy).max_examples
+    save_settings(analysis_copy, CrowdMovieOptions, {"max_examples": before + 1})
+    judged, own, parts = _analysis(analysis_copy)
+    assert own == [f"Analysis's settings changed since the analysis ran: `crowd_movies.max_examples` {before} → "
+                   f"{before + 1}"]
+    assert parts == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
+
+
+def test_a_recording_left_out_puts_every_part_of_analysis_out_of_date(analysis_copy):
+    from moseq2_common.bookkeeping import session_index
+    from moseq2_viz.project import PARTS
+
+    key = session_index(analysis_copy)["files"][0]["key"]
+    set_exclude(analysis_copy, [key])
+    judged, own, parts = _analysis(analysis_copy)
+    assert own == [f"the analysis includes {key}, which Setup now leaves out"]
+    assert parts == dict.fromkeys(PARTS, "stale")
+
+
+def test_a_group_changed_puts_the_parts_that_compare_groups_out_of_date(analysis_copy):
+    from model_projects import set_groups
+    from moseq2_common.bookkeeping import session_index
+    from moseq2_viz.project import PARTS
+
+    files = session_index(analysis_copy)["files"]
+    groups = {entry["key"]: str(entry["group"]) for entry in files}
+    key = files[0]["key"]
+    other = next(group for group in groups.values() if group != groups[key])
+    set_groups(analysis_copy, {**groups, key: other})
+    judged, own, parts = _analysis(analysis_copy)
+    assert own == [f"groups changed since the analysis ran: {key} {groups[key]} → {other}"]
+    assert parts == {part: "current" if part in ("dendrogram", "crowd_movies") else "stale" for part in PARTS}
+
+
+def test_new_syllable_names_put_only_the_dendrogram_out_of_date(analysis_copy):
+    from moseq2_app.notebook.analysis import _save_name
+    from moseq2_viz.project import PARTS
+
+    assert _save_name(analysis_copy, 0, "rear")
+    judged, own, parts = _analysis(analysis_copy)
+    assert len(own) == 1 and re.fullmatch(_pattern("the syllable names changed since the analysis ran") +
+                                          rf"( \({T}\))?", own[0])
+    assert parts == {key: "stale" if key == "dendrogram" else "current" for key in PARTS}
+
+
+def test_analysis_asks_while_fit_model_runs_and_waits_while_it_has_never_run(analysis_copy):
+    from moseq2_viz.project import model_file
+
+    models = Path(analysis_copy.folder) / "models"
+    write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 3, "log": None,
+                "started": datetime.now().astimezone().isoformat(timespec="seconds")},
+               str(models / "fit-submitted.yaml"))
+    judged, own, _ = _analysis(analysis_copy)
+    assert (judged.state, own) == ("stale", [])
+    assert "Fit model is running now" in [reason.text for reason in judged.reasons]
+    assert judged.earlier == OutOfDateEarlier("analyze", "fit-model", running=True)
+
+    (models / "fit-submitted.yaml").unlink()
+    model_file(analysis_copy).unlink()
+    judged, _, parts = _analysis(analysis_copy)
+    assert (judged.state, judged.waiting, judged.earlier, parts) == (
+        "blocked", "Waiting for Fit model, which hasn't been run yet. Run it first.", None, {})
+
+
+def test_a_setting_that_says_how_crowd_movies_are_rendered_changes_nothing(analysis_copy):
+    from moseq2_common.options import save_settings
+    from moseq2_viz.options import CrowdMovieOptions
+    from moseq2_viz.project import PARTS
+
+    save_settings(analysis_copy, CrowdMovieOptions, {"processes": 3})
+    judged, own, parts = _analysis(analysis_copy)
+    assert (own, parts) == ([], dict.fromkeys(PARTS, "current"))
+

@@ -1,15 +1,19 @@
 """Step 5, Train PCA, as a GUI: whether the trained PCA is up to date, its results, and where training runs.
 
 ``train_pca()`` opens it on the project in the notebook's folder. Opening it
-reads the project and writes nothing: "Status" is ``moseq2_pca.project.status``
-(not run yet, up to date, or out of date and why), "Results" what the project's
+reads the project and writes nothing: "Status" is the step's status
+(``moseq2_app.status.step_status``: not run yet, up to date, out of date and
+why, waiting while an included recording has no extraction), "Results" what the project's
 components show (``moseq2_pca.project.train_pca_results``): how much of the
 mouse's shape change the first components capture, and the first ten
 components; "Where it runs" and "More settings" show the project's saved
 settings. Pressing the button runs ``moseq2_pca.project.train_pca`` in the
 background with the settings changed on the page, which it saves first, as
 ``moseq2 train-pca`` saves the options typed; the button is the answer to
-replacing the components trained before ("Train again"). While it runs, "Status"
+replacing the components trained before ("Train again"). While Extract is out
+of date or running, the button stays live with a note saying so, and asks first
+whether to go ahead with the extractions as they are
+(``moseq2_app.notebook._widget``, decision 9). While it runs, "Status"
 says so, with how far along it is and when it started, and Stop ends it at the
 step's next checkpoint: the PCA from before is kept, the settings the run saved
 stay saved, as the page shows them, and the problem panel says when it stopped
@@ -163,8 +167,8 @@ class PCAStep(RunningStep):
         return saved
 
     def _read(self) -> None:
+        from moseq2_app.status import step_status
         from moseq2_common.bookkeeping import load
-        from moseq2_pca import project as pca
 
         saved = self._read_settings()
         where = gui_fields(self.COMPUTING, self.WHERE_IT_RUNS, saved)
@@ -185,7 +189,7 @@ class PCAStep(RunningStep):
             keys = []
         labels = session_labels(keys)
         name = lambda key: labels.get(key, key)  # noqa: E731
-        state = pca.status(self.project, self.STEP, label=name)
+        state = step_status(self.project, self.STEP, label=name)
         with self._lock:
             running = self.run.get("state") == "running" and "started" in self.run
             self.status = self._running_status() if running else self._status_of(state)
@@ -302,7 +306,8 @@ class TrainPCAWidget(PCAStep):
     def _run_step(self, typed: dict, reporter):
         from moseq2_pca import project as pca
 
-        return pca.train_pca(self.project, settings=typed, replace_existing=True, reporter=reporter)
+        return pca.train_pca(self.project, settings=typed, replace_existing=True, even_if_out_of_date=self._answer(),
+                             reporter=reporter)
 
 
 def train_pca() -> TrainPCAWidget:

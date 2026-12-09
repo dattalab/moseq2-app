@@ -223,7 +223,8 @@ def test_train_pca_leaves_out_config_yaml_s_exclude(tmp_path, pca_wrapper):
 
     project = make_project(tmp_path / "project", exclude=[CAT])
 
-    train_pca(Project.at(project))
+    # the sessions' extractions were written here, with no record, so Extract counts as out of date
+    train_pca(Project.at(project), even_if_out_of_date=True)
 
     assert _sessions_read(pca_wrapper) == ["uuid-a", "uuid-b"]
 

@@ -43,16 +43,22 @@ Scores and changepoints reads the components ``moseq2-project.yaml`` names (or
 
 Each step first runs the checks that only stop it: that the project was not made
 by MoSeq2 1.5.0 or earlier (``check_not_old``), that ``moseq2-project.yaml``
-lists sessions and can be read (``NoSessionsError``), and, for scores and
-changepoints, that the components were trained with the settings
-``config.yaml`` sets (``check_trained_settings``). Scores and changepoints on the
-project's own components then asks, while Train PCA is out of date, whether to go
-ahead with the components as they are: it raises
-``moseq2_common.project.EarlierOutOfDate`` before saving anything, and the caller
-answers by calling again with ``even_if_out_of_date`` (decision 9). When a step
-would then write over an output that already exists and its ``overwrite_pca_*``
-setting is off, it raises ``moseq2_common.project.OverwriteNeeded`` before saving
-anything; the caller answers by calling again with ``replace_existing``.
+lists sessions and can be read (``NoSessionsError``), for Train PCA that every
+extraction it reads can be read and holds a timestamp for each frame, and, for
+scores and changepoints on components named with ``components_file``, that they
+were trained with the settings ``config.yaml`` sets (``check_trained_settings``).
+Each then asks, while the step it runs on is out of date or running (Extract for
+Train PCA; Train PCA for Scores and changepoints on the project's own
+components, including when it was trained with other settings than
+``config.yaml`` sets now), whether to go ahead with what that step made before:
+it raises ``moseq2_common.project.EarlierOutOfDate`` before saving anything, and
+the caller answers by calling again with ``even_if_out_of_date`` (decision 9).
+Scores and changepoints prepares each extraction with the settings the
+components carry, so going ahead computes the scores with the PCA as it was
+trained. When a step would then write over an output that already exists and
+its ``overwrite_pca_*`` setting is off, it raises
+``moseq2_common.project.OverwriteNeeded`` before saving anything; the caller
+answers by calling again with ``replace_existing``.
 
 ``adopt_pca`` copies the PCA of a model fitted before to ``_pca/pca.h5`` with
 its figures, under a record of its own (step ``adopt-pca``) that names the
@@ -62,8 +68,11 @@ it unchanged. It stops before copying when the source is missing, is this
 project's own PCA, is not a PCA this version can use, or was trained on crops of
 another size than the project's ``crop_size`` (W53).
 
-``status`` says whether each step's output is up to date with the project, and
-why not; ``train_pca_results`` and ``scores_results`` are what the GUIs draw.
+Whether each step's output is up to date is the judgement's
+(``moseq2_common.up_to_date``), which reads the steps as ``DECLARED_STEPS``
+declares them: what each runs on, its outputs and their records, and the
+settings that change each (every ``pca`` setting but those of ``HOW_IT_RUNS``).
+``train_pca_results`` and ``scores_results`` are what the GUIs draw.
 
 The file layer is reached through its module (``steps.train_pca``), never by a
 name imported from it.
@@ -73,8 +82,7 @@ from __future__ import annotations
 
 import base64
 import io
-import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from os.path import abspath
 from pathlib import Path
@@ -87,23 +95,24 @@ from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
-from moseq2_common.options import Options, read_config, read_settings, save_settings
-from moseq2_common.project import (OutOfDateEarlier, Project, StepStatus, check_not_old, earlier_out_of_date,
-                                   going_ahead, settings_files, step_lock)
-from moseq2_common.records import Record, read_record, unchanged
+from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
+from moseq2_common.project import Project, check_not_old, earlier_out_of_date, going_ahead, settings_files, step_lock
+from moseq2_common.records import Record, read_record
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.trained import (ADOPT_STEP, SETTINGS_BEFORE, TrainedModel, missing_pca, own_file, project_of,
                                    settings_before_copy, trained)
+from moseq2_common.up_to_date import Input, Judged, Output, Reason, Setting, Step, Walk, input_entry, \
+    waiting_for_extractions
 from moseq2_common.yaml import read_yaml
 from moseq2_pca import steps
 from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read_trained_settings
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing, TrainPCAComputing,
                                 TrainPCAOptions)
 
-__all__ = ["ADOPT_STEP", "CHANGEPOINTS_EXAMPLE", "PCA_FOLDER", "PROJECT_COMPONENTS_ADVICE", "CropSizeError",
-           "NoSessionsError", "NotAPCAError", "ScoresResult", "StepStatus", "adopt_pca", "changepoints_path",
-           "check_trained_settings", "components_path", "recorded_paths", "scores_and_changepoints", "scores_path",
-           "scores_results", "status", "train_pca", "train_pca_results"]
+__all__ = ["ADOPT_STEP", "CHANGEPOINTS_EXAMPLE", "DECLARED_STEPS", "HOW_IT_RUNS", "PCA_FOLDER",
+           "PROJECT_COMPONENTS_ADVICE", "CropSizeError", "NoSessionsError", "NotAPCAError", "ScoresResult",
+           "adopt_pca", "changepoints_path", "check_trained_settings", "components_path", "recorded_paths",
+           "scores_and_changepoints", "scores_path", "scores_results", "train_pca", "train_pca_results"]
 
 #: The folder in the project the PCA steps write to, and the files they write there.
 PCA_FOLDER = "_pca"
@@ -317,13 +326,15 @@ SCORES_CLASSES = (ApplyPCAOptions, ChangepointsOptions, ScoresComputing)
 
 
 def train_pca(project: Project, *, settings: Mapping | None = None, replace_existing: bool | None = None,
-              reporter: Reporter | None = None) -> steps.TrainPCAResult:
+              even_if_out_of_date: bool | None = None, reporter: Reporter | None = None) -> steps.TrainPCAResult:
     """Train PCA in ``project`` on its sessions; write ``_pca/pca.h5`` and its figures and record it as the
     project's components (module docstring).
 
-    ``settings`` typed for the run are saved first. When ``_pca/pca.h5`` exists and ``overwrite_pca_train`` is
-    off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything is saved). When Setup
-    names a model fitted before, the step is ``adopt_pca`` on that model's PCA.
+    While Extract is out of date or running, ``even_if_out_of_date`` decides whether to go ahead with the
+    extractions as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is
+    trained). ``settings`` typed for the run are saved first. When ``_pca/pca.h5`` exists and
+    ``overwrite_pca_train`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything
+    is saved). When Setup names a model fitted before, the step is ``adopt_pca`` on that model's PCA.
     """
     typed = dict(settings or {})
     _check_typed(typed, TRAIN_CLASSES, "Train PCA")
@@ -335,6 +346,10 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
         opts = _resolve(project, TrainPCAOptions, typed)
         computing = _resolve(project, TrainPCAComputing, typed)
         _check_sessions(project)
+        # an extraction it can't train on stops it before it asks whether to go ahead
+        steps.check_extractions("train-pca", _sessions(project, quiet=True).files)
+        if not going_ahead(earlier_out_of_date(project, "train-pca"), even_if_out_of_date):
+            return steps.TrainPCAResult(components_file=None)
         output = _output(project, COMPONENTS)
         if steps.keep_existing(output, opts.overwrite_pca_train, replace_existing, step="train_pca",
                                option="overwrite_pca_train"):
@@ -347,7 +362,6 @@ def _train(project, opts, computing, typed, output) -> steps.TrainPCAResult:
     """``train_pca``'s work, once nothing stops it and its lock is held."""
     _save(project, TRAIN_CLASSES, typed)
     sessions = _sessions(project)
-    steps.check_extractions("train-pca", sessions.files)
     record = _start_record("train-pca", opts, sessions, project=project, computing=computing)
     result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
                              replace_existing=True)
@@ -529,10 +543,11 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
     ``_pca/pca_scores.h5``, ``_pca/changepoints.h5`` and their figures, and record both in the project (module
     docstring).
 
-    The components are ``components_file`` when given (such as another project's), else the project's
-    (``components_path``). With the project's, while Train PCA is out of date, ``even_if_out_of_date`` decides
-    whether to go ahead with them as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False:
-    nothing is computed). ``settings`` typed for the run are saved first. When ``_pca/pca_scores.h5`` exists and
+    The components are ``components_file`` when given (such as another project's), which must have been trained
+    with the settings ``config.yaml`` sets (``check_trained_settings``), else the project's (``components_path``).
+    With the project's, while Train PCA is out of date or running, ``even_if_out_of_date`` decides whether to go
+    ahead with them as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is
+    computed). ``settings`` typed for the run are saved first. When ``_pca/pca_scores.h5`` exists and
     ``overwrite_pca_apply`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything
     is saved); kept, nothing is computed.
     """
@@ -545,9 +560,9 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
         computing = _resolve(project, ScoresComputing, typed)
         _check_sessions(project)
         components = str(components_file or components_path(project))
-        check_trained_settings(components, project)
-        if components_file is None and not going_ahead(earlier_out_of_date(project, "scores-and-changepoints"),
-                                                       even_if_out_of_date):
+        if components_file is not None:
+            check_trained_settings(components, project)
+        elif not going_ahead(earlier_out_of_date(project, "scores-and-changepoints"), even_if_out_of_date):
             return ScoresResult(scores_file=None, changepoints_file=None)
         scores_output = _output(project, SCORES)
         if steps.keep_existing(scores_output, apply_opts.overwrite_pca_apply, replace_existing, step="apply_pca",
@@ -580,26 +595,31 @@ def _scores(project, apply_opts, changepoint_opts, computing, typed, components,
     return ScoresResult(scores_file=scores.scores_file, changepoints_file=changepoints.changepoints_file)
 
 
-# ------------------------------------------------------------------------------- status
+# ------------------------------------------------------------------------------- whether they are up to date
 
 
-#: What each status says (Claude's drafts, for John).
-NOT_RUN = "Not run yet."
-WAITING_STALE = "Waiting for Train PCA, which is out of date. Run it again first."
-WAITING_NONE = "Waiting for Train PCA, which hasn't been run yet. Run it first."
-NO_RECORD = "Out of date: nothing records how {it} made."
+#: What each step's status says when it is up to date (Claude's drafts, for John; the adopted one W56).
 CURRENT_TRAINED = "Up to date: trained on all {n} included recordings, {when}."
 CURRENT_SCORES = "Up to date: computed for all {n} included recordings, {when}."
-TRAINED_AGAIN = "Out of date: Train PCA ran again since they were computed."
-#: Train PCA's status when Setup names a model fitted before, and after it stops naming one (the first two
-#: W56, the rest Claude's drafts, for John).
 CURRENT_ADOPTED = "Up to date: uses the PCA from {project}, copied {when}."
-OTHER_PCA = "Out of date: Setup names a different PCA."
-SOURCE_AGAIN = "Out of date: the PCA from {project} was trained again since it was copied."
-TRAINED_HERE = ("Out of date: it was trained on these recordings, and Setup now says to use the PCA of a model "
-                "fitted before.")
-ADOPTED_IN_LEARN = ("Out of date: it's the PCA from {project}, and Setup now says to learn syllables from these "
-                    "recordings.")
+#: Train PCA's reasons when Setup names a model fitted before, and after it stops naming one (the first two W56,
+#: the rest Claude's drafts, for John).
+OTHER_PCA = "Setup names a different PCA"
+SOURCE_AGAIN = "the PCA from {project} was trained again since it was copied"
+TRAINED_HERE = ("the PCA was trained on these recordings, and Setup now says to use the PCA of a model fitted "
+                "before")
+ADOPTED_IN_LEARN = "the PCA is the one from {project}, and Setup now says to learn syllables from these recordings"
+#: What Train PCA's reason adds about a recording it doesn't cover; Scores and changepoints' reasons when a run
+#: stopped part way; its wait for components it can't read (Claude's drafts, for John).
+ADDED_NOTE = " (Scores and changepoints can still compute {its} scores with the PCA as it is)"
+SCORES_UNFINISHED = "the scores are gone"
+CHANGEPOINTS_UNFINISHED = "a run stopped after computing the scores, before finding the changepoints"
+UNREADABLE_PCA = "Waiting for Train PCA: {path} isn't a PCA this version can read. Run Train PCA again first."
+
+#: The settings that say how fast or where a PCA step runs, never what it makes.
+HOW_IT_RUNS = ("chunk_size", "dask_cache_path", "dask_port", "processes", "timeout", "local_processes")
+#: The setting naming the components the scores read, which the judgement compares as an input instead.
+_AS_INPUT = ("pca_path",)
 
 
 def _included(project: Project) -> list[tuple[str, str]]:
@@ -610,157 +630,121 @@ def _included(project: Project) -> list[tuple[str, str]]:
         return []
 
 
-def _were(keys: Sequence[str], label: Callable[[str], str]) -> str:
-    return f"{', '.join(label(key) for key in keys)} {'was' if len(keys) == 1 else 'were'}"
+def _compared(cls: type[Options], opts) -> list[Setting]:
+    """The settings of ``cls`` that change what its step makes, as ``opts`` holds them now."""
+    return [Setting(name, f"`pca.{name}`", getattr(opts, name)) for name in setting_fields(cls)
+            if name not in HOW_IT_RUNS + _AS_INPUT]
 
 
-def _input_for(record: Mapping, project: Project, path: str | os.PathLike) -> Mapping | None:
-    """The input of ``record`` that is ``path``: by its path relative to the project, else its absolute path."""
-    absolute = abspath(path)
-    try:
-        relative = Path(os.path.relpath(absolute, Path(project.folder).resolve())).as_posix()
-    except ValueError:
-        relative = None
-    for item in record.get("inputs") or []:
-        if not isinstance(item, Mapping):
-            continue
-        if (relative is not None and item.get("relative_path") == relative) or item.get("path") == absolute:
-            return item
-    return None
+def _extractions(walk: Walk, included) -> list[Input]:
+    return [Input(Path(h5), "extract", "{keys} {was} extracted again",
+                  gone=f"the extraction of {walk.label(key)} is gone", key=key) for key, h5 in included]
 
 
-def _sessions_changed(record: Mapping, project: Project, included, since: str, label) -> str | None:
-    """Why ``record``'s output no longer matches the sessions ``included`` now: one left out, one included again,
-    or one extracted again since (``since``); None when none is."""
-    notes = record.get("notes") or {}
-    recorded = list(notes.get("sessions") or [])
-    keys = [key for key, _ in included]
-    gone = [key for key in recorded if key not in keys]
-    if gone:
-        return f"{_were(gone, label)} left out after {since}."
-    back = [key for key in keys if key not in recorded]
-    if back:
-        return f"{_were(back, label)} included again since {since}."
-    again = []
-    for key, h5 in included:
-        entry = _input_for(record, project, h5)
-        if entry is None or not Path(h5).is_file() or not unchanged(entry, h5):
-            again.append(key)
-    if again:
-        return f"{_were(again, label)} extracted again since {since}."
-    return None
+def _missing_extractions(project: Project, walk: Walk) -> str | None:
+    """Why a PCA step has nothing to run on: an included session's extraction is missing."""
+    missing = [key for key, h5 in _included(project) if not Path(h5).is_file()]
+    return waiting_for_extractions(missing) if missing else None
 
 
-def _settings_changed(project: Project, trained_settings: Mapping) -> list[str]:
-    """The ``TRAINED_SETTINGS`` that ``config.yaml`` sets to another value than the components were trained with."""
-    configured = _resolve(project, TrainPCAOptions, {})
-    return [key for key in TRAINED_SETTINGS if not _same(key, trained_settings[key], getattr(configured, key))]
+def _train_runs_on(project: Project) -> tuple[str, ...]:
+    """Train PCA runs on the extractions, unless Setup names a model fitted before, whose PCA it copies."""
+    return () if trained(project) is not None else ("extract",)
 
 
-def _train_status(project: Project, label) -> StepStatus:
+def _train_outputs(project: Project, walk: Walk) -> list[Output]:
+    """The project's components as the judgement compares them (``moseq2_common.up_to_date``): trained, against
+    the included recordings' extractions, the recordings included and the ``pca`` settings that change them; or
+    copied from the model Setup names (``adopt_pca``), against that model's PCA as it is now and the settings it
+    was trained with."""
     path = components_path(project)
-    if not path.is_file():
-        return StepStatus("none", NOT_RUN)
-    try:
-        record = read_record(path)
-        trained_settings = read_trained_settings(str(path))
-    except Exception:  # noqa: BLE001 -- components a person can't tell the making of are out of date
-        return StepStatus("stale", NO_RECORD.format(it="it was"))
+    record = walk.record(path)
     named = trained(project)
+    copied = isinstance(record, Mapping) and record.get("step") == ADOPT_STEP
+    source = ((record or {}).get("notes") or {}).get("source") if copied else None
+    if named is None and copied:
+        found = [Reason("mode", ("mode", "train-pca"), ADOPTED_IN_LEARN.format(project=project_of(source or path)),
+                        "train-pca")]
+        return [Output(path, "the PCA", "the PCA was copied", record=record, only_check=True,
+                       check=lambda _record: found)]
     if named is not None:
-        return _adopted_status(project, named, record, trained_settings)
+        configured = _resolve(project, TrainPCAOptions, {})
+        settings = [Setting(name, f"`pca.{name}`", getattr(configured, name)) for name in TRAINED_SETTINGS]
+        if not copied:
+            reasons, only = [Reason("mode", ("mode", "train-pca"), TRAINED_HERE, "train-pca")], True
+        elif not source or abspath(source) != abspath(named.pca):
+            reasons, only = [Reason("mode", ("mode", "train-pca"), OTHER_PCA, "train-pca")], True
+        else:
+            entry = input_entry(record, project, source)
+            again = Path(source).is_file() and (entry is None or not walk.unchanged(entry, source))
+            reasons = [Reason("made again", ("made again", "adopted", source),
+                              SOURCE_AGAIN.format(project=project_of(source)), "train-pca")] if again else []
+            only = False
+        return [Output(path, "the PCA", "the PCA was copied", record=record, whose="Train PCA's settings",
+                       settings=settings, check=lambda _record: reasons, only_check=only)]
+    included = _included(project)
+    return [Output(path, "the PCA", "the PCA was trained", record=record, whose="Train PCA's settings",
+                   inputs=_extractions(walk, included),
+                   settings=_compared(TrainPCAOptions, _resolve(project, TrainPCAOptions, {})),
+                   recordings=[key for key, _ in included], added_note=ADDED_NOTE)]
+
+
+def _train_current(project: Project, judged: Judged) -> str:
+    record = judged.outputs[""].record
     if record.get("step") == ADOPT_STEP:
-        source = (record.get("notes") or {}).get("source") or path
-        return StepStatus("stale", ADOPTED_IN_LEARN.format(project=project_of(source)))
-    why = _sessions_changed(record, project, _included(project), "it was trained", label)
-    if why is None:
-        changed = _settings_changed(project, trained_settings)
-        if changed:
-            why = f"its settings changed since it was trained ({', '.join(changed)})."
-    if why is not None:
-        return StepStatus("stale", f"Out of date: {why}")
-    return StepStatus("current", CURRENT_TRAINED.format(n=len(record["notes"]["sessions"]),
-                                                        when=time_of_day(record["ended"])))
+        source = (record.get("notes") or {}).get("source")
+        return CURRENT_ADOPTED.format(project=project_of(source), when=time_of_day(record["ended"]))
+    return CURRENT_TRAINED.format(n=len((record.get("notes") or {}).get("sessions") or []),
+                                  when=time_of_day(record["ended"]))
 
 
-def _adopted_status(project: Project, named: TrainedModel, record: Mapping, trained_settings: Mapping) -> StepStatus:
-    """Train PCA's status when Setup names a model fitted before: whether the project's components are a copy of
-    its PCA, ``named.pca``, as that PCA is now (by the run that wrote it), with the settings it was trained with."""
-    if record.get("step") != ADOPT_STEP:
-        return StepStatus("stale", TRAINED_HERE)
-    source = (record.get("notes") or {}).get("source")
-    if not source or abspath(source) != abspath(named.pca):
-        return StepStatus("stale", OTHER_PCA)
-    entry = _input_for(record, project, source)
-    if Path(source).is_file() and (entry is None or not unchanged(entry, source)):
-        return StepStatus("stale", SOURCE_AGAIN.format(project=project_of(source)))
-    changed = _settings_changed(project, trained_settings)
-    if changed:
-        return StepStatus("stale", f"Out of date: its settings changed since it was copied ({', '.join(changed)}).")
-    return StepStatus("current", CURRENT_ADOPTED.format(project=project_of(source),
-                                                        when=time_of_day(record["ended"])))
+def _scores_outputs(project: Project, walk: Walk) -> list[Output]:
+    """The project's scores and changepoints as the judgement compares them: against the project's components, the
+    included recordings' extractions, the recordings included and the ``pca`` settings that change each; the
+    changepoints against the scores too."""
+    included = _included(project)
+    keys = [key for key, _ in included]
+    again = "Train PCA ran again" if trained(project) is not None else "Train PCA was trained again"
+    components = Input(components_path(project), "train-pca", again, gone="the PCA is gone")
+    extractions = _extractions(walk, included)
+    scores = scores_path(project)
+    whose = "Scores and changepoints' settings"
+    return [
+        Output(scores, "the scores", "the scores were computed", plural=True, name="scores", whose=whose,
+               inputs=[components, *extractions],
+               settings=_compared(ApplyPCAOptions, _resolve(project, ApplyPCAOptions, {})), recordings=keys,
+               unfinished=SCORES_UNFINISHED),
+        Output(changepoints_path(project), "the changepoints", "the changepoints were found", plural=True,
+               name="changepoints", whose=whose,
+               inputs=[components, Input(scores, "scores-and-changepoints", ""), *extractions],
+               settings=_compared(ChangepointsOptions, _resolve(project, ChangepointsOptions, {})), recordings=keys,
+               unfinished=CHANGEPOINTS_UNFINISHED),
+    ]
 
 
-def _scores_status(project: Project, label) -> StepStatus:
-    train = _train_status(project, label)
-    if train.state == "stale":
-        return StepStatus("blocked", WAITING_STALE, _going_ahead_on(project, train))
-    if train.state != "current":
-        return StepStatus("blocked", WAITING_NONE)
-    outputs = (scores_path(project), changepoints_path(project))
-    if not all(path.is_file() for path in outputs):
-        return StepStatus("none", NOT_RUN)
-    try:
-        made = [read_record(path) for path in outputs]
-    except Exception:  # noqa: BLE001 -- outputs a person can't tell the making of are out of date
-        return StepStatus("stale", NO_RECORD.format(it="they were"))
+def _scores_waits(project: Project, walk: Walk) -> str | None:
+    """Why Scores and changepoints has nothing to run on although Train PCA has run: an included session's
+    extraction is missing, or the components can't be read."""
     components = components_path(project)
-    for record in made:
-        entry = _input_for(record, project, components)
-        if entry is None or not unchanged(entry, components):
-            return StepStatus("stale", TRAINED_AGAIN)
-    for record in made:
-        why = _sessions_changed(record, project, _included(project), "they were computed", label)
-        if why is not None:
-            return StepStatus("stale", f"Out of date: {why}")
-    return StepStatus("current", CURRENT_SCORES.format(n=len(made[-1]["notes"]["sessions"]),
-                                                       when=time_of_day(made[-1]["ended"])))
+    if components.is_file() and not h5py.is_hdf5(components):
+        return UNREADABLE_PCA.format(path=components)
+    return _missing_extractions(project, walk)
 
 
-def _going_ahead_on(project: Project, train: StepStatus) -> OutOfDateEarlier | None:
-    """Train PCA, out of date as ``train`` says, as the step Scores and changepoints can go ahead on with the
-    components as they are; None when it can't, since they cannot be opened (the step's input check says what is
-    wrong with them) or were trained with other settings than ``config.yaml`` sets (``check_trained_settings``)."""
-    components = components_path(project)
-    if not components.is_file() or not h5py.is_hdf5(components):
-        return None
-    try:
-        check_trained_settings(str(components), project)
-    except TrainedSettingsError:
-        return None
-    return OutOfDateEarlier.of("scores-and-changepoints", "train-pca", train)
+def _scores_current(project: Project, judged: Judged) -> str:
+    record = judged.outputs["changepoints"].record
+    return CURRENT_SCORES.format(n=len((record.get("notes") or {}).get("sessions") or []),
+                                 when=time_of_day(record["ended"]))
 
 
-def status(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> StepStatus:
-    """Whether ``step``'s output (``train-pca``, ``scores-and-changepoints``) is up to date with ``project``, and
-    why not (Claude's drafts, for John).
-
-    Train PCA is out of date when the sessions included differ from those its record notes, when an extraction
-    is not the one it read (``moseq2_common.records.unchanged``), or when ``config.yaml`` sets one of
-    ``TRAINED_SETTINGS`` to another value. When Setup names a model fitted before, it is up to date when the
-    components are a copy of that model's PCA (``adopt_pca``) as the PCA is now, with the settings it was trained
-    with; components copied while Setup names none are out of date. Scores and changepoints waits while Train PCA
-    is not up to date, and can go ahead anyway on components out of date unless they were trained with other
-    settings than ``config.yaml`` sets (``StepStatus.earlier``); it is out of date when the components it read are
-    not the project's components now, or when its sessions changed as Train PCA's can. ``label`` names each session
-    in the text (its key when None).
-    """
-    label = label or (lambda key: key)
-    if step == "train-pca":
-        return _train_status(project, label)
-    if step == "scores-and-changepoints":
-        return _scores_status(project, label)
-    raise ValueError(f"No PCA step {step!r}: the steps are train-pca and scores-and-changepoints.")
+#: The PCA steps as the judgement of whether each step's output is up to date reads them
+#: (``moseq2_common.up_to_date``).
+DECLARED_STEPS = (
+    Step("train-pca", _train_runs_on, _train_outputs, waits=lambda project, walk: (
+        None if trained(project) is not None else _missing_extractions(project, walk)), current=_train_current),
+    Step("scores-and-changepoints", ("train-pca", "extract"), _scores_outputs, waits=_scores_waits,
+         current=_scores_current),
+)
 
 
 # ------------------------------------------------------------------------------- results

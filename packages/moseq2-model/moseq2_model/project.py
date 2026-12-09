@@ -15,8 +15,8 @@ take turns and the second finds the first running, and:
    A lock naming a cluster job is removed only once SLURM no longer lists that
    job as queued or running: Stop cancels a job at once, SLURM ends its process
    afterwards, and until then the job holds the lock and the start stops with
-   W35. Then, while Scores and changepoints is out of date, ask whether to go
-   ahead with the scores as they are
+   W35. Then, while Scores and changepoints is out of date or running, ask
+   whether to go ahead with the scores as they are
    (``moseq2_common.project.EarlierOutOfDate``, answered by
    ``even_if_out_of_date``, decision 9), and do nothing when told not to;
 2. save the settings typed: the fit's into ``config.yaml``'s ``model`` section,
@@ -64,8 +64,8 @@ the next try. Where it runs is never put back. A fit that has started keeps the
 settings typed however it ends: stopped (Stop, Ctrl-C, W39) or failed, on this
 computer or the cluster, including a process or job ended outright. The model
 from before is kept, and once the settings typed differ from those it was
-fitted with it reads out of date (``status``), so Analysis asks whether to go
-ahead with it (decision 9).
+fitted with it reads out of date (``moseq2_common.up_to_date``), so Analysis asks
+whether to go ahead with it (decision 9).
 
 Every write a fit makes as it ends belongs to that fit: its lock is removed
 only while it names that fit (``step_lock``), its progress file is written only
@@ -88,8 +88,14 @@ fitting and rounds (``FitRun.labelling``).
 
 ``fit_run`` says where the fit stands, from the submission record, the progress
 file and, for a job, SLURM; ``follow`` reports it until it ends, and ``stop``
-ends it. ``status`` says whether the model is up to date with the project, and
-why not; ``fit_results`` is what the step's GUI draws of the model, and
+ends it. Whether the model is up to date is the judgement's
+(``moseq2_common.up_to_date``), which reads the step as ``DECLARED_STEPS``
+declares it: the scores (and the changepoints, when the fit aimed for their
+median), the recordings included, their groups when the fit gave each group its
+own transitions (``separate_trans``), and every ``model`` setting, or, labelling
+with a model fitted before, that model as it is now; while a fit is queued or
+running, its status says how far it has got (``fit_running_text``).
+``fit_results`` is what the step's GUI draws of the model, and
 ``target_duration`` the syllable length a fit would aim for.
 
 The file layer is reached through its module (``steps.fit_model``), never by a
@@ -126,7 +132,7 @@ from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
     setting_fields
-from moseq2_common.project import LOCK_FOLDER, Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, \
+from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
     process_running, read_exclude, settings_files, started_from, step_lock
 from moseq2_common.records import read_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
@@ -135,6 +141,7 @@ from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_f
 from moseq2_common.syllables import occurrences
 from moseq2_common.trained import TrainedModel, missing_model, own_file, project_of, trained
 from moseq2_common.timestamps import frame_rate
+from moseq2_common.up_to_date import Input, Judged, Output, Reason, Setting, Step, Walk, input_entry
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_model import steps
 from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, ApplyOptions, FitComputing, FitOptions, check_targets, \
@@ -142,9 +149,9 @@ from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, ApplyOptions, FitCom
 from moseq2_model.train.util import FIT_BAR, FitNaNError
 
 __all__ = ["FIGURES", "FIT_CLASSES", "JOB_FILE", "JOB_LOG", "JOB_NAME", "LOCK_FILE", "MODEL_FILE", "MODELS_FOLDER",
-           "PROGRESS_FILE", "STALLED_AFTER", "STARTING_FILE", "SUBMITTED_FILE", "FitRun", "fit_model", "fit_results",
-           "fit_run", "follow", "gpu_devices", "labelling_line", "run_job", "start", "status", "stop",
-           "target_duration"]
+           "PROGRESS_FILE", "STALLED_AFTER", "STARTING_FILE", "SUBMITTED_FILE", "DECLARED_STEPS", "FitRun",
+           "fit_model", "fit_results", "fit_run", "fit_running_text", "follow", "gpu_devices", "labelling_line",
+           "run_job", "start", "stop", "target_duration"]
 
 #: The folder in the project holding the model and its figures.
 MODELS_FOLDER = "models"
@@ -721,20 +728,11 @@ OTHER_SCORES_FIX = ("press Use it in Train PCA, then run Scores and changepoints
 
 def _check_scores_from(project: Project, named: TrainedModel) -> None:
     """W28 when the project has no PC scores; stop when they were not computed with the project's copy of the
-    PCA Setup names (``moseq2_pca.project.adopt_pca``) as it is now."""
+    PCA Setup names (``moseq2_pca.project.adopt_pca``) as it is now (``_scores_from``)."""
     scores = _scores_file(project)
     if not scores.is_file():
         raise ExpectedError(NO_SCORES.format(has="no PC scores yet"), fix=SCORES_FIX)
-    components = _components_file(project)
-    try:
-        copied = read_record(components)
-        computed = read_record(scores)
-    except Exception:  # noqa: BLE001 -- scores or components a person can't tell the making of are not the model's
-        copied = computed = None
-    source = ((copied or {}).get("notes") or {}).get("source")
-    entry = _input_for(computed, project, components) if computed is not None else None
-    if (source is None or abspath(source) != abspath(named.pca) or entry is None
-            or not unchanged(entry, components)):
+    if not _scores_from(project, named):
         raise ExpectedError(OTHER_SCORES.format(scores=scores, project=named.project), fix=OTHER_SCORES_FIX)
 
 
@@ -1323,115 +1321,143 @@ def stop(project: Project) -> FitRun | None:
     return run
 
 
-# ------------------------------------------------------------------------------- status
+# ------------------------------------------------------------------------------- whether it is up to date
 
 
-#: What each status says (W43).
-NOT_RUN = "Not run yet."
+#: What the status says when the model is up to date (W43; labelled with a model fitted before, W56).
 CURRENT = "Up to date: fitted to all {n} included recordings, {when}."
-SCORES_AGAIN = "Out of date: Scores and changepoints ran again since it was fitted."
-NO_RECORD = "Out of date: nothing records how it was made."
-#: What it says when Setup names a model fitted before, and after it stops naming one (the first two W56, the
-#: rest Claude's drafts, for John).
 CURRENT_LABELLED = "Up to date: all {n} included recordings labelled with the model from {project}, {when}."
-OTHER_MODEL = "Out of date: Setup names a different model."
-MODEL_AGAIN = "Out of date: the model from {project} was fitted again since it labelled these recordings."
-FITTED_HERE = ("Out of date: it was fitted to these recordings, and Setup now says to label them with a model "
-               "fitted before.")
-LABELLED_IN_LEARN = ("Out of date: these recordings were labelled with the model from {project}, and Setup now says "
-                     "to learn syllables from them.")
-SCORES_AGAIN_LABELLED = "Out of date: Scores and changepoints ran again since the recordings were labelled."
+#: W43 while a fit runs; while its job waits in the cluster's queue (Claude's draft); and until its first round
+#: ends (in place of "round 0 of N").
+FITTING = "Fitting: round {done} of {total}, started {when}{where}."
+QUEUED = "Waiting in the cluster's queue since {when}."
+GETTING_READY = "Getting ready…"
+#: W56's progress while the step labels the recordings with a model fitted before, in W43's form.
+LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
+#: The reasons when Setup names a model fitted before, and after it stops naming one (the first W56, the rest
+#: Claude's drafts, for John); and the wait while the scores were not computed with that model's PCA (Claude's
+#: draft).
+OTHER_MODEL = "Setup names a different model"
+MODEL_AGAIN = "the model from {project} was fitted again"
+FITTED_HERE = "the model was fitted to these recordings, and Setup now says to label them with a model fitted before"
+LABELLED_IN_LEARN = ("these recordings were labelled with the model from {project}, and Setup now says to learn "
+                     "syllables from them")
+WAITING_OTHER_SCORES = ("Waiting for Scores and changepoints: the scores weren't computed with the PCA of the model "
+                        "from {project}. Press Use it in Train PCA, then run Scores and changepoints.")
+#: What a reason adds about an included recording the model doesn't cover (Claude's draft).
+ADDED_NOTE = " (Analysis leaves {it} out)"
 
 
-def _were(keys: Sequence[str], label: Callable[[str], str]) -> str:
-    return f"{', '.join(label(key) for key in keys)} {'was' if len(keys) == 1 else 'were'}"
+def fit_running_text(run: FitRun) -> str:
+    """What Fit model's status says while ``run`` is queued or running (W43): "Getting ready…" for a fit no round
+    of which has ended."""
+    if run.state == "queued":
+        return QUEUED.format(when=time_of_day(run.started))
+    if run.state == "running" and not run.labelling and not run.done:
+        return GETTING_READY
+    where = " on the cluster" if run.job_id else ""
+    total = run.total if run.total is not None else "?"
+    return (LABELLING if run.labelling else FITTING).format(done=run.done or 0, total=total,
+                                                            when=time_of_day(run.started), where=where)
 
 
-def _input_for(record: Mapping, project: Project, path: str | os.PathLike) -> Mapping | None:
-    """The input of ``record`` that is ``path``: by its path relative to the project, else its absolute path."""
-    absolute = abspath(path)
+def _live(project: Project) -> FitRun | None:
+    run = fit_run(project)
+    return run if run is not None and run.live else None
+
+
+def _scores_from(project: Project, named: TrainedModel) -> bool:
+    """Whether the project's PC scores were computed with its copy of the PCA of ``named``
+    (``moseq2_pca.project.adopt_pca``), as that copy is now."""
+    scores = _scores_file(project)
+    components = _components_file(project)
     try:
-        relative = Path(os.path.relpath(absolute, Path(project.folder).resolve())).as_posix()
-    except ValueError:
-        relative = None
-    for item in record.get("inputs") or []:
-        if not isinstance(item, Mapping):
-            continue
-        if (relative is not None and item.get("relative_path") == relative) or item.get("path") == absolute:
-            return item
-    return None
+        copied = read_record(components)
+        computed = read_record(scores)
+    except Exception:  # noqa: BLE001 -- scores or components a person can't tell the making of are not the model's
+        return False
+    source = ((copied or {}).get("notes") or {}).get("source")
+    entry = input_entry(computed, project, components) if isinstance(computed, Mapping) else None
+    return source is not None and abspath(source) == abspath(named.pca) and entry is not None and \
+        unchanged(entry, components)
 
 
-def _plain(value):
-    return list(value) if isinstance(value, tuple) else value
-
-
-def _labelled_status(project: Project, named: TrainedModel | None, record: Mapping) -> StepStatus | None:
-    """Why the project's model is out of date for where Setup says its syllables come from: labels from a model
-    fitted before while Setup names none, a fitted model while it names one, labels from another model than the
-    one it names, or from that model before it was fitted again; None when none of these is so."""
+def _mode_reasons(project: Project, named: TrainedModel | None, record: Mapping) -> list[Reason]:
+    """Why the model is out of date for where Setup says the syllables come from: labels from a model fitted before
+    while Setup names none, a fitted model while it names one, or labels from another model than the one it
+    names."""
     labelled = record.get("step") == APPLY_STEP
     source = (record.get("notes") or {}).get("trained_model")
+    root = ("mode", "fit-model")
     if named is None:
-        return StepStatus("stale", LABELLED_IN_LEARN.format(project=project_of(source or ""))) if labelled else None
+        return [Reason("mode", root, LABELLED_IN_LEARN.format(project=project_of(source or "")), "fit-model")] \
+            if labelled else []
     if not labelled:
-        return StepStatus("stale", FITTED_HERE)
+        return [Reason("mode", root, FITTED_HERE, "fit-model")]
     if not source or abspath(source) != abspath(named.model):
-        return StepStatus("stale", OTHER_MODEL)
-    entry = _input_for(record, project, source)
-    if Path(source).is_file() and (entry is None or not unchanged(entry, source)):
-        return StepStatus("stale", MODEL_AGAIN.format(project=project_of(source)))
-    return None
+        return [Reason("mode", root, OTHER_MODEL, "fit-model")]
+    return []
 
 
-def status(project: Project, *, label: Callable[[str], str] | None = None) -> StepStatus:
-    """Whether the project's model is up to date, and why not (W43).
-
-    Not run yet without ``MODEL_FILE``. Out of date when the scores it was fitted to are not the project's scores
-    now (Scores and changepoints ran again), when a recording it was fitted to was left out or one left out was
-    included again, or when a fit setting in ``config.yaml`` differs from the one it was fitted with. When Setup
-    names a model fitted before, it is up to date when it holds the included recordings' labels from that model
-    as the model is now, on the project's scores now (W56); labels from a model fitted before are out of date
-    while Setup names none. ``label`` names each recording in the text (its key when None).
-    """
-    label = label or (lambda key: key)
+def _outputs(project: Project, walk: Walk) -> list[Output]:
+    """The project's model as the judgement compares it (``moseq2_common.up_to_date``): against the scores (and the
+    changepoints, when the fit aimed for their median), the recordings included, their groups when it fitted each
+    group its own transitions, and the ``model`` settings; labelled with a model fitted before, against that model
+    as it is now and the labelling's settings."""
     model = _path(project, MODEL_FILE)
-    if not model.is_file():
-        return StepStatus("none", NOT_RUN)
-    try:
-        record = read_record(model)
-        notes = record["notes"]
-        recorded = list(notes["sessions"])
-    except Exception:  # noqa: BLE001 -- a model a person can't tell the making of is out of date
-        return StepStatus("stale", NO_RECORD)
+    record = walk.record(model)
     named = trained(project)
-    mode = _labelled_status(project, named, record)
-    if mode is not None:
-        return mode
-    since = "the recordings were labelled" if named is not None else "it was fitted"
-    scores = _scores_file(project)
-    entry = _input_for(record, project, scores)
-    if entry is None or not scores.is_file() or not unchanged(entry, scores):
-        return StepStatus("stale", SCORES_AGAIN_LABELLED if named is not None else SCORES_AGAIN)
     try:
-        keys = [item["key"] for item in _included(project, quiet=True)]
+        included = _included(project, quiet=True)
     except BookkeepingError:
-        keys = []
-    gone = [key for key in recorded if key not in keys]
-    if gone:
-        return StepStatus("stale", f"Out of date: {_were(gone, label)} left out after {since}.")
-    back = [key for key in keys if key not in recorded]
-    if back:
-        return StepStatus("stale", f"Out of date: {_were(back, label)} included again since {since}.")
+        included = []
+    scores = Input(_scores_file(project), "scores-and-changepoints", "Scores and changepoints ran again",
+                   gone="the scores are gone")
+    changepoints = Input(_changepoints_file(project), "scores-and-changepoints", "Scores and changepoints ran again",
+                         gone="the changepoints are gone", optional=True)
+    mode = _mode_reasons(project, named, record) if isinstance(record, Mapping) else []
+    common = dict(record=record, check=lambda _record: mode, only_check=bool(mode),
+                  recordings=[item["key"] for item in included], added_note=ADDED_NOTE, whose="Fit model's settings")
     if named is not None:
-        return StepStatus("current", CURRENT_LABELLED.format(n=len(recorded), project=project_of(notes["trained_model"]),
-                                                             when=time_of_day(record["ended"])))
-    now = _resolve(project, FitOptions, {}).as_dict()
-    fitted = record.get("options") or {}
-    changed = [name for name, value in now.items() if _plain(value) != _plain(fitted.get(name, value))]
-    if changed:
-        return StepStatus("stale", f"Out of date: its settings changed since it was fitted ({', '.join(changed)}).")
-    return StepStatus("current", CURRENT.format(n=len(recorded), when=time_of_day(record["ended"])))
+        opts = _resolve(project, ApplyOptions, {})
+        source = Input(Path(named.model), "", MODEL_AGAIN.format(project=project_of(named.model)),
+                       gone=f"the model from {project_of(named.model)} is gone")
+        return [Output(model, "the labels", "the recordings were labelled", plural=True,
+                       inputs=[scores, source], settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
+                                                          for name in setting_fields(ApplyOptions)], **common)]
+    opts = _resolve(project, FitOptions, {})
+    separate = isinstance(record, Mapping) and bool((record.get("options") or {}).get("separate_trans"))
+    return [Output(model, "the model", "the model was fitted", inputs=[scores, changepoints],
+                   settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
+                             for name in setting_fields(FitOptions)],
+                   groups={item["key"]: item["group"] for item in included} if separate else None, **common)]
+
+
+def _waits(project: Project, walk: Walk) -> str | None:
+    """Why Fit model has nothing to run on although Scores and changepoints has run: Setup names a model fitted
+    before, and the scores were not computed with its PCA."""
+    named = trained(project)
+    if named is None or _scores_from(project, named):
+        return None
+    return WAITING_OTHER_SCORES.format(project=named.project)
+
+
+def _current(project: Project, judged: Judged) -> str:
+    record = judged.outputs[""].record
+    notes = record.get("notes") or {}
+    n = len(notes.get("sessions") or [])
+    if record.get("step") == APPLY_STEP:
+        return CURRENT_LABELLED.format(n=n, project=project_of(notes.get("trained_model") or ""),
+                                       when=time_of_day(record["ended"]))
+    return CURRENT.format(n=n, when=time_of_day(record["ended"]))
+
+
+#: Fit model as the judgement of whether each step's output is up to date reads it (``moseq2_common.up_to_date``):
+#: running while a fit is queued or running (``fit_run``), whose progress its status says.
+DECLARED_STEPS = (
+    Step("fit-model", ("scores-and-changepoints",), _outputs, running=_live, waits=_waits, current=_current,
+         running_text=fit_running_text),
+)
 
 
 # ------------------------------------------------------------------------------- results and figures
