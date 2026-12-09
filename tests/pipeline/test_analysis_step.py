@@ -10,7 +10,9 @@ nothing. Its button runs ``moseq2_viz.project.analyze`` in the background, each
 part's row following the run and Watch appearing beside each syllable as its
 crowd movie is done. A name typed is saved with a record naming the model;
 names saved for an earlier fit are a decision first (W50). While Fit model is
-not up to date the step waits (W51).
+not up to date the step waits (W51): with no model, showing nothing else; with
+one, showing what it computed before, its button asking first whether to go
+ahead (decision 9).
 
 Every test works on a light copy (``analysis_projects.light_copy``) of the
 project ``moseq2 analyze`` ran in (``conftest.analyzed``). Fit model's status
@@ -357,28 +359,71 @@ def test_names_from_an_earlier_fit_ask_before_clearing(project, in_folder, fit_u
     assert widget.problem == {}
 
 
-def test_waits_for_fit_model_when_out_of_date(project, in_folder, monkeypatch):
+def test_waits_for_fit_model_and_goes_ahead_when_told(project, in_folder, monkeypatch):
+    """Fit model out of date or running: the step says it waits, shows what it computed before, and its button
+    asks before any work, going ahead only once told to. With no model, it waits with nothing else shown."""
     from moseq2_app import status
     from moseq2_viz import project as analysis
 
-    ran = []
-    monkeypatch.setattr(analysis, "analyze", lambda *args, **kwargs: ran.append(args))
+    ran = []  # the analysis' work, once nothing stops it
+    monkeypatch.setattr(analysis, "_analyze", lambda project: ran.append(project.folder))
     # the bundle's model was fitted before records: Fit model is not up to date
     assert status.step_status(project, "fit-model").state not in ("current", "running")
+    label = status.gui_labels(project)
+    found = status.earlier_out_of_date(project, "analyze", label=label)
+    assert (found.step, found.earlier, found.running) == ("analyze", "fit-model", False)
 
     widget = _open(project, in_folder)
 
-    assert widget.status == {"state": "blocked", "text": status.ANALYSIS_WAITING_STALE, "blocked": True}
-    assert status.step_status(project, "analyze") == StepStatus("blocked", status.ANALYSIS_WAITING_STALE)
+    assert widget.status == {"state": "blocked", "text": status.ANALYSIS_WAITING_STALE, "blocked": False,
+                             "behind": found.note}
+    judged = status.step_status(project, "analyze", label=label)
+    assert (judged.state, judged.text, judged.earlier) == ("blocked", status.ANALYSIS_WAITING_STALE, found)
+    # what was computed before shows, each part as up to date as its own record says
+    assert {part["state"] for part in widget.parts} == {"current"}
+    assert widget.results["syllables"] and widget.movies and sorted(widget.figures) == ["dendrogram", "fingerprints"]
+    widget.start()
+    widget.wait(60)
+    assert widget.status["question"] == {"title": found.note, "text": found.means}
+    assert (widget.run["state"], ran) == ("idle", [])
+    widget._on_msg(widget, {"action": "cancel"}, [])
+    assert "question" not in widget.status
+    assert (widget.run["state"], ran) == ("idle", [])
+
+    widget.start()
+    widget.wait(60)
+    widget._on_msg(widget, {"action": "go_ahead"}, [])
+    assert widget.wait(60)["state"] == "finished", widget.problem
+    assert len(ran) == 1
+    assert "question" not in widget.status
+
+    stale = StepStatus("stale", "Out of date: the scores were computed again since it was fitted.")
+    for fit, text, note, means in (
+            (stale, status.ANALYSIS_WAITING_STALE,
+             "Fit model is out of date (the scores were computed again since it was fitted).",
+             "Going ahead uses its results as they are, and what Analysis makes will be out of date once Fit model "
+             "runs again."),
+            (StepStatus("running", "Fitting: round 3 of 100, started 10:00."), status.ANALYSIS_WAITING_RUNNING,
+             "Fit model is running now.",
+             "Going ahead uses its results from before, and what Analysis makes will be out of date once Fit model "
+             "finishes.")):
+        monkeypatch.setattr(status, "_fit_status", lambda project, label, fit=fit: fit)
+        widget.refresh()
+        assert widget.status == {"state": "blocked", "text": text, "blocked": False, "behind": note}
+        widget.start()
+        widget.wait(60)
+        assert widget.status["question"] == {"title": note, "text": means}
+        widget._on_msg(widget, {"action": "cancel"}, [])
+    # Fit model never run: it waits, with nothing to go ahead on
+    monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("none", "Not run yet."))
+    widget.refresh()
+    assert widget.status == {"state": "blocked", "text": status.ANALYSIS_WAITING_NONE, "blocked": True}
     assert (widget.parts, widget.results, widget.movies, widget.figures, widget.decision, widget.labeler) == (
         [], {}, [], {}, {}, False)
     widget.start()
-    assert (widget.run["state"], ran) == ("idle", [])
-
-    for state, text in (("running", status.ANALYSIS_WAITING_RUNNING), ("none", status.ANALYSIS_WAITING_NONE)):
-        monkeypatch.setattr(status, "_fit_status", lambda project, label, state=state: StepStatus(state, "Fit model."))
-        widget.refresh()
-        assert widget.status == {"state": "blocked", "text": text, "blocked": True}
+    widget.wait(60)
+    # nothing starts or asks
+    assert ("question" in widget.status, len(ran)) == (False, 1)
     # once Fit model is up to date, it no longer waits
     monkeypatch.setattr(status, "_fit_status", lambda project, label: StepStatus("current", "Up to date."))
     widget.refresh()

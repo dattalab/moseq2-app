@@ -429,7 +429,10 @@ def test_switching_back_makes_pca_and_fit_out_of_date(tmp_path, fitted):
     assert model.status(project) == StepStatus(
         "stale", f"Out of date: these recordings were labelled with the model from {source}, and Setup now says to "
                  "learn syllables from them.")
-    assert step_status(project, "fit-model") == StepStatus("blocked", WAITING_STALE)
+    fit = step_status(project, "fit-model")
+    assert (fit.state, fit.text) == ("blocked", WAITING_STALE)
+    # with scores to go ahead on (decision 9)
+    assert fit.earlier.earlier == "scores-and-changepoints"
 
 
 def test_going_back_to_learning_puts_back_the_pca_settings_the_copy_wrote(tmp_path, fitted, monkeypatch):

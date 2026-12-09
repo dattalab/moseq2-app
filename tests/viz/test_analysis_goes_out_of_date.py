@@ -77,7 +77,7 @@ def test_fitting_the_model_again_puts_every_part_out_of_date(project, monkeypatc
     assert status(project) == StepStatus("stale", MODEL_AGAIN)
     assert _states(project) == dict.fromkeys(PARTS, "stale")
     ran = only_parts(monkeypatch)
-    analyze(project)
+    analyze(project, even_if_out_of_date=True)
     assert ran == list(PARTS)
 
 
@@ -93,7 +93,7 @@ def test_extracting_a_recording_again_puts_every_part_out_of_date(project, monke
     assert status(project) == StepStatus("stale", EXTRACTED_AGAIN)
     assert _states(project) == dict.fromkeys(PARTS, "stale")
     ran = only_parts(monkeypatch)
-    analyze(project)
+    analyze(project, even_if_out_of_date=True)
     assert ran == list(PARTS)
 
 
@@ -112,7 +112,7 @@ def test_changing_a_crowd_movie_setting_puts_only_the_crowd_movies_out_of_date(p
     assert status(project) == StepStatus("stale", SETTINGS_AGAIN.format(names="max_examples"))
     assert _states(project) == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
-    analyze(project)
+    analyze(project, even_if_out_of_date=True)
     assert ran == ["crowd_movies"]
 
 
@@ -127,7 +127,7 @@ def test_naming_or_renaming_a_syllable_puts_only_the_dendrogram_out_of_date(proj
 
     with monkeypatch.context() as patch:
         _real_parts_only(patch, {"dendrogram"})
-        analyze(project)
+        analyze(project, even_if_out_of_date=True)
     assert status(project).state == "current"
     assert figure_data(project, "dendrogram")["names"] == {"0": "rear"}
 
@@ -135,7 +135,7 @@ def test_naming_or_renaming_a_syllable_puts_only_the_dendrogram_out_of_date(proj
     assert status(project) == StepStatus("stale", NAMES_AGAIN)
     assert _states(project) == {key: "stale" if key == "dendrogram" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
-    analyze(project)
+    analyze(project, even_if_out_of_date=True)
     assert ran == ["dendrogram"]
 
 
@@ -152,5 +152,5 @@ def test_a_crowd_movie_deleted_by_hand_is_rendered_again(project, monkeypatch):
     assert status(project) == StepStatus("stale", UNFINISHED)
     assert _states(project) == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
-    run = analyze(project)
+    run = analyze(project, even_if_out_of_date=True)
     assert ran == ["crowd_movies"] and run.written == ["crowd_movies"]

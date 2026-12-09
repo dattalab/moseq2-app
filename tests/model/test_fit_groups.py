@@ -28,7 +28,7 @@ def test_a_project_fit_warns_nothing_about_groups(tmp_path, capsys):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        model.fit_model(project, reporter=reporter)
+        model.fit_model(project, even_if_out_of_date=True, reporter=reporter)
 
     printed = capsys.readouterr()
     said = [*reporter.statuses, *reporter.warnings, *(str(w.message) for w in caught), printed.out, printed.err]
@@ -49,7 +49,8 @@ def test_separate_trans_with_one_group_stops_naming_assign_groups(tmp_path, monk
     set_groups(project, {key: "saline" for key, *_ in SESSIONS})
 
     with pytest.raises(ExpectedError) as raised:
-        model.fit_model(project, settings={"separate_trans": True}, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, settings={"separate_trans": True},
+                        reporter=CollectingReporter())
 
     config = project.config_file
     assert str(raised.value) == (f"`separate_trans` is on in {config}, which fits each group its own transitions, "
@@ -65,7 +66,7 @@ def test_separate_trans_with_one_group_stops_naming_assign_groups(tmp_path, monk
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
     set_groups(project, {"xerus/depth.avi": "saline", "yak/depth.avi": "drug", "zebra/depth.avi": "drug"})
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert fitted[0]["groups"] == {"uuid-xerus": "saline", "uuid-yak": "drug", "uuid-zebra": "drug"}
     assert fitted[0]["sessions"] == ["uuid-xerus", "uuid-yak", "uuid-zebra"]

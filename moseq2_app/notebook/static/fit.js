@@ -106,7 +106,7 @@ function results(r) {
 }
 
 // While a fit runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
-function fitFooter(status, run, hasModel, labelling, onStart, onStop) {
+function fitFooter(status, run, hasModel, labelling, onStart, onStop, onAnswer) {
   if (run.state === "running") {
     const verb = run.labelling ? "Labelling" : "Fitting";
     return h("div", { class: "m2-footer dirty" },
@@ -116,12 +116,12 @@ function fitFooter(status, run, hasModel, labelling, onStart, onStop) {
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   // waiting for Scores and changepoints with no model yet: the button still names the first fit
-  const shownStatus = status.blocked && !hasModel ? { ...status, state: "none" } : status;
+  const shownStatus = status.state === "blocked" && !hasModel ? { ...status, state: "none" } : status;
   return runFooter(shownStatus, run, labelling
     ? { first: "Label recordings", again: "Label again", stale: "Label recordings",
       note: "The settings above are saved when labelling starts." }
     : { first: "Fit the model", again: "Fit again", stale: "Fit again",
-      note: "The settings above are saved when fitting starts." }, onStart);
+      note: "The settings above are saved when fitting starts." }, onStart, onAnswer);
 }
 
 function render({ model, el }) {
@@ -142,7 +142,8 @@ function render({ model, el }) {
       results(r),
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
       fitFooter(status, run, r.median !== undefined, model.get("mode") === "trained",
-        () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" })),
+        () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" }),
+        (action) => model.send({ action })),
     ].filter(Boolean));
   }
 

@@ -95,7 +95,11 @@ def set_groups(project: Project, groups: Mapping[str, str]) -> None:
 def model_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: Sequence[str] = (),
                   groups: Mapping[str, str] | None = None, scores: bool = True, changepoints: bool = True) -> Project:
     """A project in ``folder`` as Scores and changepoints leaves it (module docstring); without ``scores`` or
-    ``changepoints`` the project has not got that far."""
+    ``changepoints`` the project has not got that far.
+
+    Its scores were written without a Train PCA behind them, so Fit model counts Scores and changepoints as out
+    of date (``moseq2_app.status``) and asks whether to go ahead with them; a test that fits answers yes
+    (``even_if_out_of_date``, ``--even-if-out-of-date``)."""
     project = pca_project(folder, sessions, exclude=exclude)
     set_section(project, "model", FAST)
     if groups:

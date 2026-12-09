@@ -180,18 +180,43 @@ def test_train_pca_is_out_of_date_once_a_recording_is_left_out(tmp_path, in_fold
                              "text": "Out of date: yak was left out after it was trained."}
 
 
-def test_scores_wait_for_an_out_of_date_train_pca(tmp_path, in_folder):
+def test_scores_wait_for_an_out_of_date_train_pca_and_go_ahead_when_told(tmp_path, in_folder):
+    """Train PCA out of date: Scores and changepoints says it waits, and its button stays on with a note naming
+    what is out of date. Pressed, it asks before any work; Cancel closes the question, and Go ahead anyway computes
+    the scores with the components as they are (decision 9)."""
     project = pca_project(tmp_path / "project")
     in_folder(project.folder)
     _trained(project)
     _scored(project)
     assert _open(project, in_folder, "scores_and_changepoints").status["state"] == "current"
     set_exclude(project, [SESSIONS[1][0]])
+    scores = Path(project.folder) / "_pca" / "pca_scores.h5"
+    before = read_record(scores)["ended"]
 
     widget = _open(project, in_folder, "scores_and_changepoints")
 
-    assert widget.status == {"state": "blocked", "blocked": True,
+    note = "Train PCA is out of date (yak was left out after it was trained)."
+    assert widget.status == {"state": "blocked", "blocked": False, "behind": note,
                              "text": "Waiting for Train PCA, which is out of date. Run it again first."}
+    widget.start(dict(widget.saved))
+    widget.wait(60)
+    assert widget.status["question"] == {
+        "title": note, "text": "Going ahead uses its results as they are, and what Scores and changepoints makes "
+                               "will be out of date once Train PCA runs again."}
+    assert widget.run["state"] == "idle"
+    widget._on_msg(widget, {"action": "cancel"}, [])
+    assert "question" not in widget.status and widget.run["state"] == "idle"
+    assert read_record(scores)["ended"] == before
+
+    widget.start(dict(widget.saved))
+    widget.wait(60)
+    widget._on_msg(widget, {"action": "go_ahead"}, [])
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    assert "question" not in widget.status
+    assert read_record(scores)["ended"] != before
+    assert read_record(scores)["notes"]["sessions"] == [key for key, *_ in SESSIONS if key != SESSIONS[1][0]]
 
 
 def test_every_chart_shown_is_saved(tmp_path, in_folder):

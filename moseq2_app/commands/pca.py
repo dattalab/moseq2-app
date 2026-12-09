@@ -16,7 +16,9 @@ first (or last) frames of each recording.
 A step that would replace an output it wrote before, without its
 ``--overwrite-pca-*`` option, asks first when the command runs on a terminal;
 without one (a script, a job) it stops saying how to answer (W21,
-``moseq2_app.cli.decided``).
+``moseq2_app.cli.decided``). ``moseq2 scores-and-changepoints`` asks the same
+way whether to go ahead while Train PCA is out of date, unless
+``--even-if-out-of-date`` answers in advance.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from pathlib import Path
 
 import click
 
-from moseq2_app.cli import common_options, decided, project_here, run_step, settings_flags, typed_settings
+from moseq2_app.cli import (common_options, decided, even_if_out_of_date_option, project_here, run_step, settings_flags,
+                            typed_settings)
 from moseq2_common.options import described_argument, read_settings
 from moseq2_pca.options import (PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ClipScoresOptions, ScoresComputing,
                                 TrainPCAComputing, TrainPCAOptions)
@@ -71,15 +74,17 @@ def train_pca(ctx, quiet, debug, **_):
 @click.command("scores-and-changepoints", short_help="Describe every frame by the components, and find when the "
                                                      "mouse switches movement.")
 @settings_flags(*SCORES_CLASSES)
+@even_if_out_of_date_option
 @common_options
 @click.pass_context
-def scores_and_changepoints(ctx, quiet, debug, **_):
+def scores_and_changepoints(ctx, even_if_out_of_date, quiet, debug, **_):
     """Describe every frame by the components Train PCA learned, then find the moments the mouse switches from one
     movement to the next.
 
     Run it in the project folder, after Train PCA. It writes the scores and the changepoints, with their figures,
     into the project's _pca folder. Settings typed as options are saved to the project first; where it runs is the
-    project's computing settings for scores-and-changepoints.
+    project's computing settings for scores-and-changepoints. When Train PCA is out of date, it asks whether to go
+    ahead with the components as they are; without a terminal it stops, unless --even-if-out-of-date is given.
     """
     from moseq2_pca import project as pca
 
@@ -89,7 +94,8 @@ def scores_and_changepoints(ctx, quiet, debug, **_):
         project = project_here("scores-and-changepoints")
         return decided(lambda **answer: pca.scores_and_changepoints(project, settings=settings, reporter=reporter,
                                                                     **answer),
-                       command="scores-and-changepoints", flag="--overwrite-pca-apply true")
+                       command="scores-and-changepoints", flag="--overwrite-pca-apply true",
+                       even_if_out_of_date=even_if_out_of_date)
 
     run_step(work, quiet=quiet, debug=debug)
 

@@ -79,7 +79,7 @@ def test_every_model_command_calls_its_step(tmp_path, scores, called, options, m
     project = model_project(tmp_path / "project")
     fitted = tmp_path / "model.p"
     fitted.write_bytes(b"a model")
-    for args, cwd in ((["fit-model"], project.folder),
+    for args, cwd in ((["fit-model", "--even-if-out-of-date"], project.folder),
                       (["standalone", "fit-model", scores, "-o", tmp_path / "out.p", "--kappa", "100"], tmp_path),
                       (["standalone", "apply-model", fitted, scores, "-o", tmp_path / "applied.p"], tmp_path)):
         result = _run(args, cwd)

@@ -6,8 +6,8 @@ step's GUI shows (``moseq2_app.status.project_status``): not run yet, up to
 date, out of date and why, waiting for the step before it, or running; for
 Setup, the Arena tool, Extract and Assign groups, what their GUIs list. ``--json``
 prints the same as a list of ``{"step", "state", "text"}``. The lines go to
-standard output, since they are what the command is for; nothing is computed or
-written.
+standard output, since they are what the command is for; nothing is computed
+(``moseq2_app.status`` says what reading Fit model's status may write).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def show_status(as_json, quiet, debug):
     date and why, waiting for the step before it, or how far a run has got. Setup, the Arena tool, Extract and
     Assign groups say what they hold: the camera, the animals and the recordings; the recordings with arena
     settings of their own; how many recordings are extracted and still to extract; and the groups. Nothing is
-    computed or written.
+    computed.
     """
     from moseq2_app.status import STEPS as NAMES, project_status
 

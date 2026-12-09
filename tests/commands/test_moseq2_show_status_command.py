@@ -271,6 +271,27 @@ def test_a_running_fit_says_how_far_it_has_got(tmp_path, in_folder, monkeypatch,
     assert _shown(_open(project, in_folder, "analysis")) == _entry(found["analyze"])
 
 
+@pytest.mark.parametrize("labelling", [False, True])
+def test_a_fit_before_its_first_round_ends_is_getting_ready(tmp_path, in_folder, monkeypatch, labelling):
+    """A fit none of whose rounds has ended says it is getting ready, as its GUI does, never "round 0"; labelling
+    counts recordings, so it says how many it has labelled from the first."""
+    from moseq2_model import project as model
+
+    project = pca_project(tmp_path / "project")
+    running = model.FitRun(state="running", where="notebook", started=datetime.now().astimezone().isoformat(),
+                           pid=os.getpid(), host="here", done=0, total=3 if labelling else 300, labelling=labelling)
+    monkeypatch.setattr(model, "fit_run", lambda project: running)
+
+    found = _entry(_json(project)["fit-model"])
+
+    assert found["state"] == "running"
+    if labelling:
+        assert found["text"].startswith("Labelling 0 of 3 recordings, started ")
+    else:
+        assert found["text"] == "Getting ready…"
+    assert _shown(_open(project, in_folder, "fit_model")) == found
+
+
 def test_extraction_diagnostics_reads_what_it_saved_and_compares_nothing(tmp_path, raw_sessions, monkeypatch):
     """Extraction diagnostics' line is the GUI's lead while what its last run saved is up to date, and otherwise
     says it has not run or why it is out of date; the recordings are never compared."""

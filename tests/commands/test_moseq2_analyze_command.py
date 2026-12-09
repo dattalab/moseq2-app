@@ -1,11 +1,12 @@
 """``moseq2 analyze`` in a project folder; the ``moseq2-viz`` program is gone.
 
 ``moseq2 analyze`` runs Analysis in the project in the working folder
-(``moseq2_viz.project.analyze``): it says when Fit model is out of date and goes
-on (W48), writes each part of the analysis into the model's analysis folder,
-saying which it wrote and which were up to date, and ends with where they are
-(W49). The ``moseq2-viz`` program and its commands are removed; ``moseq2
-analyze`` is what replaces them.
+(``moseq2_viz.project.analyze``): told to go ahead while Fit model is out of
+date (``--even-if-out-of-date``; the question itself is
+``tests/steps/test_going_ahead.py``'s), it writes each part of the analysis
+into the model's analysis folder, saying which it wrote and which were up to
+date, and ends with where they are (W49). The ``moseq2-viz`` program and its
+commands are removed; ``moseq2 analyze`` is what replaces them.
 """
 
 from __future__ import annotations
@@ -29,18 +30,15 @@ def _lines(output: str) -> list[str]:
 
 
 def test_moseq2_analyze_writes_its_outputs_and_says_where(analyzed):
-    from moseq2_viz.project import MODEL_OUT_OF_DATE_FIX, PARTS, WROTE
+    from moseq2_viz.project import PARTS, WROTE
 
     result = analyzed.result
     lines = _lines(result.output)
 
     assert result.exit_code == 0, result.output
-    # said once, before any result is written (the test suite also shows libraries' deprecation warnings, which a
-    # person's command line does not)
-    (stale,) = [i for i, line in enumerate(lines) if line.startswith("Warning: The model is out of date (")]
-    assert lines[stale].endswith(f"To fix it: {MODEL_OUT_OF_DATE_FIX}"), lines[stale]
+    # told to go ahead, it asks nothing and warns nothing about the model
+    assert not [line for line in lines if "Go ahead anyway?" in line or "model is out of date" in line], lines
     wrote = [i for i, line in enumerate(lines) if line.startswith("Wrote ")]
-    assert stale < wrote[0]
     assert [lines[i] for i in wrote] == [WROTE.format(title=t) for t in PARTS.values()]
     assert re.fullmatch(
         r"Analyzed 20 recordings in 2 groups \(47 syllables\) in [0-9a-z ]+: 12 results written, 0 already up to "

@@ -1,11 +1,12 @@
 // Step 9, Analysis: what is computed (a row for each part, the crowd movies with a bar while they render),
 // then the dashboard: the syllables (name each one, watch its crowd movie once it is ready), how the groups
 // differ, how syllables follow each other in each group, the recordings' fingerprints and the syllables as a
-// tree, each drawn from the numbers the analysis saved beside its figure. While Fit model is not up to date the
-// step waits, saying so, and shows nothing else. State from Python:
+// tree, each drawn from the numbers the analysis saved beside its figure. While Fit model hasn't been run the
+// step waits, saying so, and shows nothing else; while it is out of date or running, the step shows what it
+// computed before and its button asks first whether to go ahead. State from Python:
 // `status`, `parts`, `run`, `lines`, `problem`, `results`, `names`, `labeler`, `decision`, `movies` and
-// `figures`. The page sends `start`, `stop`, `name` (as a name is typed), `movie` (the movie's bytes come
-// back), `clear_names` and `not_now`.
+// `figures`. The page sends `start`, `stop`, `go_ahead`, `cancel`, `name` (as a name is typed), `movie` (the
+// movie's bytes come back), `clear_names` and `not_now`.
 
 // Each group's colour in "How the groups differ" and the fingerprints, in order (the prototype's two first),
 // cycled past six; the saved figures use the same (moseq2_viz.steps.GROUP_COLORS).
@@ -334,7 +335,7 @@ function treeChart(d) {
 }
 
 // Running: where, that it runs inside the notebook, and Stop. Otherwise the run footer.
-function analysisFooter(status, run, onStart, onStop) {
+function analysisFooter(status, parts, run, onStart, onStop, onAnswer) {
   if (run.state === "running") {
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
@@ -342,7 +343,9 @@ function analysisFooter(status, run, onStart, onStop) {
         "This runs inside this notebook: closing the notebook or restarting its kernel stops it, and the parts done are kept."),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
-  return runFooter(status, run, RUN_LABELS, onStart);
+  // waiting for Fit model with no part computed yet: the button still names the first run
+  const none = status.state === "blocked" && parts.every((p) => p.state === "none");
+  return runFooter(none ? { ...status, state: "none" } : status, run, RUN_LABELS, onStart, onAnswer);
 }
 
 function render({ model, el }) {
@@ -549,8 +552,9 @@ function render({ model, el }) {
       foot.replaceChildren();
       return;
     }
-    foot.replaceChildren(analysisFooter(status, model.get("run"),
-      () => model.send({ action: "start", settings: {} }), () => model.send({ action: "stop" })));
+    foot.replaceChildren(analysisFooter(status, model.get("parts"), model.get("run"),
+      () => model.send({ action: "start", settings: {} }), () => model.send({ action: "stop" }),
+      (action) => model.send({ action })));
   }
 
   function onRun() {
@@ -582,6 +586,7 @@ function render({ model, el }) {
   model.on("msg:custom", onMessage);
   for (const name of ["status", "parts", "lines", "problem", "phase"]) model.on(`change:${name}`, paintHead);
   model.on("change:status", paintFoot);
+  model.on("change:parts", paintFoot);
   model.on("change:run", onRun);
   model.on("change:results", () => { paintTable(); paintCharts(); });
   model.on("change:labeler", paintTable);

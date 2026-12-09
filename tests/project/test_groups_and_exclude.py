@@ -69,7 +69,7 @@ def fit(root, reporter=None, **settings):
     config = read_yaml(str(root / "config.yaml"))
     config["model"].update(settings)
     write_yaml(config, str(root / "config.yaml"))
-    fit_model(Project.at(root), reporter=reporter or CollectingReporter())
+    fit_model(Project.at(root), even_if_out_of_date=True, reporter=reporter or CollectingReporter())
     return root / "models" / "model.p"
 
 
@@ -126,7 +126,7 @@ def analyze_transitions(root, monkeypatch):
 
     def run():
         with contextlib.suppress(SystemExit):
-            analysis.analyze(Project.at(root), reporter=reporter)
+            analysis.analyze(Project.at(root), even_if_out_of_date=True, reporter=reporter)
 
     return reporter.statuses, printed(run)
 

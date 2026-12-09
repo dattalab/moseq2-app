@@ -37,7 +37,7 @@ def test_a_kappa_that_is_not_a_number_stops_fit_model_naming_the_file(project, f
     set_section(project, "model", {"kappa": "scan"})
 
     with pytest.raises(ExpectedError) as raised:
-        model.fit_model(project, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     assert str(raised.value) == (f"`kappa` is 'scan' in the `model` section of {project.config_file}, and a fit "
                                  "holds kappa at one positive number.")
@@ -54,7 +54,7 @@ def test_a_target_that_is_not_a_positive_number_stops_fit_model(project, fits, v
     set_section(project, "model", {"target_duration": value})
 
     with pytest.raises(ExpectedError, match=r"^`target_duration` is .* in the `model` section of "):
-        model.fit_model(project, reporter=CollectingReporter())
+        model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
     assert not fits
 
 
@@ -65,7 +65,7 @@ def test_a_number_or_null_kappa_is_fitted(project, fits, kappa):
 
     set_section(project, "model", {"kappa": kappa})
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     job = read_yaml(str(fits[0]))
     assert job["model"]["kappa"] == kappa

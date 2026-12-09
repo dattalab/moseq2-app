@@ -188,8 +188,7 @@ class PCAStep(RunningStep):
         state = pca.status(self.project, self.STEP, label=name)
         with self._lock:
             running = self.run.get("state") == "running" and "started" in self.run
-            self.status = self._running_status() if running else \
-                {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
+            self.status = self._running_status() if running else self._status_of(state)
         self.results = self._results(name)
 
     def _results(self, name) -> dict:

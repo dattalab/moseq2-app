@@ -118,7 +118,8 @@ def test_compute_changepoints_falsy_config(
     (tmp_path / "_pca").mkdir()
     h5py.File(tmp_path / "_pca" / "pca.h5", "w").close()  # the components it reads; the work is stubbed
 
-    result = moseq2(tmp_path, "scores-and-changepoints", *typed)
+    # nothing records the making of the components, so Train PCA counts as out of date: told to go ahead
+    result = moseq2(tmp_path, "scores-and-changepoints", "--even-if-out-of-date", *typed)
     assert result.exit_code == 0, result.output
 
     got = changepoints_received[0]

@@ -44,7 +44,8 @@ def scores_and_changepoints(tmp_path, *args):
     before = os.getcwd()
     os.chdir(tmp_path)
     try:
-        return CliRunner().invoke(cli, ["scores-and-changepoints", *args])
+        # nothing records the making of the components, so Train PCA counts as out of date: told to go ahead
+        return CliRunner().invoke(cli, ["scores-and-changepoints", "--even-if-out-of-date", *args])
     finally:
         os.chdir(before)
 

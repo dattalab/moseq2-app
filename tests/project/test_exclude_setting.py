@@ -186,7 +186,7 @@ def test_fit_model_leaves_out_config_yaml_s_list(project, monkeypatch):
         monkeypatch.setattr(model, name, lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
 
-    result = invoke(cli, "fit-model", "--target-duration", "0.4", cwd=project)
+    result = invoke(cli, "fit-model", "--even-if-out-of-date", "--target-duration", "0.4", cwd=project)
 
     assert result.exit_code == 0, result.output
     assert fitted[0]["sessions"] == ["uuid-b", "uuid-c"]
@@ -246,7 +246,8 @@ def test_the_record_names_the_sessions_used(project, monkeypatch):
     monkeypatch.setattr(model, "_save_figures", lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
 
-    model.fit_model(Project.at(project), settings={"target_duration": 0.4}, reporter=CollectingReporter())
+    model.fit_model(Project.at(project), settings={"target_duration": 0.4}, even_if_out_of_date=True,
+                    reporter=CollectingReporter())
 
     notes = read_record(project / "models" / "model.p")["notes"]
     assert notes["sessions"] == [BEE, CAT]

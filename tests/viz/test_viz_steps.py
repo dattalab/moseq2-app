@@ -49,7 +49,7 @@ def called(analysis_project_1_6, tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         for name in FILE_LAYER:
             patch.setattr(steps, name, recorder(name))
-        analyze(project)
+        analyze(project, even_if_out_of_date=True)
     return project, calls
 
 

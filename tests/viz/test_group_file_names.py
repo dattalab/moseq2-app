@@ -112,7 +112,7 @@ def test_analysis_with_such_groups_is_up_to_date_once_run(analysis_project_1_6, 
     monkeypatch.setattr(analysis, "_parts",
                         lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key == "transition_matrices"])
 
-    run = analysis.analyze(project)
+    run = analysis.analyze(project, even_if_out_of_date=True)
 
     assert run.written == ["transition_matrices"] and sorted(run.groups) == sorted(TYPED)
     assert analysis.status_by_part(project).parts == {"transition_matrices": "current"}

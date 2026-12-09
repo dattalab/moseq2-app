@@ -285,12 +285,14 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     generate_config(str(pca_project / "config.yaml"), overwrite=True)
     listing_a_session(pca_project)
     monkeypatch.chdir(pca_project)
-    for step, command in ((train_pca, "train-pca"), (scores_and_changepoints, "scores-and-changepoints")):
+    # Train PCA's stand-in records nothing, so Scores and changepoints counts it out of date and is told to go ahead
+    for step, command, told in ((train_pca, "train-pca", False),
+                                (scores_and_changepoints, "scores-and-changepoints", True)):
         widget = step()
-        widget.start(dict(widget.saved))
+        widget.start(dict(widget.saved), even_if_out_of_date=told or None)
         run = widget.wait(timeout=120)
         assert run["state"] == "finished", (run, widget.problem)
-        assert run_pca(command, pca_project).exit_code == 0
+        assert run_pca(command, pca_project, *(["--even-if-out-of-date"] if told else [])).exit_code == 0
     monkeypatch.chdir(project)
     for name, calls in pca_steps.items():
         (notebook, notebook_place), (command_line, command_line_place) = calls
@@ -326,10 +328,11 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     data = read_yaml(str(config))
     data["model"]["target_duration"] = 0.4  # the changepoints file here is a placeholder, with nothing to aim for
     write_yaml(data, str(config))
-    result = CliRunner().invoke(moseq2_cli, ["fit-model"])
+    # the scores here are placeholders with no Train PCA behind them, so both fits are told to go ahead
+    result = CliRunner().invoke(moseq2_cli, ["fit-model", "--even-if-out-of-date"])
     assert result.exit_code == 0, result.output
     (project / "models" / "fit-submitted.yaml").unlink()  # the stand-in fit left no progress: it is no longer going
-    fit_project.fit_model(Project.at(project))
+    fit_project.fit_model(Project.at(project), even_if_out_of_date=True)
     _same(fits[1], fits[0])
 
 
@@ -362,7 +365,7 @@ def test_a_job_file_names_its_project(project, monkeypatch):
     job_files = []
     monkeypatch.setattr(fit_project, "run_job", lambda job_file, **_: job_files.append(job_file))
 
-    fit_project.fit_model(Project.at(project), settings={"target_duration": 0.4})
+    fit_project.fit_model(Project.at(project), settings={"target_duration": 0.4}, even_if_out_of_date=True)
 
     (job_file,) = job_files
     assert job_file.parent == project / "models"

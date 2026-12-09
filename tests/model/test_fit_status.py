@@ -25,11 +25,12 @@ def test_none_current_and_each_stale_reason(tmp_path):
     project = model_project(tmp_path / "project", exclude=["yak/depth.avi"])
     assert model.status(project) == StepStatus("none", "Not run yet.")
 
-    model.fit_model(project, reporter=CollectingReporter())
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
 
     now = model.status(project)
     assert now.state == "current"
-    assert re.fullmatch(r"Up to date: fitted to all 2 included recordings, \d{4}-\d\d-\d\d at \d\d:\d\d\.", now.text)
+    when = r"(\d{4}-\d\d-\d\d at )?(1[0-2]|[1-9]):[0-5]\d [ap]m"  # moseq2_common.clock.time_of_day
+    assert re.fullmatch(r"Up to date: fitted to all 2 included recordings, " + when + r"\.", now.text)
 
     set_exclude(project, [])
     assert model.status(project) == StepStatus(

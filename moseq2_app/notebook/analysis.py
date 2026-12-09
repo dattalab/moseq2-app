@@ -5,8 +5,12 @@ movie), how the groups differ, how syllables follow each other, and the figures 
 reads the project and computes nothing. "Computed" holds the step's status
 (``moseq2_app.status.analysis_status``: not run yet, up to date, or out of date
 and why, W51) and each part of the analysis (``moseq2_viz.project.PARTS``) with
-whether it is up to date. While Fit model is not up to date the step waits,
-saying so, and shows nothing else. Once the analysis has run, the dashboard
+whether it is up to date. While Fit model hasn't been run, the step waits,
+saying so, and shows nothing else. While it is out of date or running, the step
+says it waits, lists its parts and shows what it computed before, and its button
+stays live with a note saying so and asks first whether to go ahead with the
+model as it is (``moseq2_app.notebook._widget``, decision 9). Once the analysis
+has run, the dashboard
 draws what ``moseq2_viz.project.analysis_results`` gives for the project's model
 and the groups now: "Syllables", those that make up 99% of the times syllables
 occur, in the model's numbering, which puts the one that occurs most first, each
@@ -36,9 +40,9 @@ earlier fit of the model don't fit this one: the step shows a decision before
 the name boxes (W50), "Clear the old names" or "Not now", and the boxes stay
 hidden until the old names are cleared.
 
-Each request from the page is a message: ``start``, ``stop``, ``name``
-(``syllable``, ``name``), ``movie`` (``syllable``; the movie's bytes come back),
-``clear_names`` and ``not_now``. Nothing any of them prints reaches the cell.
+Each request from the page is a message: ``start``, ``stop``, ``go_ahead``,
+``cancel``, ``name`` (``syllable``, ``name``), ``movie`` (``syllable``; the
+movie's bytes come back), ``clear_names`` and ``not_now``. Nothing any of them prints reaches the cell.
 """
 
 from __future__ import annotations
@@ -267,10 +271,12 @@ class AnalysisWidget(RunningStep):
         labels = self._labels()
         judged = analysis_status(self.project, label=lambda key: labels.get(key, key))
         state = judged.status
-        self.status = {"state": state.state, "text": state.text, "blocked": state.state == "blocked"}
+        self.status = self._status_of(state)
         self.parts = [{"key": key, "name": PART_NAMES.get(key, key), "state": value}
                       for key, value in judged.parts.items()]
-        shown = state.state != "blocked" and (self._ran or state.state in ("current", "stale"))
+        # waiting for a Fit model that is out of date or running, what was computed before still shows
+        computed = any(value != "none" for value in judged.parts.values())
+        shown = not self.status["blocked"] and (self._ran or state.state in ("current", "stale") or computed)
         self._show(analysis.analysis_results(self.project) if shown else {})
 
     def _show(self, results: Mapping) -> None:
@@ -326,15 +332,16 @@ class AnalysisWidget(RunningStep):
         return ready
 
     # ---- running
-    def start(self, settings: Mapping | None = None) -> None:
+    def start(self, settings: Mapping | None = None, *, even_if_out_of_date: bool | None = None) -> None:
         """Start the analysis in the background (``RunningStep.start``), the project read again first; nothing
-        starts while it waits for Fit model, or while a run is going."""
+        starts while it waits for a Fit model that hasn't been run, or while a run is going. While Fit model is out
+        of date or running it asks first, unless ``even_if_out_of_date`` says to go ahead."""
         if not self._finished.is_set():
             return
         self.refresh()
         if self.status.get("blocked"):
             return
-        super().start(settings)
+        super().start(settings, even_if_out_of_date=even_if_out_of_date)
 
     def _items(self) -> list[str]:
         return [part["key"] for part in self.parts] or list(PARTS)
@@ -345,7 +352,7 @@ class AnalysisWidget(RunningStep):
         self._ran = True
         self._show(analysis.analysis_results(self.project))
         self._next_part()
-        return analysis.analyze(self.project, settings=dict(settings) or None,
+        return analysis.analyze(self.project, settings=dict(settings) or None, even_if_out_of_date=self._answer(),
                                 reporter=_AnalysisReporter(self, reporter))
 
     def _next_part(self) -> None:

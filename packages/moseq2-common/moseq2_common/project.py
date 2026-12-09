@@ -46,10 +46,20 @@ date and why, waiting for the step before it, or being made by a run going on.
 A step's project layer (``moseq2_<package>.project``) lists the settings files a
 step in the project reads as its record's inputs (``settings_files``). Where a
 step needs a person's decision (an output that already exists, one of several
-things to pick), neither layer asks: it raises a ``DecisionNeeded``
-(``OverwriteNeeded``, ``ChoiceNeeded``) before doing any work or printing
-anything, and the interface asks and calls it again with the answer passed as
-the exception's ``keyword`` (``moseq2_common.interface.answered``).
+things to pick, an earlier step out of date), neither layer asks: it raises a
+``DecisionNeeded`` (``OverwriteNeeded``, ``ChoiceNeeded``, ``EarlierOutOfDate``)
+before doing any work or printing anything, and the interface asks and calls it
+again with the answer passed as the exception's ``keyword``
+(``moseq2_common.interface.answered``).
+
+A step that runs on what an earlier step made waits while that earlier step has
+never run, and goes ahead anyway when told to while it is out of date or running
+(``going_ahead``): ``OutOfDateEarlier`` says which step is out of date and why.
+The steps chain across packages (Scores and changepoints on Train PCA, Fit model
+on Scores and changepoints, Analysis on Fit model), so the chain is moseq2-app's,
+which installs every package (``moseq2_app.status``); ``earlier_out_of_date``
+reaches it, and finds no earlier step out of date where moseq2-app is not
+installed.
 """
 
 from __future__ import annotations
@@ -59,7 +69,7 @@ import json
 import os
 import socket
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -69,8 +79,9 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepRunning
 from moseq2_common.yaml import read_yaml, write_config
 
-__all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "OldProjectError",
-           "OutdatedNotebookError", "OverwriteNeeded", "Project", "check_not_old", "find_project", "is_job_file",
+__all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
+           "OldProjectError", "OutOfDateEarlier", "OutdatedNotebookError", "OverwriteNeeded", "Project",
+           "check_not_old", "earlier_out_of_date", "find_project", "going_ahead", "is_job_file",
            "old_project_message", "outdated_names", "outdated_notebook_message", "check_session_names",
            "exclude_note", "read_exclude", "read_groups", "session_key", "settings_files", "standalone_note",
            "step_lock", "StepStatus", "process_running", "started_from", "write_groups"]
@@ -345,6 +356,90 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
     return [path for path in files if Path(path).is_file()]
 
 
+#: A step's note when the step it runs on is out of date, or running, beside its button in the GUI and first in its
+#: question (Claude's drafts, for John). ``why`` is that step's status line in its own words.
+EARLIER_NOTE = "{earlier} is out of date ({why})."
+EARLIER_RUNNING = "{earlier} is running now."
+#: What going ahead means, after the note: the question the GUI asks with "Go ahead anyway" and "Cancel", and a
+#: terminal asks with y and n (Claude's drafts, for John).
+GO_AHEAD_MEANS = ("Going ahead uses its results as they are, and what {step} makes will be out of date once {earlier} "
+                  "runs again.")
+GO_AHEAD_MEANS_RUNNING = ("Going ahead uses its results from before, and what {step} makes will be out of date once "
+                          "{earlier} finishes.")
+#: The status line of a step told not to go ahead (Claude's draft, for John).
+DID_NOT_RUN = "{step} didn't run: {note}"
+
+
+def _step_name(step: str) -> str:
+    """A step (``train-pca``) as messages name it (Train PCA)."""
+    return _STEP_NAMES.get(step, step)
+
+
+def _reason(text: str) -> str:
+    """A step's status line as the reason another step's note gives: its first sentence, without "Out of date: ",
+    "waiting for ..." in lower case."""
+    reason = text.removeprefix("Out of date: ").split(". ")[0].rstrip(".")
+    return reason[:1].lower() + reason[1:] if reason.startswith("Waiting") else reason
+
+
+@dataclass(frozen=True)
+class OutOfDateEarlier:
+    """The step ``step`` runs on, ``earlier``, when it is out of date or running, so ``step`` can go ahead anyway
+    with what ``earlier`` made before (decision 9). Both are steps as ``step_lock`` names them (``fit-model``)."""
+
+    step: str
+    earlier: str
+    #: Why ``earlier`` is out of date, as its status says it ("Train PCA ran again since they were computed"); empty
+    #: while it runs.
+    why: str = ""
+    #: Whether ``earlier`` is running now, with its results from before in place.
+    running: bool = False
+    #: The steps to run, in order, to bring ``earlier`` up to date: ``earlier`` last, after any it waits for itself;
+    #: none while it runs.
+    run_first: tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, step: str, earlier: str, status: StepStatus,
+           run_first: Sequence[str] | None = None) -> OutOfDateEarlier:
+        """``step`` waiting for ``earlier``, whose status is ``status``: running, out of date, or waiting for an
+        earlier step of its own. ``run_first`` as the field says; by default ``earlier`` after the steps its own
+        status says it can go ahead on."""
+        if status.state == "running":
+            return cls(step, earlier, running=True)
+        if run_first is None:
+            first = status.earlier.run_first if status.state == "blocked" and status.earlier is not None else ()
+            run_first = (*first, earlier)
+        return cls(step, earlier, why=_reason(status.text), run_first=tuple(run_first))
+
+    @property
+    def step_name(self) -> str:
+        """``step`` as messages name it (Fit model)."""
+        return _step_name(self.step)
+
+    @property
+    def earlier_name(self) -> str:
+        """``earlier`` as messages name it (Scores and changepoints)."""
+        return _step_name(self.earlier)
+
+    @property
+    def note(self) -> str:
+        """What is out of date: the note beside the step's button, and the first sentence of its question."""
+        if self.running:
+            return EARLIER_RUNNING.format(earlier=self.earlier_name)
+        return EARLIER_NOTE.format(earlier=self.earlier_name, why=self.why)
+
+    @property
+    def means(self) -> str:
+        """What going ahead means: the question's second sentence."""
+        means = GO_AHEAD_MEANS_RUNNING if self.running else GO_AHEAD_MEANS
+        return means.format(step=self.step_name, earlier=self.earlier_name)
+
+    @property
+    def did_not_run(self) -> str:
+        """The status line of the step told not to go ahead."""
+        return DID_NOT_RUN.format(step=self.step_name, note=self.note)
+
+
 @dataclass(frozen=True)
 class StepStatus:
     """Whether a step's output is up to date with the project, and why not, as the step's ``status`` says it."""
@@ -354,6 +449,9 @@ class StepStatus:
     state: str
     #: What the GUI says about it.
     text: str
+    #: While the step waits (``blocked``) for an earlier step that is out of date or running, rather than one that
+    #: has never run: that step, so the step can go ahead anyway (``going_ahead``). None otherwise.
+    earlier: OutOfDateEarlier | None = None
 
 
 class DecisionNeeded(Exception):
@@ -401,6 +499,54 @@ class ChoiceNeeded(DecisionNeeded):
         super().__init__(
             f"{step} needs a choice of {what}: {numbered}. Call it again with selection= the number of the one "
             "to use.")
+
+
+class EarlierOutOfDate(DecisionNeeded):
+    """The step ``found.step`` runs on, ``found.earlier``, is out of date or running, and ``found.step`` goes ahead
+    with what it made before only when told to (``going_ahead``).
+
+    The answer is ``even_if_out_of_date``: True goes ahead, False does nothing.
+    """
+
+    keyword = "even_if_out_of_date"
+
+    def __init__(self, found: OutOfDateEarlier):
+        self.found = found
+        super().__init__(
+            f"{found.note} {found.step_name} goes ahead only when told to. Call it again with "
+            f"even_if_out_of_date=True to go ahead with what {found.earlier_name} made before, or "
+            "even_if_out_of_date=False to do nothing.")
+
+
+def earlier_out_of_date(project: Project, step: str) -> OutOfDateEarlier | None:
+    """The step ``step`` runs on in ``project``, when it is out of date or running (``OutOfDateEarlier``); None when
+    it is up to date, when it has never run, when ``step`` runs on no earlier step, and where moseq2-app, whose chain
+    across the packages this is (``moseq2_app.status.earlier_out_of_date``), is not installed."""
+    import importlib.util
+
+    if importlib.util.find_spec("moseq2_app") is None:
+        return None
+    from moseq2_app.status import earlier_out_of_date as judged
+
+    return judged(project, step)
+
+
+def going_ahead(found: OutOfDateEarlier | None, even_if_out_of_date: bool | None) -> bool:
+    """Whether a step goes ahead, ``found`` being the earlier step it runs on when that is out of date or running
+    (``earlier_out_of_date``), else None.
+
+    True when ``found`` is None or ``even_if_out_of_date`` is True. With ``found`` and no answer
+    (``even_if_out_of_date`` None), raises ``EarlierOutOfDate``; a step calls this before any work. False when
+    told not to go ahead: a status line says the step didn't run, and the step does nothing.
+    """
+    if found is None or even_if_out_of_date:
+        return True
+    if even_if_out_of_date is None:
+        raise EarlierOutOfDate(found)
+    from moseq2_common import report
+
+    report.current().status(found.did_not_run)
+    return False
 
 
 #: The folder in a project where a running step leaves its lock file.
@@ -484,11 +630,11 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
     """Hold ``step``'s lock in ``project`` for the block: ``<project>/.moseq2/<step>.running``.
 
     The file is created only when it does not exist, and names this process, its host, when it started and
-    ``where`` (``notebook``, ``command line`` or ``script``; by default the front end the run was started
-    from); it is removed when the block ends. A lock held by a process still running, or on another
-    computer, raises ``StepRunning`` saying who holds it (W8), and for a holder on another computer, which
-    may have ended there without removing it, which file to delete then; one left by a process on this
-    computer that has ended is taken over.
+    ``where`` (``notebook``, ``command line``, ``script``, or ``cluster`` for a cluster job; by default the front
+    end the run was started from); it is removed when the block ends. A lock held by a process still running,
+    or on another computer, raises ``StepRunning`` saying who holds it (W8), and for a holder on another
+    computer, which may have ended there without removing it, which file to delete then; one left by a process
+    on this computer that has ended is taken over.
     """
     folder = Path(project.folder) / LOCK_FOLDER
     folder.mkdir(parents=True, exist_ok=True)

@@ -18,7 +18,9 @@ file it is given.
 A path typed on the command line is used instead, for that run. Outside a
 project the arguments stay required, and the message for one left out names it.
 Each command runs here with its step stood in for by a recorder of what it was
-given.
+given. The project's files are placeholders that nothing records the making of,
+so the step before each counts as out of date, and a command that runs its step
+is told to go ahead (``--even-if-out-of-date``).
 """
 
 from __future__ import annotations
@@ -137,7 +139,7 @@ def model(monkeypatch):
 
 def test_fit_model_fits_the_project_scores_into_models_model_p(project, model):
     cli, calls = model
-    run(cli, "fit-model", "--target-duration", "0.4", cwd=project)
+    run(cli, "fit-model", "--even-if-out-of-date", "--target-duration", "0.4", cwd=project)
 
     (input_file, dest_file, _), _ = calls["fit_model"]
     assert Path(input_file) == project / SCORES
@@ -249,7 +251,7 @@ def pca(monkeypatch):
 
 def test_scores_and_changepoints_read_the_project_components(project, pca):
     cli, calls = pca
-    run(cli, "scores-and-changepoints", "--overwrite-pca-apply", "true", cwd=project)
+    run(cli, "scores-and-changepoints", "--even-if-out-of-date", "--overwrite-pca-apply", "true", cwd=project)
 
     for step in ("apply_pca", "compute_changepoints"):
         args, _ = calls[step]

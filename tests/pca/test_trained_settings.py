@@ -81,10 +81,10 @@ def project(tmp_path, monkeypatch):
     return root
 
 
-def scores_and_changepoints(project):
+def scores_and_changepoints(project, **answers):
     from moseq2_pca.project import scores_and_changepoints
 
-    return scores_and_changepoints(Project.at(project))
+    return scores_and_changepoints(Project.at(project), **answers)
 
 
 def moseq2(project, *args):
@@ -125,7 +125,8 @@ def test_apply_pca_uses_the_trained_settings(project, monkeypatch):
     monkeypatch.setattr(wrappers, "apply_pca_dask", lambda **kwargs: used.update(kwargs))
     set_pca(project, gaussfilter_space=None, min_height=None, max_height=None, tailfilter_size=None)
 
-    scores_and_changepoints(project)
+    # Train PCA counts its settings as changed, so Scores and changepoints is told to go ahead (decision 9)
+    scores_and_changepoints(project, even_if_out_of_date=True)
 
     assert tuple(used["clean_params"]["gaussfilter_space"]) == (2.25, 1.5)
     assert (used["mask_params"]["min_height"], used["mask_params"]["max_height"]) == (5, 100)

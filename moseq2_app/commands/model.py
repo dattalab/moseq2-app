@@ -9,7 +9,10 @@ this process and returns once the fit has ended; on a SLURM cluster it submits
 one job and says how to follow it (W34), and ``moseq2 show-status`` says where
 it stands. Run again while the fit is queued or running, it says where the fit
 stands instead of starting another (W35); ``--wait`` follows the fit until it ends (``moseq2_model.project.follow``) and
-``--stop`` ends it (``moseq2_model.project.stop``, W45).
+``--stop`` ends it (``moseq2_model.project.stop``, W45). While Scores and
+changepoints is out of date it asks whether to go ahead with the scores as they
+are, and without a terminal stops naming ``--even-if-out-of-date``
+(``moseq2_app.cli.decided``).
 
 ``moseq2 standalone fit-model``, ``apply-model`` and ``count-frames`` run the
 file layer (``moseq2_model.steps``) on the files named, with one set of settings
@@ -21,7 +24,8 @@ from __future__ import annotations
 
 import click
 
-from moseq2_app.cli import EXIT_EXPECTED, common_options, project_here, run_step, settings_flags, typed_settings
+from moseq2_app.cli import (EXIT_EXPECTED, common_options, decided, even_if_out_of_date_option, project_here, run_step,
+                            settings_flags, typed_settings)
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import described_argument, read_settings
@@ -77,9 +81,10 @@ def interrupted_line(run) -> str:
 @click.option("--stop", "stop_fit", is_flag=True, default=False,
               help="Stop the project's fit when it is queued or running, instead of fitting; the model from before "
                    "is kept.")
+@even_if_out_of_date_option
 @common_options
 @click.pass_context
-def fit_model(ctx, wait, stop_fit, quiet, debug, **_):
+def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     """Fit the model: the syllables, the short movements behavior is made of, and how they follow each other.
 
     Run it in the project folder, after Scores and changepoints. It fits the PC scores of every included recording
@@ -90,7 +95,8 @@ def fit_model(ctx, wait, stop_fit, quiet, debug, **_):
     from before; where it runs is the project's computing settings for fit-model.
 
     On a cluster the fit is one job, and the command returns once it is submitted. Run `moseq2 show-status` to see
-    where the fit stands.
+    where the fit stands. When Scores and changepoints is out of date, it asks whether to go ahead with the scores
+    as they are; without a terminal it stops, unless --even-if-out-of-date is given.
 
     When `moseq2 setup --trained-model` names a model fitted before, it labels every included recording with
     that model into models/model.p instead of fitting one.
@@ -108,7 +114,9 @@ def fit_model(ctx, wait, stop_fit, quiet, debug, **_):
         running = model.fit_run(project)
         if not (wait and running is not None and running.live):
             try:
-                run = model.fit_model(project, settings=settings, reporter=reporter)
+                run = decided(lambda **answers: model.fit_model(project, settings=settings, reporter=reporter,
+                                                                **answers),
+                              command="fit-model", even_if_out_of_date=even_if_out_of_date)
             except KeyboardInterrupt:
                 click.echo(interrupted_line(model.fit_run(project)), file=capture.terminal())
                 raise click.exceptions.Exit(EXIT_EXPECTED) from None
