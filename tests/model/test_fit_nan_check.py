@@ -90,9 +90,9 @@ def test_the_message_names_the_round_what_went_nan_and_what_to_do(scores, sweeps
     assert str(raised.value) == ("The fit stopped at round 2 of 6: the model's movement dynamics (Ab) stopped being "
                                  "numbers (NaN). The model from before is kept.")
     assert raised.value.fix == (
-        "run Extraction diagnostics and leave out any recording it flags, then fit again; if it stops at the same "
-        "round, please report it at https://github.com/dattalab/moseq2-app/issues with the fit's log, this "
-        "command's output.")
+        "run Extraction diagnostics and leave out any recording it flags, then run Train PCA and Scores and "
+        "changepoints again before fitting again. If it stops at the same round, please report it at "
+        "https://github.com/dattalab/moseq2-app/issues with the fit's log, this command's output.")
     assert raised.value.with_log("/p/models/fit-job.log").fix.endswith("with the fit's log, /p/models/fit-job.log.")
 
 
