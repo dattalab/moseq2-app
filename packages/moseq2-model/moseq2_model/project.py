@@ -131,7 +131,7 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields
+    setting_fields, setting_named
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
     process_running, read_exclude, settings_files, started_from, step_lock
 from moseq2_common.records import read_record, unchanged
@@ -1426,13 +1426,14 @@ def _outputs(project: Project, walk: Walk) -> list[Output]:
         opts = _resolve(project, ApplyOptions, {})
         source = Input(Path(named.model), "", MODEL_AGAIN.format(project=project_of(named.model)),
                        gone=f"the model from {project_of(named.model)} is gone")
+        settings = [Setting(name, setting_named(ApplyOptions, name), getattr(opts, name))
+                    for name in setting_fields(ApplyOptions)]
         return [Output(model, "the labels", "the recordings were labelled", plural=True,
-                       inputs=[scores, source], settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
-                                                          for name in setting_fields(ApplyOptions)], **common)]
+                       inputs=[scores, source], settings=settings, **common)]
     opts = _resolve(project, FitOptions, {})
     separate = isinstance(record, Mapping) and bool((record.get("options") or {}).get("separate_trans"))
     return [Output(model, "the model", "the model was fitted", inputs=[scores, changepoints],
-                   settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
+                   settings=[Setting(name, setting_named(FitOptions, name), getattr(opts, name))
                              for name in setting_fields(FitOptions)],
                    groups={item["key"]: item["group"] for item in included} if separate else None, **common)]
 
@@ -1462,10 +1463,11 @@ def _current(project: Project, judged: Judged) -> str:
 
 
 #: Fit model as the judgement of whether each step's output is up to date reads it (``moseq2_common.up_to_date``):
-#: running while a fit is queued or running (``fit_run``), whose progress its status says.
+#: running while a fit is queued or running (``fit_run``), whose progress its status says, and the steps after it
+#: say a queued fit waits in the cluster's queue.
 DECLARED_STEPS = (
-    Step("fit-model", ("scores-and-changepoints",), _outputs, running=_live, waits=_waits, current=_current,
-         running_text=fit_running_text),
+    Step("fit-model", ("scores-and-changepoints",), _outputs, running=_live, queued=lambda run: run.state == "queued",
+         waits=_waits, current=_current, running_text=fit_running_text),
 )
 
 

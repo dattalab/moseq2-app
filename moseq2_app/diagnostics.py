@@ -296,8 +296,9 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
     """What the last run saved, as the judgement compares it (``moseq2_common.up_to_date.Output``): its list and
     record against the extractions there are now, each unchanged since, the ``mouse_threshold`` of ``opts`` and
     every file it wrote."""
+    from moseq2_common.options import setting_named
     from moseq2_common.records import read_record
-    from moseq2_common.up_to_date import Input, Output, Reason, Setting, listed
+    from moseq2_common.up_to_date import Input, Output, Reason, Setting, named
     from moseq2_common.yaml import read_yaml
 
     folder = Path(project.folder) / FOLDER
@@ -323,10 +324,11 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
         gone = [key for key in recordings if key not in extracted]
         if added:
             found.append(Reason("added", ("added", tuple(added)),
-                                NOT_COMPARED.format(names=listed([walk.label(key) for key in added])), STEP))
+                                NOT_COMPARED.format(names=named([walk.label(key) for key in added],
+                                                                len(extracted))), STEP))
         if gone:
             found.append(Reason("left out", ("no longer listed", tuple(gone)),
-                                NO_LONGER_LISTED.format(names=listed([walk.label(key) for key in gone])), STEP))
+                                NO_LONGER_LISTED.format(names=named([walk.label(key) for key in gone])), STEP))
         return found
 
     return Output(
@@ -335,7 +337,7 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
         inputs=[Input(h5, "extract", "{keys} {was} extracted again",
                       gone=f"the extraction of {walk.label(key)} is gone", key=key)
                 for key, h5 in extracted.items() if key in recordings],
-        settings=[Setting("mouse_threshold", "`extract.mouse_threshold`", opts.mouse_threshold)],
+        settings=[Setting("mouse_threshold", setting_named(type(opts), "mouse_threshold"), opts.mouse_threshold)],
         unfinished=UNFINISHED, check=check)
 
 

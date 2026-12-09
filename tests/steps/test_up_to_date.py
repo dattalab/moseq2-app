@@ -186,7 +186,7 @@ def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
     from moseq2_pca import project as pca
 
     set_section(chain, "pca", {"rank": 20})
-    reason = "Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20"
+    reason = "Train PCA's settings changed since the PCA was trained: Components to compute (`pca.rank`) 25 → 20"
     expected = {
         "train-pca": ("stale", f"Out of date: {reason}.", None),
         "scores-and-changepoints": ("stale", f"Out of date: {reason}.", f"Train PCA is out of date: {reason}."),
@@ -202,7 +202,8 @@ def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
 
 def test_a_changepoints_setting_changed_puts_scores_out_of_date_and_fit_model_asks(chain):
     set_section(chain, "pca", {"threshold": 0.6})
-    reason = "Scores and changepoints' settings changed since the changepoints were found: `pca.threshold` 0.5 → 0.6"
+    reason = ("Scores and changepoints' settings changed since the changepoints were found: How big a change counts "
+              "(`pca.threshold`) 0.5 → 0.6")
     _check(_rows(chain), {
         "train-pca": UP_TO_DATE["train-pca"],
         "scores-and-changepoints": ("stale", f"Out of date: {reason}.", None),
@@ -215,7 +216,7 @@ def test_a_fit_setting_changed_puts_fit_model_out_of_date(chain):
     _check(_rows(chain), {
         "scores-and-changepoints": UP_TO_DATE["scores-and-changepoints"],
         "fit-model": ("stale", "Out of date: Fit model's settings changed since the model was fitted: "
-                               "`model.num_iter` 3 → 4.", None),
+                               "Fitting rounds (`model.num_iter`) 3 → 4.", None),
     })
 
 
@@ -465,7 +466,7 @@ def test_the_question_names_what_to_run_first(chain):
     found = earlier_out_of_date(chain, "fit-model")
     assert found == OutOfDateEarlier(
         "fit-model", "scores-and-changepoints",
-        why="Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20",
+        why="Train PCA's settings changed since the PCA was trained: Components to compute (`pca.rank`) 25 → 20",
         run_first=("train-pca", "scores-and-changepoints"))
 
 
@@ -585,6 +586,73 @@ def test_a_question_asked_and_refused_refreshes_no_other_page(fitted, tmp_path, 
     scores._on_msg(scores, {"action": "go_ahead"}, [])
     assert scores.wait(300)["state"] == "finished", scores.problem
     assert refreshed
+
+
+# ------------------------------------------------------------------------------- how a reason names things
+
+
+def test_a_long_list_of_recordings_names_the_first_three_and_every_one_is_all_of_them(many, tmp_path):
+    """Past five recordings a reason names the first three and how many more; every recording it could name is all
+    of them. The recordings are named by folder, as the GUIs name them."""
+    from moseq2_app.status import gui_labels, step_status
+    from moseq2_common.project import Project
+
+    shutil.copytree(many.folder, tmp_path / "project")
+    project = Project.at(tmp_path / "project")
+    keys = [key for key, *_ in MANY]
+
+    set_exclude(project, keys[:6])
+    assert step_status(project, "train-pca", label=gui_labels(project)).text == (
+        "Out of date: the PCA includes rec00, rec01, rec02 and 3 more, which Setup now leaves out.")
+
+    set_exclude(project, [])
+    for key, where, *_ in MANY:
+        record_extraction(project, key, Path(project.folder) / "aggregate_results" / where / "results.h5")
+    assert re.fullmatch(_pattern("Out of date: all 32 recordings were extracted again since the PCA was trained "
+                                 "({T})."), step_status(project, "train-pca", label=gui_labels(project)).text)
+
+
+def test_a_setting_two_outputs_of_a_step_hold_is_named_once_by_it(chain):
+    """The scores and the changepoints both hold where the frames are read from; Scores and changepoints says a change
+    to it once, with the scores, and the changepoints' reason names only their own setting. Train PCA, which holds it
+    too, says it as its own reason."""
+    from moseq2_app.status import step_status
+
+    set_section(chain, "pca", {"h5_path": "/frames_again", "threshold": 0.6})
+    text = step_status(chain, "scores-and-changepoints").text
+    assert text == ("Out of date: Scores and changepoints' settings changed since the scores were computed: "
+                    "`pca.h5_path` /frames → /frames_again; Scores and changepoints' settings changed since the "
+                    "changepoints were found: How big a change counts (`pca.threshold`) 0.5 → 0.6; Train PCA's "
+                    "settings changed since the PCA was trained: `pca.h5_path` /frames → /frames_again."), text
+
+
+def test_a_fit_waiting_in_the_clusters_queue_is_said_to_wait_there(chain, monkeypatch):
+    """A fit whose job waits in the cluster's queue reads so in Fit model's own line, and the steps after it say it
+    waits there, not that it runs."""
+    from moseq2_model import project as model
+    from moseq2_viz import project as analysis
+
+    _analysis_written(monkeypatch)
+    analysis.analyze(chain, reporter=CollectingReporter())
+    queued = model.FitRun("queued", "cluster", started=datetime.now().astimezone().isoformat(), job_id="1234")
+    monkeypatch.setattr(model, "fit_run", lambda project: queued)
+
+    rows = _rows(chain, ("fit-model", "analyze"))
+    _check(rows, {"fit-model": ("running", "Waiting in the cluster's queue since {T}.", None),
+                  "analyze": ("stale", "Out of date: Fit model is waiting in the cluster's queue.",
+                              "Fit model is waiting in the cluster's queue.")})
+
+
+def test_extract_running_here_counts_what_it_has_to_do_in_progress(chain):
+    """While a run on this computer holds Extract's lock, a recording to extract again reads in progress, as one
+    whose cluster job runs does."""
+    from moseq2_app.status import step_status
+
+    set_section(chain, "extract", {"min_height": 12})
+    assert step_status(chain, "extract").text == "3 to redo."
+    with step_lock(chain, "extract", where="script"):
+        found = step_status(chain, "extract")
+    assert (found.state, found.text) == ("running", "3 in progress.")
 
 
 # ------------------------------------------------------------------------------- Extraction diagnostics

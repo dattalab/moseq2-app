@@ -355,7 +355,7 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
     assert widget.saved["rank"] == 5
     assert widget.status == {"state": "stale", "blocked": False,
                              "text": f"Out of date: Train PCA's settings changed since the PCA was trained: "
-                                     f"`pca.rank` {config['pca']['rank']} → 5."}
+                                     f"Components to compute (`pca.rank`) {config['pca']['rank']} → 5."}
 
 
 def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, monkeypatch):

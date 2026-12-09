@@ -360,6 +360,7 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
 #: root (``moseq2_common.up_to_date.Reason``).
 EARLIER_NOTE = "{earlier} is out of date: {why}."
 EARLIER_RUNNING = "{earlier} is running now."
+EARLIER_QUEUED = "{earlier} is waiting in the cluster's queue."
 #: What going ahead means, after the note: the question the GUI asks with "Go ahead anyway" and "Cancel", and a
 #: terminal asks with y and n (Claude's drafts, for John). The second also when a step before ``earlier`` is
 #: running, naming that step.
@@ -390,6 +391,8 @@ class OutOfDateEarlier:
     why: str = ""
     #: Whether ``earlier`` is running now, with its results from before in place.
     running: bool = False
+    #: Whether what runs of ``earlier`` is a job still waiting in the cluster's queue.
+    queued: bool = False
     #: The steps to run, in order, to bring ``earlier`` up to date: ``earlier`` last, after every step before it
     #: that is not up to date (after ``waiting_for``, when one runs); none while it runs.
     run_first: tuple[str, ...] = ()
@@ -411,7 +414,7 @@ class OutOfDateEarlier:
     def note(self) -> str:
         """What is out of date: the note beside the step's button, and the first sentence of its question."""
         if self.running:
-            return EARLIER_RUNNING.format(earlier=self.earlier_name)
+            return (EARLIER_QUEUED if self.queued else EARLIER_RUNNING).format(earlier=self.earlier_name)
         return EARLIER_NOTE.format(earlier=self.earlier_name, why=self.why)
 
     @property
@@ -517,10 +520,12 @@ class EarlierOutOfDate(DecisionNeeded):
 def earlier_out_of_date(project: Project, step: str) -> OutOfDateEarlier | None:
     """The step ``step`` runs on in ``project``, when it is out of date or running (``OutOfDateEarlier``); None when
     every step it runs on is up to date, when it waits for one that has never run, and for a step not judged
-    (``moseq2_common.up_to_date.earlier_out_of_date``)."""
+    (``moseq2_common.up_to_date.earlier_out_of_date``). Each recording is named by its folder, as the GUIs and
+    ``moseq2 show-status`` name it (``moseq2_common.bookkeeping.folder_labels``)."""
+    from moseq2_common.bookkeeping import folder_labels
     from moseq2_common.up_to_date import earlier_out_of_date as judged
 
-    return judged(project, step)
+    return judged(project, step, label=folder_labels(project))
 
 
 def going_ahead(found: OutOfDateEarlier | None, even_if_out_of_date: bool | None) -> bool:

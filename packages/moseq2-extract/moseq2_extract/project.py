@@ -91,7 +91,7 @@ from moseq2_common.bookkeeping import Session, load, relative_path, resolve_path
 from moseq2_common.computing import available_cores, gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepStopped
 from moseq2_common.options import arena_fields, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields
+    setting_fields, setting_named
 from moseq2_common.project import Project, check_not_old, lock_holder, read_exclude, session_key, settings_files, \
     step_lock
 from moseq2_common.reading import once
@@ -100,7 +100,7 @@ from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, rea
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
 from moseq2_common.trained import TRAINED_MODEL, restore_learned_settings, trained
-from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, listed, walk_for
+from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, named, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
 from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
@@ -388,8 +388,8 @@ def _compared(resolved: ExtractOptions, recorded: Mapping, entry: Mapping) -> li
     if resolved.camera_type == "auto" or recorded.get("camera_type") not in (None, resolved.camera_type):
         names = [name for name in names if name not in _CAMERA_SET]
     values = resolved.as_dict()
-    return [Setting(name, ARENA_SHOWN.format(name=name) if name in entry else
-                    "`camera_type`" if name == "camera_type" else f"`extract.{name}`", values[name])
+    return [Setting(name, ARENA_SHOWN.format(name=name) if name in entry else setting_named(ExtractOptions, name),
+                    values[name])
             for name in names]
 
 
@@ -504,8 +504,7 @@ def _grouped(walk: Walk, key: str, states: Mapping, outputs: Sequence[Output]) -
     reasons = []
     for (kind, detail), keys in found.items():
         one = len(keys) == 1
-        names = (f"all {len(keys)} recordings" if not one and set(keys) == set(included)
-                 else listed([walk.label(name) for name in keys]))
+        names = named([walk.label(name) for name in keys], len(included))
         words = {"names": names, "was": "was" if one else "were", "isnt": "isn't" if one else "aren't",
                  "it": "it" if one else "they", "changes": detail}
         template = {"added": NEW_REASON, "no record": NO_RECORD_REASON, "recording changed": RECORDING_REASON,
@@ -536,10 +535,13 @@ EXTRACT_NONE = "No recordings to extract."
 
 
 def _counts(project: Project, judged: Judged) -> str:
-    """Extract's line (W57): its plan's counts, extracted, new, to redo and in progress, each left out at zero."""
+    """Extract's line (W57): its plan's counts, extracted, new, to redo and in progress, each left out at zero. While
+    a run on this computer holds Extract's lock, every recording not extracted yet or to redo is in progress, as a
+    recording whose cluster job is queued or running is."""
     counts = {"current": 0, "none": 0, "stale": 0, "running": 0}
+    here = isinstance(judged.running, Mapping)
     for state in judged.outputs.values():
-        counts[state.state] += 1
+        counts["running" if here and state.state in ("none", "stale") else state.state] += 1
     parts = [(counts["current"], "extracted"), (counts["none"], "new"), (counts["stale"], "to redo"),
              (counts["running"], "in progress")]
     text = ", ".join(f"{n} {what}" for n, what in parts if n)

@@ -95,7 +95,8 @@ from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
-from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
+from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields, \
+    setting_named
 from moseq2_common.project import Project, check_not_old, earlier_out_of_date, going_ahead, settings_files, step_lock
 from moseq2_common.records import Record, read_record
 from moseq2_common.report import Reporter, reporting
@@ -635,7 +636,7 @@ def _included(project: Project) -> list[tuple[str, str]]:
 
 def _compared(cls: type[Options], opts) -> list[Setting]:
     """The settings of ``cls`` that change what its step makes, as ``opts`` holds them now."""
-    return [Setting(name, f"`pca.{name}`", getattr(opts, name)) for name in setting_fields(cls)
+    return [Setting(name, setting_named(cls, name), getattr(opts, name)) for name in setting_fields(cls)
             if name not in HOW_IT_RUNS + _AS_INPUT]
 
 
@@ -672,7 +673,8 @@ def _train_outputs(project: Project, walk: Walk) -> list[Output]:
                        check=lambda _record: found)]
     if named is not None:
         configured = _resolve(project, TrainPCAOptions, {})
-        settings = [Setting(name, f"`pca.{name}`", getattr(configured, name)) for name in TRAINED_SETTINGS]
+        settings = [Setting(name, setting_named(TrainPCAOptions, name), getattr(configured, name))
+                    for name in TRAINED_SETTINGS]
         if not copied:
             reasons, only = [Reason("mode", ("mode", "train-pca"), TRAINED_HERE, "train-pca")], True
         elif not source or abspath(source) != abspath(named.pca):

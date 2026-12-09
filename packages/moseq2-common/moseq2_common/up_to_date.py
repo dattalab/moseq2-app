@@ -28,10 +28,15 @@ filters each chunk on its own, so another size can change the frames at chunk
 edges.
 
 Each reason (``Reason``) names its root cause once, with the recorded and the
-current values for a setting and the recordings' names for a changed set. A
+current values for a setting, named as its page names it
+(``moseq2_common.options.setting_named``), and the recordings for a changed set:
+every one a reason could name as all of them, and past five the first three and
+how many more (``named``). A setting two outputs of a step hold is said once. A
 reason found upstream reaches every step after it as it was said there, so the
 step that sees it from furthest away says the same words as the step it arose
-in, and a cause two steps both find (a recording left out) is said once.
+in, and a cause two steps both find (a recording left out) is said once. A step
+before that runs reaches them as running, or as waiting in the cluster's queue
+while its job waits there (``Step.queued``).
 
 The steps and how they chain are declared here (``STEPS``, ``DECLARED``), and
 each package declares its own step (``Step``) in its project layer: what it runs
@@ -79,8 +84,8 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.project import OutOfDateEarlier, Project, StepStatus
 
 __all__ = ["DECLARED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step", "Waits",
-           "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "one_walk", "shown_value", "step_status",
-           "waiting_for_extractions", "walk_for"]
+           "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "named", "one_walk", "shown_value",
+           "step_status", "waiting_for_extractions", "walk_for"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI and its lock name it, with the name its
 #: header gives it.
@@ -113,6 +118,7 @@ NOT_RUN = "Not run yet."
 OUT_OF_DATE = "Out of date: {reasons}."
 WAITING_NONE = "Waiting for {earlier}, which hasn't been run yet. Run it first."
 WAITING_RUNNING = "Waiting for {earlier}, which is running now. {step} can run once it finishes."
+WAITING_QUEUED = "Waiting for {earlier}, whose job is waiting in the cluster's queue. {step} can run once it finishes."
 #: A step that reads the extractions, while an included recording has none (W25's form, Claude's draft).
 WAITING_EXTRACTIONS = "Waiting for Extract: {n} {recordings} finished extracting."
 #: A step running from a lock it holds, as a reader elsewhere sees it (Claude's draft).
@@ -129,6 +135,10 @@ LEFT_OUT = "{noun} {include} {keys}, which Setup now leaves out"
 ADDED = "{noun} {dont} cover {keys}"
 GROUPS_CHANGED = "groups changed since {since}: {changes}"
 RUNNING_NOW = "{earlier} is running now"
+QUEUED_NOW = "{earlier} is waiting in the cluster's queue"
+#: Recordings named in a reason (``named``): every one there is, and a long list cut short (Claude's drafts).
+ALL_RECORDINGS = "all {n} recordings"
+AND_MORE = "{first} and {n} more"
 
 
 def waiting_for_extractions(keys: Sequence[str]) -> str:
@@ -143,6 +153,17 @@ def listed(names: Sequence[str]) -> str:
     if len(names) < 2:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def named(names: Sequence[str], every: int | None = None) -> str:
+    """Recordings in a sentence (``listed``): "all N recordings" when they are every one of the ``every`` a reason
+    could name (two or more); past five, the first three and how many more ("a, b, c and 4 more")."""
+    names = [str(name) for name in names]
+    if every is not None and every > 1 and len(names) == every:
+        return ALL_RECORDINGS.format(n=every)
+    if len(names) > 5:
+        return AND_MORE.format(first=", ".join(names[:3]), n=len(names) - 3)
+    return listed(names)
 
 
 def shown_value(value) -> str:
@@ -324,6 +345,8 @@ class Step:
     per_recording: bool = False
     #: What runs now (a run going on, as the step shows it), or None; by default, a live holder of its lock.
     running: Callable[[Project], object] | None = None
+    #: Whether what runs is a job still waiting in the cluster's queue; never, when None.
+    queued: Callable[[object], bool] | None = None
     #: Why it has nothing to run on although the steps it runs on have run: its status line, else None.
     waits: Callable[[Project, Walk], str | None] | None = None
     #: The reasons of its outputs, together: by default each output's, each root once, and an output missing while
@@ -358,6 +381,8 @@ class Judged:
     waiting: str = ""
     #: What runs, as the declaration gives it.
     running: object = None
+    #: Whether what runs is a job still waiting in the cluster's queue (``Step.queued``).
+    queued: bool = False
     #: The step it runs on that is out of date or running, while it can go ahead anyway.
     earlier: OutOfDateEarlier | None = None
     #: Its status line, when it is the declaration's or ``Waits``' own.
@@ -501,8 +526,10 @@ class Walk:
 
     # ---- one output
     @_reads
-    def output(self, output: Output, step: str) -> OutputState:
-        """Whether ``output`` of ``step`` is up to date by its own record and settings (rule 1 and 2)."""
+    def output(self, output: Output, step: str, said: dict | None = None) -> OutputState:
+        """Whether ``output`` of ``step`` is up to date by its own record and settings (rule 1 and 2). ``said`` holds
+        the settings reasons the step's outputs before it gave, by setting: a setting one of them named is given as
+        that reason, so the step names each setting once."""
         if output.running:
             return OutputState("running")
         if not Path(output.record_file or output.path).exists():
@@ -521,7 +548,7 @@ class Walk:
         notes = []
         added = self._recordings(output, record, step, reasons, notes)
         self._inputs(output, record, step, added, reasons)
-        self._settings(output, record, step, reasons)
+        self._settings(output, record, step, reasons, said)
         self._groups(output, record, step, reasons)
         return OutputState("stale" if reasons else "current", tuple(reasons), record, tuple(notes))
 
@@ -535,16 +562,18 @@ class Walk:
         if gone:
             names = [self.label(key) for key in gone]
             reasons.append(Reason("left out", ("left out", tuple(gone)), LEFT_OUT.format(
-                noun=output.noun, include="include" if output.plural else "includes", keys=listed(names)), step))
+                noun=output.noun, include="include" if output.plural else "includes", keys=named(names)), step))
         if added and output.added_as_note:
             notes.append(Reason("added", ("added", tuple(added)), output.added_as_note.format(
-                keys=listed([self.label(key) for key in added]), its="its" if len(added) == 1 else "their"), step))
+                keys=named([self.label(key) for key in added], len(now)), its="its" if len(added) == 1 else "their"),
+                step))
         elif added:
             names = [self.label(key) for key in added]
             note = output.added_note.format(it="it" if len(added) == 1 else "them",
                                             its="its" if len(added) == 1 else "their")
             reasons.append(Reason("added", ("added", tuple(added)), ADDED.format(
-                noun=output.noun, dont="don't" if output.plural else "doesn't", keys=listed(names)) + note, step))
+                noun=output.noun, dont="don't" if output.plural else "doesn't", keys=named(names, len(now))) + note,
+                step))
         return added
 
     def _inputs(self, output: Output, record: Mapping, step: str, added: Sequence[str], reasons: list) -> None:
@@ -569,25 +598,32 @@ class Walk:
             again.setdefault((item.step, item.again), []).append((item.key, when))
         for (earlier, text), found in again.items():
             keys = [key for key, _ in found if key is not None]
+            every = len({item.key for item in output.inputs if item.step == earlier and item.key is not None})
             times = sorted(str(when) for _, when in found if when)
             when = f" ({time_of_day(times[-1])})" if times else ""
-            said = text.format(keys=listed([self.label(key) for key in keys]),
+            said = text.format(keys=named([self.label(key) for key in keys], every),
                                was="was" if len(keys) == 1 else "were")
             reasons.append(Reason("made again", ("made again", earlier, text, tuple(keys)),
                                   MADE_AGAIN.format(again=said, since=output.since, when=when), step))
 
-    def _settings(self, output: Output, record: Mapping, step: str, reasons: list) -> None:
+    def _settings(self, output: Output, record: Mapping, step: str, reasons: list, said: dict | None) -> None:
         recorded = record.get("options") or {}
         settings = output.settings(recorded) if callable(output.settings) else output.settings
         changes = [setting for setting in settings
                    if setting.name in recorded and not _same(setting.value, recorded[setting.name])]
+        if said is not None:
+            reasons.extend(dict.fromkeys(said[setting.name] for setting in changes if setting.name in said))
+            changes = [setting for setting in changes if setting.name not in said]
         if not changes:
             return
         text = ", ".join(f"{setting.shown} {shown_value(_plain(recorded[setting.name]))} → "
                          f"{shown_value(_plain(setting.value))}" for setting in changes)
-        reasons.append(Reason("settings", ("settings", step, tuple(setting.shown for setting in changes)),
-                              SETTINGS_CHANGED.format(whose=output.whose, since=output.since, changes=text), step,
-                              detail=text, changed=tuple(setting.name for setting in changes)))
+        reason = Reason("settings", ("settings", step, tuple(setting.shown for setting in changes)),
+                        SETTINGS_CHANGED.format(whose=output.whose, since=output.since, changes=text), step,
+                        detail=text, changed=tuple(setting.name for setting in changes))
+        reasons.append(reason)
+        if said is not None:
+            said.update((setting.name, reason) for setting in changes)
 
     def _groups(self, output: Output, record: Mapping, step: str, reasons: list) -> None:
         if output.groups is None:
@@ -595,7 +631,9 @@ class Walk:
         then = {str(key): str(value) for key, value in ((record.get("notes") or {}).get("groups") or {}).items()}
         moved = [key for key, group in output.groups.items() if key in then and then[key] != str(group)]
         if moved:
-            text = ", ".join(f"{self.label(key)} {then[key]} → {output.groups[key]}" for key in moved)
+            changes = [f"{self.label(key)} {then[key]} → {output.groups[key]}" for key in moved]
+            text = (AND_MORE.format(first=", ".join(changes[:3]), n=len(changes) - 3) if len(changes) > 5
+                    else ", ".join(changes))
             reasons.append(Reason("groups", ("groups", tuple(moved)),
                                   GROUPS_CHANGED.format(since=output.since, changes=text), step))
 
@@ -614,13 +652,15 @@ class Walk:
             return None
         project = self.project
         running = declared.running(project) if declared.running is not None else _lock_holder(project, key)
+        queued = bool(running) and declared.queued is not None and bool(declared.queued(running))
         runs_on = declared.runs_on(project) if callable(declared.runs_on) else declared.runs_on
         earlier = [(name, self.step(name)) for name in runs_on]
         earlier = [(name, judged) for name, judged in earlier if judged is not None]
         waiting, line, stale_line = "", "", False
         for name, judged in earlier:
             if not judged.has_output:
-                template = WAITING_RUNNING if judged.state == "running" else WAITING_NONE
+                template = (WAITING_NONE if judged.state != "running" else WAITING_QUEUED if judged.queued
+                            else WAITING_RUNNING)
                 waiting = template.format(earlier=judged.title, step=declared.title)
                 break
         try:
@@ -631,7 +671,8 @@ class Walk:
                 line, stale_line = waits.text, True
             elif not waiting:
                 waiting = waits.text
-        states = {output.name: self.output(output, key) for output in outputs}
+        said = None if declared.per_recording else {}  # a recording's settings are its own
+        states = {output.name: self.output(output, key, said) for output in outputs}
         if not waiting and not stale_line and declared.waits is not None:
             waiting = declared.waits(project, self) or ""
         has_output = any(state.state in ("current", "stale")
@@ -646,8 +687,8 @@ class Walk:
             if not judged.has_output:
                 continue
             if judged.state == "running":
-                inherited.append(Reason("running", ("running", name), RUNNING_NOW.format(earlier=judged.title),
-                                        name))
+                inherited.append(Reason("running", ("running", name), (QUEUED_NOW if judged.queued else RUNNING_NOW)
+                                        .format(earlier=judged.title), name))
             inherited.extend(judged.reasons)
         reasons = _once([*own, *inherited])
         if running:
@@ -665,7 +706,7 @@ class Walk:
             found = self._earlier(key, earlier)
         notes = _once(note for output in states.values() for note in output.notes)
         return Judged(step=key, state=state, has_output=has_output, own=own, reasons=reasons, outputs=states,
-                      waiting=waiting, running=running, earlier=found, line=line, notes=notes)
+                      waiting=waiting, running=running, queued=queued, earlier=found, line=line, notes=notes)
 
     def _earlier(self, key: str, earlier: Sequence[tuple[str, Judged]]) -> OutOfDateEarlier | None:
         """The step ``key`` runs on that is out of date or running, the latest in the pipeline, with every reason
@@ -677,7 +718,7 @@ class Walk:
             return None
         name, nearest = max(behind, key=lambda item: list(STEPS).index(item[0]))
         if nearest.state == "running":
-            return OutOfDateEarlier(key, name, running=True)
+            return OutOfDateEarlier(key, name, running=True, queued=nearest.queued)
         why = _once([reason for _, judged in reversed(behind) for reason in judged.reasons])
         ancestors = [step for step in _ancestors(self.project, key) if self.step(step) is not None]
         running = [step for step in ancestors if self.step(step).state == "running"]
