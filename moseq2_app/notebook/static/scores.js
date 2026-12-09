@@ -64,7 +64,8 @@ function results(r) {
 }
 
 function render({ model, el }) {
-  let draft = structuredClone(model.get("saved"));
+  let saved = structuredClone(model.get("saved"));
+  let draft = structuredClone(saved);
   const folds = {};
   const root = h("div", { class: "m2 phase-pca" });
   el.append(root);
@@ -92,7 +93,13 @@ function render({ model, el }) {
   }
 
   for (const name of ["status", "results", "run", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
-  model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
+  // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
+  model.on("change:saved", () => {
+    const now = structuredClone(model.get("saved"));
+    draft = keepTyped(draft, saved, now);
+    saved = now;
+    paint();
+  });
   paint();
   return () => { root.remove(); };
 }

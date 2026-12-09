@@ -91,8 +91,9 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     and writes models/model.p, with its figures beside it, as the project's model. Kappa, the setting that decides
     how long syllables last, is adjusted after every round so that syllables last --target-duration seconds at the
     median; by default the median time between the changepoints. Settings typed as options are saved to the
-    project first, and go back as they were when the fit ends without writing a model and the project has one
-    from before; where it runs is the project's computing settings for fit-model.
+    project first and stay saved when the fit is stopped or fails; they go back as they were only when the fit is
+    refused before it starts and the project has a model from before. Where it runs is the project's computing
+    settings for fit-model.
 
     On a cluster the fit is one job, and the command returns once it is submitted. Run `moseq2 show-status` to see
     where the fit stands. When Scores and changepoints is out of date, it asks whether to go ahead with the scores

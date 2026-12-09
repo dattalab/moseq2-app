@@ -11,9 +11,11 @@ on this computer, or a SLURM job, so closing the notebook leaves it running.
 The settings it saves reach the fit as the same options typed on the command
 line do. The GUI follows the fit's progress file while it shows the fit, a GUI
 opened later picks the fit up, and Stop ends it with the model from before
-kept, and the settings it was fitted with shown again. A fit that dies is a
-problem panel saying why and what to do, even when the kernel that started it
-was restarted meanwhile.
+kept and the settings as typed, so that model reads out of date and Analysis
+asks whether to go ahead with it. A start the cluster refuses puts the settings
+back without touching the page's fields. A fit that dies is a problem panel
+saying why and what to do, even when the kernel that started it was restarted
+meanwhile.
 
 The local fits run as real child processes on the small projects of
 ``model_projects`` and are stopped long before they end, except the one whose
@@ -562,10 +564,13 @@ def test_the_page_and_the_command_give_the_fit_the_same_settings(tmp_path, in_fo
     assert submitted[0] == submitted[1]
 
 
-def test_a_stopped_fit_shows_the_settings_the_kept_model_was_fitted_with(tmp_path, in_folder,  # noqa: F811
-                                                                          fake_slurm):
+def test_a_stopped_fit_keeps_the_settings_typed_and_analysis_asks_about_the_model_from_before(  # noqa: F811
+        tmp_path, in_folder, fake_slurm):
+    from moseq2_app.status import earlier_out_of_date
+    from moseq2_common.project import EarlierOutOfDate
     from moseq2_model import project as model
     from moseq2_pca.project import scores_and_changepoints, train_pca
+    from moseq2_viz import project as analysis
 
     project = pca_project(tmp_path / "project")
     set_section(project, "model", FAST)
@@ -583,10 +588,38 @@ def test_a_stopped_fit_shows_the_settings_the_kept_model_was_fitted_with(tmp_pat
     widget.stop()
 
     assert widget.run["state"] == "stopped"
-    assert (widget.saved["num_iter"], widget.saved["target_duration"]) == (FAST["num_iter"], "median")
-    assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (
-        FAST["num_iter"], None)
-    assert widget.status["state"] == "current"
+    # the saved settings the page shows are those typed, so its fields keep them
+    assert (widget.saved["num_iter"], widget.saved["target_duration"]) == (70, 0.5)
+    assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (70, 0.5)
+    changed = "its settings changed since it was fitted (target_duration, num_iter)"
+    assert widget.status == {"state": "stale", "text": f"Out of date: {changed}.", "blocked": False}
+    # Analysis offers to go ahead with the model from before (decision 9)
+    found = earlier_out_of_date(project, "analyze")
+    assert found.note == f"Fit model is out of date: {changed}."
+    with pytest.raises(EarlierOutOfDate):
+        analysis.analyze(project)
+
+
+def test_a_start_the_cluster_refuses_leaves_the_page_as_typed(tmp_path, in_folder, fake_slurm):  # noqa: F811
+    """The refusal puts the fit settings back, as the model from before was fitted with them; the saved settings
+    the page shows are unchanged, so its fields keep what was typed, and pressing the button again sends it."""
+    from moseq2_model import project as model
+
+    project = model_project(tmp_path / "project")
+    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())  # the model from before
+    fake_slurm.fail("REFUSED", "run-job")
+    set_computing(project, "fit-model", cluster_type="slurm")
+    widget = _open(project, in_folder)
+    saved = dict(widget.saved)
+
+    widget.start({**widget.saved, "num_iter": 70}, even_if_out_of_date=True)
+    run = widget.wait(120)
+
+    assert run["state"] == "failed"
+    assert widget.problem["title"].startswith("The cluster refused the fit's job. sbatch said: ")
+    assert widget.problem["fix"].endswith("then press Fit the model again.")
+    assert _config(project)["model"]["num_iter"] == FAST["num_iter"]
+    assert widget.saved == saved
 
 
 def test_a_fit_killed_while_the_kernel_was_gone_is_still_about_memory(tmp_path, in_folder):

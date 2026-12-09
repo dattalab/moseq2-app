@@ -43,10 +43,7 @@ to date with the extractions: how many recordings it flagged. Reading it compare
 nothing and writes nothing; opening the step's GUI compares the recordings again
 when what was saved is out of date.
 
-Nothing here computes a step's output. Reading Fit model's status reads where the
-latest fit stands (``moseq2_model.project.fit_run``), which puts back the fit
-settings a fit saved when it is found to have ended without writing a model;
-nothing else here writes to the project.
+Nothing here computes a step's output or writes to the project.
 """
 
 from __future__ import annotations
@@ -410,8 +407,7 @@ def gui_labels(project: Project) -> Callable[[str], str]:
 def project_status(project: Project) -> list[dict]:
     """Every step's status, in the notebook's order: ``{"step", "state", "text"}``, ``step`` a key of ``STEPS``
     and ``state`` and ``text`` its ``StepStatus``, each recording named as the GUIs name it (``gui_labels``).
-    Nothing is computed, and nothing written but what reading Fit model's status puts back (module docstring). A
-    project made by MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
+    Nothing is computed or written. A project made by MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
     check_not_old(project.folder)
     label = gui_labels(project)
     out = []

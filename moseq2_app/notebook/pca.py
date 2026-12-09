@@ -12,9 +12,9 @@ background with the settings changed on the page, which it saves first, as
 replacing the components trained before ("Train again"). While it runs, "Status"
 says so, with how far along it is and when it started, and Stop ends it at the
 step's next checkpoint: the PCA from before is kept, the settings the run saved
-are put back, and the problem panel says when it stopped and what was kept.
-When it ends, every GUI open on the project reads it again, so Scores and
-changepoints' status follows.
+stay saved, as the page shows them, and the problem panel says when it stopped
+and what was kept. When it ends, every GUI open on the project reads it again,
+so Scores and changepoints' status follows.
 
 The work runs in the notebook's own Python, even when its dask workers are
 cluster jobs, so closing the notebook stops it; "Where it runs" says so (W20).
