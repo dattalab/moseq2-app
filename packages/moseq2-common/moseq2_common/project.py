@@ -361,7 +361,8 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
 EARLIER_NOTE = "{earlier} is out of date: {why}."
 EARLIER_RUNNING = "{earlier} is running now."
 #: What going ahead means, after the note: the question the GUI asks with "Go ahead anyway" and "Cancel", and a
-#: terminal asks with y and n (Claude's drafts, for John).
+#: terminal asks with y and n (Claude's drafts, for John). The second also when a step before ``earlier`` is
+#: running, naming that step.
 GO_AHEAD_MEANS = ("Going ahead uses its results as they are, and what {step} makes will read out of date, for the same "
                   "reasons, until {earlier} is brought up to date and {step} runs again.")
 GO_AHEAD_MEANS_RUNNING = ("Going ahead uses its results from before, and what {step} makes will read out of date until "
@@ -390,8 +391,11 @@ class OutOfDateEarlier:
     #: Whether ``earlier`` is running now, with its results from before in place.
     running: bool = False
     #: The steps to run, in order, to bring ``earlier`` up to date: ``earlier`` last, after every step before it
-    #: that is not up to date; none while it runs.
+    #: that is not up to date (after ``waiting_for``, when one runs); none while it runs.
     run_first: tuple[str, ...] = ()
+    #: A step before ``earlier`` that is running now, the latest in the pipeline, so ``earlier`` can be brought up
+    #: to date only once it finishes; "" when none is.
+    waiting_for: str = ""
 
     @property
     def step_name(self) -> str:
@@ -411,10 +415,18 @@ class OutOfDateEarlier:
         return EARLIER_NOTE.format(earlier=self.earlier_name, why=self.why)
 
     @property
+    def waiting_for_name(self) -> str:
+        """``waiting_for`` as messages name it (Train PCA); "" when no step before ``earlier`` is running."""
+        return _step_name(self.waiting_for) if self.waiting_for else ""
+
+    @property
     def means(self) -> str:
         """What going ahead means: the question's second sentence."""
-        means = GO_AHEAD_MEANS_RUNNING if self.running else GO_AHEAD_MEANS
-        return means.format(step=self.step_name, earlier=self.earlier_name)
+        if self.running:
+            return GO_AHEAD_MEANS_RUNNING.format(step=self.step_name, earlier=self.earlier_name)
+        if self.waiting_for:
+            return GO_AHEAD_MEANS_RUNNING.format(step=self.step_name, earlier=self.waiting_for_name)
+        return GO_AHEAD_MEANS.format(step=self.step_name, earlier=self.earlier_name)
 
     @property
     def did_not_run(self) -> str:

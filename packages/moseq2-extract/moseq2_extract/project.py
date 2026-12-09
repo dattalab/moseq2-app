@@ -364,9 +364,11 @@ def _plain(value):
 #: The settings the camera sets when ``camera_type`` is ``auto`` (``moseq2_extract.util.CAMERA_DEFAULTS``).
 _CAMERA_SET = ("camera_type", "bg_roi_weights", "pixel_format", "movie_dtype")
 
-#: Settings a run sets itself, never compared with a record: the head/tail classifier (compared as
-#: detection), and the skip a project's extraction always turns off.
-_NOT_COMPARED = ("flip_classifier", "skip_completed")
+#: Settings never compared with a record: those a run sets itself (the head/tail classifier, compared as
+#: detection, and the skip a project's extraction always turns off), and those that change no extraction (the
+#: check movie written beside it, and what happens to a ``.dat`` recording afterwards). ``chunk_size`` is
+#: compared: extraction filters each chunk on its own, so another size can change the frames at chunk edges.
+_NOT_COMPARED = ("flip_classifier", "skip_completed", "write_movie", "compress", "compress_chunk_size", "delete")
 
 
 def _compared(resolved: ExtractOptions, recorded: Mapping, entry: Mapping) -> list[Setting]:

@@ -190,8 +190,10 @@ class ExtractOptions(RoiOptions, CleaningOptions):
                           help="How many threads read an .avi or .mkv recording.")
     delete: bool = option(False, "--delete", is_flag=True,
                           help="Delete a .dat recording once its compressed .avi has been checked.")
+    # the help's second sentence is Claude's draft, for John
     chunk_size: int = option(3000, "-b", "--chunk-size", type=int,
-                             help="How many frames are extracted at a time; fewer use less memory.")
+                             help="How many frames are extracted at a time; fewer use less memory. Each chunk is "
+                                  "filtered on its own, so another size can change the frames at chunk edges.")
     skip_completed: bool = option(False, "--skip-completed", is_flag=True, setting=False,
                                   help="Leave a recording whose extraction has finished as it is.")
     compress_threads: int = option(3, "--compress-threads", type=int, setting=False,

@@ -555,11 +555,16 @@ def _check(ctx: _Context, part: _Part, record: Mapping) -> list[Reason]:
     return [unfinished]
 
 
+#: The options a part takes from the current model (how many syllables cover 99% of its frames): the model is an
+#: input of every part that carries them, so a refit that changes them reads as the model fitted again.
+FROM_MODEL = ("max_syllable", "syllables")
+
+
 def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
     """``part`` as the judgement compares it (``moseq2_common.up_to_date``): against the model, the scores, the
     extractions, the syllable names and the other parts it reads, the recordings it covers, its settings (all but
-    those that say how it is made, ``_Part.not_compared``, and whether there are names to draw, which the names
-    themselves say) and, when it uses them, the groups."""
+    those that say how it is made, ``_Part.not_compared``, those taken from the model, ``FROM_MODEL``, and whether
+    there are names to draw, which the names themselves say) and, when it uses them, the groups."""
     extractions = {abspath(h5): key for key, h5 in zip(ctx.keys, ctx.extractions)}
     names = abspath(ctx.names_file) if ctx.names_file is not None else None
     inputs = []
@@ -580,7 +585,7 @@ def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
             inputs.append(Input(path, "analyze", ""))
     shown = "`crowd_movies.{}`" if part.key == "crowd_movies" else "`{}`"
     settings = [Setting(name, shown.format(name), value) for name, value in part.options.items()
-                if name not in part.not_compared and name != "names"]
+                if name not in (*part.not_compared, *FROM_MODEL, "names")]
     return Output(part.outputs[0], "the analysis", "the analysis ran", name=part.key, record_file=part.record,
                   files=part.outputs, inputs=inputs, settings=settings, whose="Analysis's settings",
                   recordings=list(ctx.keys), groups=dict(ctx.groups) if part.uses_groups else None,

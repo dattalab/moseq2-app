@@ -323,6 +323,46 @@ def test_a_step_running_puts_the_steps_after_it_out_of_date_and_they_ask(chain, 
         _check(rows, {later: ("stale", f"Out of date: {reason}.", f"{earlier} is out of date: {reason}.")})
 
 
+def test_a_step_two_or_more_before_running_is_waited_for_then_the_rest_run(chain):
+    """While Train PCA runs, Fit model and Analysis each ask about the step right before them, say going ahead reads
+    out of date until Train PCA finishes, and without a terminal say to wait for Train PCA, then run the steps
+    after it."""
+    from click.testing import CliRunner
+
+    from moseq2_app.cli import cli
+    from moseq2_common.up_to_date import earlier_out_of_date
+
+    def run(command):
+        before = os.getcwd()
+        os.chdir(chain.folder)
+        try:
+            return CliRunner().invoke(cli, [command], prog_name="moseq2")
+        finally:
+            os.chdir(before)
+
+    with step_lock(chain, "train-pca"):
+        fit, analysis = (earlier_out_of_date(chain, step) for step in ("fit-model", "analyze"))
+        refused = {command: run(command) for command in ("fit-model", "analyze")}
+
+    assert fit == OutOfDateEarlier("fit-model", "scores-and-changepoints", why="Train PCA is running now",
+                                   run_first=("scores-and-changepoints",), waiting_for="train-pca")
+    assert analysis == OutOfDateEarlier("analyze", "fit-model", why="Train PCA is running now",
+                                        run_first=("scores-and-changepoints", "fit-model"), waiting_for="train-pca")
+    for found, step in ((fit, "Fit model"), (analysis, "Analysis")):
+        assert found.means == (f"Going ahead uses its results from before, and what {step} makes will read out of "
+                               f"date until Train PCA finishes and {step} runs again.")
+    wait = "wait for Train PCA to finish (`moseq2 show-status` says where it stands), then run"
+    assert (refused["fit-model"].exit_code, refused["fit-model"].stderr) == (1, (
+        "Error: Scores and changepoints is out of date: Train PCA is running now. `moseq2 fit-model` goes ahead "
+        "only when told to.\n"
+        f"To fix it: {wait} `moseq2 scores-and-changepoints`, or run `moseq2 fit-model` again with "
+        "`--even-if-out-of-date` to go ahead with what Scores and changepoints made before.\n"))
+    assert (refused["analyze"].exit_code, refused["analyze"].stderr) == (1, (
+        "Error: Fit model is out of date: Train PCA is running now. `moseq2 analyze` goes ahead only when told to.\n"
+        f"To fix it: {wait} `moseq2 scores-and-changepoints`, then `moseq2 fit-model`, or run `moseq2 analyze` "
+        "again with `--even-if-out-of-date` to go ahead with what Fit model made before.\n"))
+
+
 def test_fit_model_running_says_how_far_it_has_got(chain):
     write_yaml({"where": "notebook", "pid": os.getpid(), "host": socket.gethostname(), "rounds": 3, "log": None,
                 "started": datetime.now().astimezone().isoformat(timespec="seconds")},
@@ -347,10 +387,22 @@ def test_a_step_never_run_leaves_the_steps_after_it_waiting(tmp_path):
 
 
 def test_settings_that_say_where_or_how_fast_a_step_runs_change_nothing(chain):
+    """The computing blocks, the PCA's pieces, and the extraction settings that change no extraction: the check
+    movie, and what happens to a ``.dat`` recording afterwards."""
     for step in ("extract", "train-pca", "scores-and-changepoints", "fit-model"):
         set_computing(chain, step, cores=2)
     set_section(chain, "pca", {"chunk_size": 1234, "dask_port": "8788", "timeout": 7})
+    set_section(chain, "extract", {"write_movie": False, "compress": True, "compress_chunk_size": 1000,
+                                   "delete": True})
     _check(_rows(chain), UP_TO_DATE)
+
+
+def test_the_size_of_the_chunks_extracted_at_a_time_puts_extract_out_of_date(chain):
+    """Extraction filters each chunk on its own, so another chunk size can change the frames at chunk edges."""
+    set_section(chain, "extract", {"chunk_size": 1000})
+    reason = "the extraction settings changed since all 3 recordings were extracted: `extract.chunk_size` 3000 → 1000"
+    _check(_rows(chain), {"extract": ("stale", "3 to redo.", None),
+                          "train-pca": ("stale", f"Out of date: {reason}.", f"Extract is out of date: {reason}.")})
 
 
 def test_going_ahead_never_reads_up_to_date(chain):
@@ -474,11 +526,22 @@ def test_analysis_is_up_to_date_by_its_own_record_after_it_ran(analysis_copy):
 
 
 def test_fit_model_run_again_puts_every_part_of_analysis_out_of_date(analysis_copy):
+    """A refit that changes how many syllables cover most frames is said once, as the model fitted again: the count
+    the parts take from the model is not one of Analysis's settings."""
+    import joblib
+    import numpy as np
+
     from moseq2_common.records import start_record, write_record
-    from moseq2_viz.project import PARTS, model_file
+    from moseq2_viz.project import PARTS, _context, model_file
 
     model = model_file(analysis_copy)
+    before = _context(analysis_copy, quiet=True).syllables
+    fitted = joblib.load(model)
+    fitted["labels"] = [np.where(np.asarray(labels) >= 0, 0, labels) for labels in fitted["labels"]]
+    model.unlink()  # a link to the original's model in the light copy
+    joblib.dump(fitted, model)
     write_record(model, start_record("fit-model", {}, [], project=analysis_copy).finish({"files": [str(model)]}))
+    assert (before, _context(analysis_copy, quiet=True).syllables) != (before, before)
     judged, own, parts = _analysis(analysis_copy)
     assert len(own) == 1 and re.fullmatch(_pattern("Fit model ran again since the analysis ran ({T})"), own[0])
     assert parts == dict.fromkeys(PARTS, "stale")

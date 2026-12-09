@@ -20,8 +20,12 @@ nothing to run on) or ``running``. A step that runs on a step that is out of dat
 or running can go ahead anyway with what that step made before
 (``Judged.earlier``, decision 9); what it makes then reads out of date, and why,
 for as long as the steps before it are not brought up to date. Settings that
-change only where or how fast a step runs (the ``computing`` blocks, and the
-pieces a run splits its work into) are never compared.
+change only where or how fast a step runs, or what it writes beside its output,
+are never compared: the ``computing`` blocks, the pieces the PCA steps split
+their work into, Extract's check movie and what happens to a ``.dat`` recording
+after it is extracted. Extract's ``chunk_size`` is compared, since extraction
+filters each chunk on its own, so another size can change the frames at chunk
+edges.
 
 Each reason (``Reason``) names its root cause once, with the recorded and the
 current values for a setting and the recordings' names for a changed set. A
@@ -635,7 +639,8 @@ class Walk:
 
     def _earlier(self, key: str, earlier: Sequence[tuple[str, Judged]]) -> OutOfDateEarlier | None:
         """The step ``key`` runs on that is out of date or running, the latest in the pipeline, with every reason
-        of those it runs on; None when every one is up to date."""
+        of those it runs on, and the steps to run first: those after the latest step before it that is running,
+        which is waited for; None when every one is up to date."""
         behind = [(name, judged) for name, judged in earlier
                   if judged.has_output and (judged.state == "running" or judged.reasons)]
         if not behind:
@@ -644,9 +649,12 @@ class Walk:
         if nearest.state == "running":
             return OutOfDateEarlier(key, name, running=True)
         why = _once([reason for _, judged in reversed(behind) for reason in judged.reasons])
-        first = [step for step in _ancestors(self.project, key)
-                 if (self.step(step) is not None and self.step(step).state not in ("current", "running"))]
-        return OutOfDateEarlier(key, name, why="; ".join(reason.text for reason in why), run_first=tuple(first))
+        ancestors = [step for step in _ancestors(self.project, key) if self.step(step) is not None]
+        running = [step for step in ancestors if self.step(step).state == "running"]
+        after = ancestors[ancestors.index(running[-1]) + 1:] if running else ancestors
+        first = [step for step in after if self.step(step).state not in ("current", "running")]
+        return OutOfDateEarlier(key, name, why="; ".join(reason.text for reason in why), run_first=tuple(first),
+                                waiting_for=running[-1] if running else "")
 
     # ---- what a reader asks
     def status(self, key: str) -> StepStatus:
