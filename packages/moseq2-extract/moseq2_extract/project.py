@@ -87,19 +87,20 @@ from uuid import uuid4
 
 import h5py
 
-from moseq2_common.bookkeeping import Session, load, relative_path, update
+from moseq2_common.bookkeeping import Session, load, relative_path, resolve_path, update
 from moseq2_common.computing import available_cores, gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepStopped
 from moseq2_common.options import arena_fields, check_top_level, read_config, read_settings, save_settings, \
     setting_fields
 from moseq2_common.project import Project, check_not_old, lock_holder, read_exclude, session_key, settings_files, \
     step_lock
-from moseq2_common.records import start_record, unchanged
+from moseq2_common.reading import once
+from moseq2_common.records import start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
 from moseq2_common.trained import TRAINED_MODEL, restore_learned_settings, trained
-from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, listed
+from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, listed, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
 from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
@@ -341,7 +342,11 @@ def _recordings(project: Project, search=None) -> list[tuple[str, Path]]:
 
 def _search(project: Project):
     """The recordings in the project folder, found as ``RecordingsOptions`` says (its defaults before the project
-    has a ``config.yaml``)."""
+    has a ``config.yaml``); searched once inside a ``moseq2_common.reading.reading`` block."""
+    return once("recordings found", abspath(project.folder), lambda: _find(project))
+
+
+def _find(project: Project):
     config = read_settings(project.config_file, RecordingsOptions, stage_classes=EXTRACT_STAGE) \
         if Path(project.config_file).is_file() else {}
     opts = RecordingsOptions.resolve(config)
@@ -396,23 +401,23 @@ def _recorded_input(record: Mapping, path: Path) -> Mapping | None:
     return None
 
 
-def _detection_changed(record: Mapping, detection: HeadTail) -> bool:
+def _detection_changed(record: Mapping, detection: HeadTail, walk: Walk) -> bool:
     used = (record.get("options") or {}).get("flip_classifier")
     if not used or Path(str(used)).name != detection.path.name:
         return True
     entry = _recorded_input(record, Path(str(used)))
     if entry is None or not detection.path.is_file() or not isinstance(entry.get("fingerprint"), Mapping):
         return False
-    return not unchanged(entry, detection.path)
+    return not walk.unchanged(entry, detection.path)
 
 
-def _recording_changed(record: Mapping, recording: Path) -> bool:
+def _recording_changed(record: Mapping, recording: Path, walk: Walk) -> bool:
     if not recording.exists():
         return False  # moved to cold storage: its extraction stays as it is
     entry = _recorded_input(record, recording)
     if entry is None or not isinstance(entry.get("fingerprint"), Mapping):
         return False
-    return not unchanged(entry, recording)
+    return not walk.unchanged(entry, recording)
 
 
 def _redo_reason(changed: Sequence[str], entry: Mapping) -> str:
@@ -442,8 +447,14 @@ def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] |
     its ``results.h5`` and its record, against the recording itself, the head/tail detection resolved now and its
     options as resolved now (``config.yaml``, its entry in ``session_config.yaml``); in progress while its cluster
     job is queued or running. ``recordings`` (paths or session keys) are listed too when they are not included.
-    With where each recording's cluster job stands (``cluster_runs``)."""
-    runs = cluster_runs(project)
+    With where each recording's cluster job stands (``cluster_runs``). Inside the walk's reading block, so each
+    file is read once (``Walk.reading``)."""
+    with walk.reading():
+        return _recording_outputs_read(project, walk, recordings)
+
+
+def _recording_outputs_read(project: Project, walk: Walk, recordings: Sequence[str] | None) -> tuple[dict, list]:
+    runs = _runs(project)
     detection = head_tail_detection(project)
     search = _search(project)
     excluded = set(read_exclude(project))
@@ -451,7 +462,7 @@ def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] |
     for name in recordings or ():
         key = _key(project, name)
         listed.setdefault(key, Path(project.folder) / key)
-    everything = set(listed) | set(project_keys(project))
+    everything = set(listed) | set(once("project keys", abspath(project.folder), lambda: project_keys(project)))
     config = extract_settings(project.config_file)
     entries = read_entries(project)
     outputs = []
@@ -462,9 +473,9 @@ def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] |
 
         def check(record, recording=recording):
             found = []
-            if _recording_changed(record, recording):
+            if _recording_changed(record, recording, walk):
                 found.append(Reason("recording changed", (), RECORDING_CHANGED, "extract", short=RECORDING_CHANGED))
-            elif _detection_changed(record, detection):
+            elif _detection_changed(record, detection, walk):
                 found.append(Reason("detection", (), DETECTION_CHANGED, "extract", short=DETECTION_CHANGED))
             return found
 
@@ -506,13 +517,18 @@ def _grouped(walk: Walk, key: str, states: Mapping, outputs: Sequence[Output]) -
     return reasons
 
 
+def _runs(project: Project) -> dict:
+    """``cluster_runs``, asked once inside a ``moseq2_common.reading.reading`` block."""
+    return once("cluster runs", abspath(project.folder), lambda: cluster_runs(project))
+
+
 def _running(project: Project):
     """What of Extract runs now: the run holding its lock on this computer, else whether a recording's cluster job
     is queued or running; None when nothing is."""
     holder = lock_holder(project, "extract")
     if holder is not None:
         return holder
-    return True if any(run.live for run in cluster_runs(project).values()) else None
+    return True if any(run.live for run in _runs(project).values()) else None
 
 
 #: W57: Extract's line is its counts, each left out at zero; with no recording to plan (Claude's draft).
@@ -550,7 +566,7 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
     that is not detected or a one-run switch. ``done`` otherwise. ``recordings`` (paths or session keys) are
     listed too when they are not included, as recordings to extract. Nothing is written or downloaded.
     """
-    walk = Walk(project)
+    walk = walk_for(project)
     runs, outputs = _recording_outputs(project, walk, recordings)
     entries = read_entries(project)
     out = []
@@ -946,7 +962,9 @@ def _submissions(project: Project) -> dict:
     listed = load(project).sessions
     found = {}
     for key in sorted(listed):
-        path = session_outputs(project, key, keys=set(listed)).folder / SUBMITTED_FILE
+        folder = listed[key].folder
+        path = (resolve_path(project, folder) if folder else session_outputs(project, key, keys=set(listed)).folder) \
+            / SUBMITTED_FILE
         try:
             record = read_yaml(str(path)) if path.is_file() else None
         except Exception:  # noqa: BLE001 -- a record half written by hand is no record

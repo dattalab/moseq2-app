@@ -95,7 +95,7 @@ from moseq2_common.project import Project, StepStatus, check_not_old, earlier_ou
 from moseq2_common.records import Record, check_inputs, start_record
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.up_to_date import WAITING_NONE, Input, Judged, Output, Reason, Setting, Step, Walk, Waits, \
-    input_entry
+    input_entry, walk_for
 from moseq2_common.yaml import read_yaml
 from moseq2_viz import labels as syllable_labels
 from moseq2_viz import steps
@@ -362,7 +362,7 @@ def _names_fit(path: Path, model: Path, project: Project) -> bool:
         return True
     names = Output(path, "the syllable names", "the syllable names were given", plural=True,
                    inputs=[Input(model, "fit-model", FIT_AGAIN, gone="the model is gone")])
-    return Walk(project).output(names, "analyze").state == "current"
+    return walk_for(project).output(names, "analyze").state == "current"
 
 
 def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None, dict | None]:
@@ -787,7 +787,7 @@ def status_by_part(project: Project, *, label: Callable[[str], str] | None = Non
     """Analysis's status (``moseq2_common.up_to_date``), with each part's own state beside it, from one judgement:
     what the notebook's Analysis step lists under "Computed". ``label`` names each recording in the text (its
     session key when None)."""
-    walk = Walk(project, label)
+    walk = walk_for(project, label)
     judged = walk.step("analyze")
     return AnalysisStatus(walk.status("analyze"), {name: state.state for name, state in judged.outputs.items()})
 
@@ -963,6 +963,6 @@ def crowd_movie(project: Project, syllable: int) -> Path | None:
             return None
         movies = Output(folder, "the crowd movies", "the crowd movies were rendered", plural=True,
                         record_file=record_file, inputs=[Input(model, "fit-model", FIT_AGAIN)])
-        if Walk(project).output(movies, "analyze").state != "current":
+        if walk_for(project).output(movies, "analyze").state != "current":
             return None
     return found[0]

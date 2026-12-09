@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from moseq2_common.project import Project, StepStatus, check_not_old
-from moseq2_common.up_to_date import NOT_RUN, STEPS, step_status as judged_status
+from moseq2_common.up_to_date import NOT_RUN, STEPS, one_walk, step_status as judged_status
 
 __all__ = ["STEPS", "analysis_status", "gui_labels", "project_status", "step_status"]
 
@@ -156,27 +156,23 @@ def step_status(project: Project, step: str, *, label: Callable[[str], str] | No
 
 
 def gui_labels(project: Project) -> Callable[[str], str]:
-    """How the GUIs name each recording in a status: by its folder (``session_labels``) among the sessions
-    ``moseq2-project.yaml`` lists, its session key when it lists none."""
-    from moseq2_app.notebook._widget import session_labels
-    from moseq2_common.bookkeeping import load
+    """How the GUIs name each recording in a status: by its folder among the sessions ``moseq2-project.yaml``
+    lists, its session key when it lists none (``moseq2_common.bookkeeping.folder_labels``)."""
+    from moseq2_common.bookkeeping import folder_labels
 
-    try:
-        keys = list(load(project).sessions)
-    except Exception:  # noqa: BLE001 -- a project that lists no sessions yet names none, as its GUIs do
-        keys = []
-    labels = session_labels(keys)
-    return lambda key: labels.get(key, key)
+    return folder_labels(project)
 
 
 def project_status(project: Project) -> list[dict]:
     """Every step's status, in the notebook's order: ``{"step", "state", "text"}``, ``step`` a key of ``STEPS``
-    and ``state`` and ``text`` its ``StepStatus``, each recording named as the GUIs name it (``gui_labels``).
-    Nothing is computed or written. A project made by MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
+    and ``state`` and ``text`` its ``StepStatus``, each recording named as the GUIs name it (``gui_labels``), all
+    from one judgement (``moseq2_common.up_to_date.one_walk``). Nothing is computed or written. A project made by
+    MoSeq2 1.5.0 or earlier stops with ``OldProjectError``."""
     check_not_old(project.folder)
     label = gui_labels(project)
     out = []
-    for step in STEPS:
-        found = step_status(project, step, label=label)
-        out.append({"step": step, "state": found.state, "text": found.text})
+    with one_walk(project):
+        for step in STEPS:
+            found = step_status(project, step, label=label)
+            out.append({"step": step, "state": found.state, "text": found.text})
     return out

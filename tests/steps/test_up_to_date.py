@@ -469,6 +469,124 @@ def test_the_question_names_what_to_run_first(chain):
         run_first=("train-pca", "scores-and-changepoints"))
 
 
+# ------------------------------------------------------------------------------- what a status read reads
+
+
+#: The recordings of the larger project: as many as tell a read that grows with them from one that doesn't.
+MANY = tuple((f"rec{i:02d}/depth.avi", f"rec{i:02d}", f"uuid-{i:02d}", f"2020-02-{1 + i // 20:02d}T{i % 20:02d}:00:00"
+              f".000000-05:00") for i in range(32))
+
+
+@pytest.fixture(scope="module")
+def many(tmp_path_factory):
+    """A project of 32 recordings with Extract, Train PCA, Scores and changepoints and Fit model run, in order."""
+    from moseq2_model import project as model
+    from moseq2_pca import project as pca
+
+    project = pca_project(tmp_path_factory.mktemp("many") / "project", MANY)
+    set_section(project, "model", FAST)
+    pca.train_pca(project, reporter=CollectingReporter())
+    pca.scores_and_changepoints(project, reporter=CollectingReporter())
+    model.fit_model(project, reporter=CollectingReporter())
+    return project
+
+
+def _counted(monkeypatch, read) -> tuple[int, dict]:
+    """How many times ``read()`` parses ``moseq2-project.yaml``, and how many times it opens each extraction."""
+    from collections import Counter
+
+    import moseq2_common.yaml as common_yaml
+
+    parses, opens = [0], Counter()
+    make, init = common_yaml._parser, h5py.File.__init__
+
+    class Counted:
+        def __init__(self):
+            self._inner = make()
+
+        def load(self, stream):
+            if Path(str(getattr(stream, "name", ""))).name == "moseq2-project.yaml":
+                parses[0] += 1
+            return self._inner.load(stream)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def opened(self, name, *args, **kwargs):
+        if isinstance(name, (str, os.PathLike)) and Path(name).name == "results.h5":
+            opens[os.path.realpath(name)] += 1
+        init(self, name, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(common_yaml, "_parser", Counted)
+        patched.setattr(h5py.File, "__init__", opened)
+        read()
+    return parses[0], dict(opens)
+
+
+def _show_status(project):
+    from moseq2_app.status import project_status
+
+    project_status(project)
+
+
+def _plan(project):
+    from moseq2_extract.project import plan
+
+    plan(project)
+
+
+def _status(step):
+    def read(project):
+        from moseq2_app.status import gui_labels, step_status
+
+        step_status(project, step, label=gui_labels(project))
+
+    return read
+
+
+@pytest.mark.parametrize("read", [_show_status, _plan, *(_status(step) for step in (*CHAIN, "analyze"))],
+                         ids=["show-status", "extract-plan", *(f"{step}-status" for step in (*CHAIN, "analyze"))])
+def test_a_status_read_parses_the_bookkeeping_file_once_and_opens_each_extraction_once(fitted, many, read,
+                                                                                     monkeypatch):
+    """However many recordings a project has, a read of its state (``moseq2 show-status``, Extract's plan, a step's
+    status line) parses ``moseq2-project.yaml`` as often as for three, and opens each extraction at most once."""
+    few, _ = _counted(monkeypatch, lambda: read(fitted))
+    parses, opens = _counted(monkeypatch, lambda: read(many))
+
+    assert parses == few == 1
+    assert len(opens) == len(MANY) and set(opens.values()) == {1}, opens
+
+
+def test_a_question_asked_and_refused_refreshes_no_other_page(fitted, tmp_path, monkeypatch):
+    """Pressing a step's button while the step before is out of date asks before anything runs, and nothing ran,
+    so no other open page reads the project again; a run that goes ahead does refresh them."""
+    import moseq2_app.notebook as notebook
+    from moseq2_common.project import Project
+
+    shutil.copytree(fitted.folder, tmp_path / "project")
+    project = Project.at(tmp_path / "project")
+    monkeypatch.chdir(project.folder)
+    fit = notebook.fit_model()
+    scores = notebook.scores_and_changepoints()
+    refreshed = []
+    real = fit.refresh
+    monkeypatch.setattr(fit, "refresh", lambda: (refreshed.append(True), real()))
+    set_section(project, "pca", {"rank": 20})
+
+    scores.start(dict(scores.saved))
+    scores.wait(60)
+    assert scores.status["question"]["title"].startswith("Train PCA is out of date: ")
+    scores._on_msg(scores, {"action": "cancel"}, [])
+    assert refreshed == []
+
+    scores.start(dict(scores.saved))
+    scores.wait(60)
+    scores._on_msg(scores, {"action": "go_ahead"}, [])
+    assert scores.wait(300)["state"] == "finished", scores.problem
+    assert refreshed
+
+
 # ------------------------------------------------------------------------------- Extraction diagnostics
 
 

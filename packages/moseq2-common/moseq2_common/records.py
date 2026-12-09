@@ -465,10 +465,12 @@ def check_inputs(step: str, inputs: Mapping[str | os.PathLike, str]) -> None:
 
 
 def _stored_text(path: Path) -> str | None:
-    """The record text stored for ``path``: an ``.h5``'s attribute, else its sidecar; None when it has none."""
+    """The record text stored for ``path``: an ``.h5``'s attribute (``moseq2_common.h5.opened``), else its
+    sidecar; None when it has none."""
     if path.is_file() and path.suffix == ".h5":
-        with h5py.File(path, "r") as f:
-            text = f.attrs.get(RECORD_ATTRIBUTE)
+        from moseq2_common.h5 import opened
+
+        text = opened(path).attrs.get(RECORD_ATTRIBUTE)
         if text is None:
             return None
         return text.decode() if isinstance(text, bytes) else str(text)

@@ -26,25 +26,32 @@ any other: a list given for one run (``--exclude``, ``--no-exclude``, a step's
 ``exclude=``) replaces ``config.yaml``'s for that run, and ``groups=`` likewise
 replaces its groups. ``extraction_keys`` names the extractions found in a folder
 by their session keys, so the list applies to a typed ``--input-dir`` too.
+
+Inside a ``moseq2_common.reading.reading`` block (a read of the project's state),
+the file is parsed once (``load``) and each index built once (``session_index``),
+however many questions ask. ``session_labels`` and ``folder_labels`` name each
+session by its recording's folder, as the GUIs and the steps' messages do.
 """
 
 from __future__ import annotations
 
+import copy
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from os.path import abspath, dirname
 from pathlib import Path, PurePosixPath
 
 from moseq2_common.h5 import extraction_labels
 from moseq2_common.project import Project, check_session_names, exclude_note, read_exclude, read_groups, session_key
+from moseq2_common.reading import forget, once
 from moseq2_common.records import InputError, StepInputError
 from moseq2_common.yaml import read_yaml, write_yaml
 
 __all__ = ["BOOKKEEPING_NAME", "SESSION_ADVICE", "SESSION_FILE", "Bookkeeping", "BookkeepingError", "Session",
-           "check_given_exclude", "exclude_line", "extraction_keys", "index_for_run", "load", "note_sessions",
-           "project_index", "recording_order", "relative_path", "resolve_path", "session_h5", "session_index",
-           "sessions_folder", "update"]
+           "check_given_exclude", "exclude_line", "extraction_keys", "folder_labels", "index_for_run", "load",
+           "note_sessions", "project_index", "recording_order", "relative_path", "resolve_path", "session_h5",
+           "session_index", "session_labels", "sessions_folder", "update"]
 
 BOOKKEEPING_NAME = "moseq2-project.yaml"
 #: A session's extraction file, in its folder; its preview movie shares the name.
@@ -117,7 +124,12 @@ def _unreadable(project: Project, problem: str) -> BookkeepingError:
 
 
 def load(project: Project) -> Bookkeeping:
-    """The project's bookkeeping file; an empty one when the file does not exist yet."""
+    """The project's bookkeeping file; an empty one when the file does not exist yet. Parsed once inside a
+    ``moseq2_common.reading.reading`` block, whose readers share what it holds and change none of it."""
+    return once("bookkeeping", abspath(project.bookkeeping_file), lambda: _load(project))
+
+
+def _load(project: Project) -> Bookkeeping:
     path = Path(project.bookkeeping_file)
     if not path.exists():
         return Bookkeeping()
@@ -142,12 +154,15 @@ def load(project: Project) -> Bookkeeping:
 
 def update(project: Project, change: Callable[[Bookkeeping], None]) -> Bookkeeping:
     """Read the bookkeeping file, apply ``change`` to it, and write it through a temporary file."""
-    bookkeeping = load(project)
+    bookkeeping = _load(project)
     change(bookkeeping)
     path = Path(project.bookkeeping_file)
     temporary = path.with_name(f".{path.name}.tmp")
     write_yaml(bookkeeping.as_dict(), str(temporary))
     os.replace(temporary, path)
+    for what, key in (("bookkeeping", abspath(path)), ("session index", (abspath(path), False)),
+                      ("session index", (abspath(path), True))):
+        forget(what, key)
     return bookkeeping
 
 
@@ -218,6 +233,44 @@ def check_given_exclude(given, keys, where) -> None:
     )
 
 
+def session_labels(keys: Sequence[str]) -> dict:
+    """How each session is named to a person: by its recording's folder, not the recording's file
+    (``saline_example_0`` for ``saline_example_0/depth.avi``), with as many folders above it as tell it from
+    the others. A recording whose folder holds another session's recording too keeps its file name, in the
+    shortest form no other session shares; one in the project folder itself is its file name."""
+    def candidates(key: str) -> list[str]:
+        *folders, name = PurePosixPath(key).parts
+        named = ["/".join(folders[-depth:]) for depth in range(1, len(folders) + 1)]
+        return named + ["/".join([*folders[len(folders) - depth:], name]) for depth in range(1, len(folders) + 1)] \
+            + [key]
+
+    every = {key: candidates(key) for key in keys}
+    labels = {}
+    for key, own in every.items():
+        taken = {label for other, theirs in every.items() if other != key for label in theirs}
+        labels[key] = next((label for label in own if label not in taken), key)
+    return labels
+
+
+def folder_labels(project: Project) -> Callable[[str], str]:
+    """Each session key of ``project`` as a person reads it: by its folder (``session_labels``) among the sessions
+    ``moseq2-project.yaml`` lists, read when the first name is asked for; a key it doesn't list, or every key
+    when it can't be read, as it is."""
+    labels: dict | None = None
+
+    def label(key: str) -> str:
+        nonlocal labels
+        if labels is None:
+            try:
+                keys = list(load(project).sessions)
+            except Exception:  # noqa: BLE001 -- a project that lists no sessions yet names none
+                keys = []
+            labels = session_labels(keys)
+        return labels.get(key, key)
+
+    return label
+
+
 def session_index(project: Project, *, exclude=None, groups=None) -> dict:
     """The project's sessions as an index in memory: 1.5.0's parsed-index shape, absolute paths.
 
@@ -234,11 +287,27 @@ def session_index(project: Project, *, exclude=None, groups=None) -> dict:
     list given empty. ``exclude=False`` lists every session and prints no line: the group widget lists them
     so. A key in ``groups``, ``exclude`` or ``session_config.yaml`` that is not a session of the project is
     printed as a warning (``check_session_names``).
+
+    Inside a ``moseq2_common.reading.reading`` block, the index of ``config.yaml``'s groups and ``exclude`` (or of
+    ``exclude=False``) is built once, opening each extraction once, and its lines printed at each call.
     """
+    if groups is None and (exclude is None or exclude is False):
+        index, lines = once("session index", (abspath(project.bookkeeping_file), exclude is False),
+                            lambda: _session_index(project, exclude=exclude, groups=None))
+        index = copy.deepcopy(index)
+    else:
+        index, lines = _session_index(project, exclude=exclude, groups=groups)
+    for line in lines:
+        print(line)
+    return index
+
+
+def _session_index(project: Project, *, exclude, groups) -> tuple[dict, list[str]]:
+    """``session_index``'s index, and the lines it prints."""
+    lines = []
     bookkeeping = load(project)
     groups = read_groups(project) if groups is None else {str(key): str(value) for key, value in groups.items()}
-    for warning in check_session_names(project, bookkeeping.sessions):
-        print(warning)
+    lines.extend(check_session_names(project, bookkeeping.sessions))
     if exclude is False:
         left_out = []
     elif exclude is None:
@@ -248,7 +317,7 @@ def session_index(project: Project, *, exclude=None, groups=None) -> dict:
         check_given_exclude(left_out, bookkeeping.sessions, project.bookkeeping_file)
     line = exclude_line(left_out, given=exclude is not None) if exclude is not False else None
     if line:
-        print(line)
+        lines.append(line)
     entries = []
     for key, session in bookkeeping.sessions.items():
         if key in left_out:
@@ -271,7 +340,7 @@ def session_index(project: Project, *, exclude=None, groups=None) -> dict:
         index["excluded"] = {key: bookkeeping.sessions[key].uuid for key in left_out}
     if exclude is not None and exclude is not False:
         index["exclude"] = left_out
-    return index
+    return index, lines
 
 
 def project_index(project: Project | None, *, exclude=None, groups=None) -> dict | None:

@@ -341,10 +341,10 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
 
 def _saved(project: Project, opts, extracted: Mapping[str, Path]) -> Diagnostics | None:
     """What the last run saved, when it is up to date by its own record (``_comparison``); None otherwise."""
-    from moseq2_common.up_to_date import Walk
+    from moseq2_common.up_to_date import walk_for
     from moseq2_common.yaml import read_yaml
 
-    walk = Walk(project)
+    walk = walk_for(project)
     if walk.output(_comparison(project, walk, opts, extracted), STEP).state != "current":
         return None
     folder = Path(project.folder) / FOLDER

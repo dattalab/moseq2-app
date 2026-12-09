@@ -37,12 +37,16 @@ The steps and how they chain are declared here (``STEPS``, ``DECLARED``), and
 each package declares its own step (``Step``) in its project layer: what it runs
 on, where its outputs and their records are, which settings change each, and
 whether it is per recording (Extract) or per project. ``Walk`` judges a
-project's steps, each once, from the first; ``judge``, ``step_status`` and
-``earlier_out_of_date`` are what every reader asks: each step's status line and
-GUI note, ``moseq2 show-status``, and each project layer before it starts. A
-step whose package is not installed is left out of the chain, so a script that
-installs only one package gets the same judgement as the notebook and the
-command line for the steps it has.
+project's steps, each once, from the first, reading each file once
+(``moseq2_common.reading``): the bookkeeping file parsed once, each extraction
+opened once, each raw recording fingerprinted once. ``judge``, ``step_status``
+and ``earlier_out_of_date`` are what every reader asks: each step's status line
+and GUI note, ``moseq2 show-status``, and each project layer before it starts. A
+read that asks about several steps at once (``moseq2 show-status``, the pages
+one save refreshes) shares one walk (``one_walk``). A step whose package is not
+installed is left out of the chain, so a script that installs only one package
+gets the same judgement as the notebook and the command line for the steps it
+has.
 
 A step can say a note beside its state (``Judged.notes``): a recording Setup
 includes that the PCA wasn't trained on leaves Train PCA up to date, since
@@ -60,19 +64,23 @@ Nothing here computes an output or writes to the project.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import importlib
 import importlib.util
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+from moseq2_common import reading
 from moseq2_common.clock import time_of_day
 from moseq2_common.project import OutOfDateEarlier, Project, StepStatus
 
 __all__ = ["DECLARED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step", "Waits",
-           "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "shown_value", "step_status",
-           "waiting_for_extractions"]
+           "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "one_walk", "shown_value", "step_status",
+           "waiting_for_extractions", "walk_for"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI and its lock name it, with the name its
 #: header gives it.
@@ -408,6 +416,16 @@ def _ancestors(project: Project, key: str, seen=None) -> list[str]:
     return [name for name in STEPS if name in seen]
 
 
+def _reads(method):
+    """``method`` of a ``Walk``, reading each file once (``Walk.reading``)."""
+    @functools.wraps(method)
+    def read(self, *args, **kwargs):
+        with self.reading():
+            return method(self, *args, **kwargs)
+
+    return read
+
+
 class Walk:
     """The judgement of a project's steps, each judged once (module docstring). ``label`` names each recording in
     the reasons (its session key when None)."""
@@ -418,8 +436,15 @@ class Walk:
         self._judged: dict[str, Judged | None] = {}
         self._records: dict[str, object] = {}
         self._prints: dict[str, dict] = {}
+        self._found: dict = {}
 
     # ---- reading, each file once
+    def reading(self) -> contextlib.AbstractContextManager:
+        """A block in which each file is read once, keeping what it read for the walk's next question
+        (``moseq2_common.reading``): what the declarations read through it as well as the walk's own reads."""
+        return reading.reading(self._found)
+
+    @_reads
     def record(self, path: str | os.PathLike, record_file: str | os.PathLike | None = None):
         """The record ``path`` carries (or the YAML in ``record_file``); None when there is none that reads as one."""
         key = os.path.abspath(record_file or path)
@@ -449,8 +474,9 @@ class Walk:
             run["flip_corrected"] = flip["applied"]
         return run
 
+    @_reads
     def unchanged(self, entry: Mapping, path: str | os.PathLike) -> bool:
-        """``moseq2_common.records.unchanged``, reading each file once."""
+        """``moseq2_common.records.unchanged``, reading each file once and fingerprinting each once."""
         run = self.run_of(path)
         if run is not None or entry.get("run") is not None:
             return run == entry.get("run")
@@ -470,8 +496,11 @@ class Walk:
         self._judged.clear()
         self._records.clear()
         self._prints.clear()
+        self._found.clear()
+        reading.forget()
 
     # ---- one output
+    @_reads
     def output(self, output: Output, step: str) -> OutputState:
         """Whether ``output`` of ``step`` is up to date by its own record and settings (rule 1 and 2)."""
         if output.running:
@@ -571,6 +600,7 @@ class Walk:
                                   GROUPS_CHANGED.format(since=output.since, changes=text), step))
 
     # ---- one step
+    @_reads
     def step(self, key: str) -> Judged | None:
         """The judgement of step ``key``; None when its package is not installed."""
         if key not in self._judged:
@@ -657,6 +687,7 @@ class Walk:
                                 waiting_for=running[-1] if running else "")
 
     # ---- what a reader asks
+    @_reads
     def status(self, key: str) -> StepStatus:
         """Step ``key``'s ``StepStatus``: its state, its status line and, while it can go ahead anyway, the step
         before it that is out of date or running."""
@@ -723,15 +754,54 @@ def _lock_holder(project: Project, step: str):
 # ------------------------------------------------------------------------------- what a reader asks
 
 
+#: The walk the reads going on in this thread share (``one_walk``); None outside one.
+_SHARED: ContextVar[Walk | None] = ContextVar("moseq2_one_walk", default=None)
+
+
+def _same_project(project: Project, other: Project) -> bool:
+    return os.path.realpath(project.folder) == os.path.realpath(other.folder)
+
+
+@contextlib.contextmanager
+def one_walk(project: Project) -> Iterator[Walk]:
+    """A block in which every judgement of ``project`` (``judge``, ``step_status``, ``earlier_out_of_date``, and
+    the declarations' own reads through ``walk_for``) shares one walk, naming each recording by its folder
+    (``moseq2_common.bookkeeping.folder_labels``): each step judged once and each file read once, for a read that
+    asks about several steps (``moseq2 show-status``, the pages one save refreshes). Nothing inside it may write
+    to the project. Inside another block on the same project, that one's walk."""
+    shared = _SHARED.get()
+    if shared is not None and _same_project(shared.project, project):
+        yield shared
+        return
+    from moseq2_common.bookkeeping import folder_labels
+
+    walk = Walk(project, folder_labels(project))
+    token = _SHARED.set(walk)
+    try:
+        with walk.reading():
+            yield walk
+    finally:
+        _SHARED.reset(token)
+
+
+def walk_for(project: Project, label: Callable[[str], str] | None = None) -> Walk:
+    """The walk a reader of ``project`` asks: the one it shares inside ``one_walk`` (whose recordings are named by
+    folder, whatever ``label``), else a new one naming each recording by ``label``."""
+    shared = _SHARED.get()
+    if shared is not None and _same_project(shared.project, project):
+        return shared
+    return Walk(project, label)
+
+
 def judge(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> Judged | None:
     """What the judgement finds of ``step`` in ``project`` (``Judged``); None when its package is not installed.
     ``label`` names each recording in the reasons (its session key when None)."""
-    return Walk(project, label).step(step)
+    return walk_for(project, label).step(step)
 
 
 def step_status(project: Project, step: str, *, label: Callable[[str], str] | None = None) -> StepStatus:
     """``step``'s ``StepStatus`` in ``project``, as its GUI shows it (``Walk.status``)."""
-    return Walk(project, label).status(step)
+    return walk_for(project, label).status(step)
 
 
 def earlier_out_of_date(project: Project, step: str, *,
@@ -739,6 +809,6 @@ def earlier_out_of_date(project: Project, step: str, *,
     """The step ``step`` runs on, when it is out of date or running and ``step`` can go ahead on what it made
     before; None when every step it runs on is up to date, when it waits (nothing to run on: its own checks then
     say what is missing), and for a step not judged here."""
-    judged = Walk(project, label).step(step)
+    judged = walk_for(project, label).step(step)
     return None if judged is None else judged.earlier
 

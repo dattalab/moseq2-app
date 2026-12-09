@@ -20,16 +20,23 @@ dataset rather than ``isinstance`` on the value.
 
 A dataset with a null dataspace, which is how an extraction records a
 parameter left unset, is read directly and comes back as ``h5py.Empty``.
+
+``opened`` is what a read of a project's state takes from an ``.h5`` (its
+attributes, an extraction's uuid and acquisition metadata) in one open, once per
+file inside ``moseq2_common.reading.reading``; ``extraction_labels`` and the
+record an ``.h5`` carries (``moseq2_common.records.read_record``) are read
+through it.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 
 import h5py
 import numpy as np
 
-__all__ = ["extraction_labels", "h5_to_dict", "read_dataset"]
+__all__ = ["Opened", "extraction_labels", "h5_to_dict", "opened", "read_dataset"]
 
 
 def read_dataset(dataset: h5py.Dataset):
@@ -104,12 +111,38 @@ def _label(value):
     return value
 
 
-def extraction_labels(h5file: str | os.PathLike) -> tuple[str | None, dict]:
-    """An extraction's session uuid (``metadata/uuid``) and acquisition metadata (``metadata/acquisition``,
-    the recording's metadata.json as extraction read it), from its ``.h5``."""
+@dataclass(frozen=True)
+class Opened:
+    """What a read of a project's state takes from an ``.h5`` (``opened``)."""
+
+    #: The file's own attributes, as stored (a record is one, ``moseq2_common.records.RECORD_ATTRIBUTE``).
+    attrs: dict
+    #: An extraction's session uuid (``metadata/uuid``), and its acquisition metadata (``metadata/acquisition``,
+    #: the recording's metadata.json as extraction read it); None and empty for another file.
+    uuid: str | None
+    metadata: dict
+
+
+def _open(h5file: str | os.PathLike) -> Opened:
     with h5py.File(h5file, "r") as f:
+        attrs = dict(f.attrs)
         uuid = _label(read_dataset(f["metadata/uuid"])) if "metadata/uuid" in f else None
         group = f["metadata/acquisition"] if "metadata/acquisition" in f else {}
         metadata = {name: _label(read_dataset(node)) for name, node in group.items()
                     if isinstance(node, h5py.Dataset)}
-    return (str(uuid) if uuid is not None else None), metadata
+    return Opened(attrs, str(uuid) if uuid is not None else None, metadata)
+
+
+def opened(h5file: str | os.PathLike) -> Opened:
+    """``h5file``'s attributes, uuid and acquisition metadata (``Opened``), from one open: once per file inside a
+    ``moseq2_common.reading.reading`` block. Raises ``OSError`` for a file that can't be opened."""
+    from moseq2_common.reading import once
+
+    return once("h5", os.path.abspath(h5file), lambda: _open(h5file))
+
+
+def extraction_labels(h5file: str | os.PathLike) -> tuple[str | None, dict]:
+    """An extraction's session uuid (``metadata/uuid``) and acquisition metadata (``metadata/acquisition``,
+    the recording's metadata.json as extraction read it), from its ``.h5`` (``opened``)."""
+    found = opened(h5file)
+    return found.uuid, dict(found.metadata)
