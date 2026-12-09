@@ -527,15 +527,15 @@ class Walk:
     def _settings(self, output: Output, record: Mapping, step: str, reasons: list) -> None:
         recorded = record.get("options") or {}
         settings = output.settings(recorded) if callable(output.settings) else output.settings
-        changes = [(setting.shown, recorded[setting.name], setting.value) for setting in settings
+        changes = [setting for setting in settings
                    if setting.name in recorded and not _same(setting.value, recorded[setting.name])]
         if not changes:
             return
-        text = ", ".join(f"{shown} {shown_value(_plain(old))} → {shown_value(_plain(new))}"
-                         for shown, old, new in changes)
-        reasons.append(Reason("settings", ("settings", step, tuple(shown for shown, _, _ in changes)),
+        text = ", ".join(f"{setting.shown} {shown_value(_plain(recorded[setting.name]))} → "
+                         f"{shown_value(_plain(setting.value))}" for setting in changes)
+        reasons.append(Reason("settings", ("settings", step, tuple(setting.shown for setting in changes)),
                               SETTINGS_CHANGED.format(whose=output.whose, since=output.since, changes=text), step,
-                              detail=text, changed=tuple(shown.strip("`").split(".")[-1] for shown, _, _ in changes)))
+                              detail=text, changed=tuple(setting.name for setting in changes)))
 
     def _groups(self, output: Output, record: Mapping, step: str, reasons: list) -> None:
         if output.groups is None:
