@@ -89,24 +89,26 @@ def read_entries(project):
     return {str(key): dict(entry or {}) for key, entry in data.items()}
 
 
-def arena_settings(entry, key="", path=""):
+def arena_settings(entry, key="", path="", *, quiet=False):
     """
     The settings of ``entry`` extraction takes: those in ``ARENA_TOOL_SETTINGS``.
 
-    Any other key is ignored, and one line naming the keys, the entry and the file is printed; a setting in
-    ``PROJECT_WIDE`` is ignored without that line, since the Extract step warns about it.
+    Any other key is ignored, and one line naming the keys, the entry and the file is printed, unless
+    ``quiet``; a setting in ``PROJECT_WIDE`` is ignored without that line, since the Extract step warns about it.
 
     Args:
     entry (dict): a recording's entry, or None.
     key (str): the entry's session key, for the line.
     path (str): the session config, for the line.
+    quiet (bool): say nothing (the judgement of whether an extraction is up to date reads the entries without
+        speaking; the run that extracts says the line once).
 
     Returns:
     (dict): the entry's settings in ``ARENA_TOOL_SETTINGS``, in the entry's order.
     """
     entry = entry or {}
     other = [setting for setting in entry if setting not in ARENA_TOOL_SETTINGS and setting not in PROJECT_WIDE]
-    if other:
+    if other and not quiet:
         names = ", ".join(f"`{setting}`" for setting in other)
         current().status(f"{path}'s entry for {key} sets {names}, which the arena tool does not set, so extraction "
               "ignores them and takes them from config.yaml's extract section. Delete those lines from the "
@@ -114,15 +116,16 @@ def arena_settings(entry, key="", path=""):
     return {setting: value for setting, value in entry.items() if setting in ARENA_TOOL_SETTINGS}
 
 
-def recording_entry(project, recording, entries=None):
+def recording_entry(project, recording, entries=None, *, quiet=False):
     """
     The arena settings ``recording``'s entry in ``project``'s session_config.yaml gives
-    (``arena_settings``).
+    (``arena_settings``, saying nothing when ``quiet``).
 
     Args:
     project (Project or None): the project; None outside one.
     recording (str): path to the recording.
     entries (dict): the file's entries, when already read (``read_entries``).
+    quiet (bool): leave out ``arena_settings``' line about settings the arena tool does not set.
 
     Returns:
     (dict): {setting: the entry's value}; empty without a project, a session config or an entry.
@@ -134,7 +137,7 @@ def recording_entry(project, recording, entries=None):
     key = session_key(project, recording)
     if key not in entries:
         return {}
-    return arena_settings(entries[key], key, project.session_config_file)
+    return arena_settings(entries[key], key, project.session_config_file, quiet=quiet)
 
 
 def save_entry(project, key, settings):

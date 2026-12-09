@@ -454,7 +454,7 @@ def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] |
     entries = read_entries(project)
     outputs = []
     for key, recording in sorted(listed.items()):
-        entry = recording_entry(project, recording, entries)
+        entry = recording_entry(project, recording, entries, quiet=True)  # the run says what it ignores, once
         resolved = recording_options(config, entry)
         label = walk.label(key)
 
@@ -564,7 +564,7 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
         if first.kind == "no record":
             out.append(PlannedRecording(output.name, recording, "redo", NO_RECORD))
         elif first.kind == "settings":
-            entry = recording_entry(project, recording, entries)
+            entry = recording_entry(project, recording, entries, quiet=True)
             out.append(PlannedRecording(output.name, recording, "redo", _redo_reason(first.changed, entry),
                                         first.changed))
         else:
