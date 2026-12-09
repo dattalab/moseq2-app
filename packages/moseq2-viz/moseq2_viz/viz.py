@@ -264,30 +264,23 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
             if np.any(np.isnan([centroid_x[i], centroid_y[i]])):
                 continue
             
-            # set up the rows and columnes to crop the video
+            # the rows and columns of the image the crop covers, centred on the centroid
             rr = (yc + int(centroid_y[i])).astype('int16')
             cc = (xc + int(centroid_x[i])).astype('int16')
-            if np.any(rr >= raw_size[1]) or np.any(cc >= raw_size[0]): continue
 
             if ((rr[-1] - rr[0]) != crop_size[0]) or ((cc[-1] - cc[0]) != crop_size[1]):
                 continue
 
-            if np.any(rr < 0) or np.any(cc < 0):
-                top = 0
-                if np.any(rr < 0):
-                    top = rr.min()
-                    rr = rr - rr.min()
-                left = 0
-                if np.any(cc < 0):
-                    left = cc.min()
-                    cc = cc - cc.min()
-                new_frame_clip = cv2.copyMakeBorder(frames[i].copy(), abs(top), 0, abs(left), 0, cv2.BORDER_CONSTANT, value=0)
-                if left > 0:
-                    new_frame_clip = new_frame_clip[:, :crop_size[1]]
-                if top > 0:
-                    new_frame_clip = new_frame_clip[:crop_size[0]]
-            else:
-                new_frame_clip = frames[i].copy()
+            # Within half a crop of an image edge, part of the crop lies outside the
+            # image. That part is cut off where it lies, at any of the four edges, so
+            # the mouse stays on its centroid, under the dot drawn at the crop's centre
+            # and about which the crop is turned.
+            top, bottom = max(int(rr[0]), 0), min(int(rr[-1]), raw_size[1])
+            left, right = max(int(cc[0]), 0), min(int(cc[-1]), raw_size[0])
+            if top >= bottom or left >= right:
+                continue
+
+            new_frame_clip = frames[i].copy()
 
             rot_mat = cv2.getRotationMatrix2D((xc0, yc0), angles[i], 1)
 
@@ -307,7 +300,8 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
             if i >= pad and i <= pad + (idx[1] - idx[0]):
                 cv2.circle(new_frame_clip, (xc0, yc0), 3, (255, 255, 255), -1)
             
-            new_frame[rr[0]:rr[-1], cc[0]:cc[-1]] = new_frame_clip
+            new_frame[top:bottom, left:right] = new_frame_clip[top - rr[0]:bottom - rr[0],
+                                                               left - cc[0]:right - cc[0]]
 
             if rotate:
                 rot_mat = cv2.getRotationMatrix2D((raw_size[0] // 2, raw_size[1] // 2),
