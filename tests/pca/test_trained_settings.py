@@ -9,9 +9,12 @@ components file holds those settings, as a YAML attribute ``/settings`` of the
 (``moseq2_pca.steps.TRAINED_SETTINGS``); there is no ``pca.yaml`` beside it.
 
 When the project's ``config.yaml`` sets one of those settings to another value
-than the components were trained with, Scores and changepoints stops before any
-work, naming the setting, both values and both files, and saying to set it back
-or train again. A setting typed for ``moseq2 train-pca`` is saved to
+than the components were trained with, Train PCA reads out of date, so Scores
+and changepoints asks before any work whether to go ahead with the components
+as they are (decision 9), and going ahead scores with the trained values.
+Components named from elsewhere (``components_file``) stop it before any work
+instead, naming the setting, both values and both files, and saying to set it
+back or train again. A setting typed for ``moseq2 train-pca`` is saved to
 ``config.yaml`` before training, so the two always agree after it.
 """
 
@@ -26,6 +29,8 @@ import pytest
 from click.testing import CliRunner
 
 import moseq2_pca.util as util
+from pca_projects import record_extractions
+
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
 
@@ -77,6 +82,7 @@ def project(tmp_path, monkeypatch):
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
+    record_extractions(Project.at(root))
     train_pca(Project.at(root))
     return root
 
@@ -140,7 +146,10 @@ def w10(project, setting, trained, configured):
 
 
 def test_apply_pca_stops_when_config_filters_differ_from_the_trained_ones(project, monkeypatch):
+    """Components named from elsewhere stop the step before any work (W10); the project's own ask first, naming
+    the same settings as Train PCA's reason."""
     import moseq2_pca.helpers.wrappers as wrappers
+    from moseq2_common.project import EarlierOutOfDate
 
     def reached(*args, **kwargs):
         raise AssertionError("the step started its work")
@@ -149,21 +158,34 @@ def test_apply_pca_stops_when_config_filters_differ_from_the_trained_ones(projec
     set_pca(project, gaussfilter_space=[1.5, 1], max_height=120)
 
     with pytest.raises(ValueError) as e:
-        scores_and_changepoints(project)
+        scores_and_changepoints(project, components_file=str(project / "_pca" / "pca.h5"))
 
     message = str(e.value)
     assert w10(project, "gaussfilter_space", "[2.25, 1.5]", "[1.5, 1]") in message
     assert w10(project, "max_height", "100", "120") in message
     assert "min_height" not in message
 
+    with pytest.raises(EarlierOutOfDate) as asked:
+        scores_and_changepoints(project)
+    assert asked.value.found.earlier == "train-pca"
+    assert asked.value.found.why == ("Train PCA's settings changed since the PCA was trained: "
+                                     "`pca.gaussfilter_space` [2.25, 1.5] → [1.5, 1], `pca.max_height` 100 → 120")
+
 
 def test_the_command_line_stops_with_the_message_and_writes_nothing(project):
+    """Without a terminal, ``moseq2 scores-and-changepoints`` stops naming the setting that differs, what to run
+    first and ``--even-if-out-of-date``, and writes nothing."""
     set_pca(project, tailfilter_size=[9, 9])
 
     result = moseq2(project, "scores-and-changepoints")
 
     assert result.exit_code == 1
-    assert result.stderr == f"Error: {w10(project, 'tailfilter_size', '[13, 13]', '[9, 9]')}\n"
+    assert result.stderr == (
+        "Error: Train PCA is out of date: Train PCA's settings changed since the PCA was trained: "
+        "`pca.tailfilter_size` [13, 13] → [9, 9]. `moseq2 scores-and-changepoints` goes ahead only when told to.\n"
+        "To fix it: run `moseq2 train-pca` first to bring Train PCA up to date, or run "
+        "`moseq2 scores-and-changepoints` again with `--even-if-out-of-date` to go ahead with what Train PCA made "
+        "before.\n")
     assert not (project / "_pca" / "pca_scores.h5").exists()
 
 

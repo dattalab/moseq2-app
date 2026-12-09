@@ -131,7 +131,7 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields
+    setting_fields, setting_named
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
     process_running, read_exclude, settings_files, started_from, step_lock
 from moseq2_common.records import read_record, unchanged
@@ -1344,6 +1344,10 @@ LABELLED_IN_LEARN = ("these recordings were labelled with the model from {projec
                      "syllables from them")
 WAITING_OTHER_SCORES = ("Waiting for Scores and changepoints: the scores weren't computed with the PCA of the model "
                         "from {project}. Press Use it in Train PCA, then run Scores and changepoints.")
+#: The waits while an input the step reads is missing, so it refuses (W28, the missing model) rather than asks
+#: (Claude's drafts, for John).
+WAITING_NO_SCORES = "Waiting for Scores and changepoints: this project has no PC scores yet. Run it first."
+WAITING_NO_MODEL = "Waiting for Setup: it names the model at {path}, and there is no file there."
 #: What a reason adds about an included recording the model doesn't cover (Claude's draft).
 ADDED_NOTE = " (Analysis leaves {it} out)"
 
@@ -1422,22 +1426,28 @@ def _outputs(project: Project, walk: Walk) -> list[Output]:
         opts = _resolve(project, ApplyOptions, {})
         source = Input(Path(named.model), "", MODEL_AGAIN.format(project=project_of(named.model)),
                        gone=f"the model from {project_of(named.model)} is gone")
+        settings = [Setting(name, setting_named(ApplyOptions, name), getattr(opts, name))
+                    for name in setting_fields(ApplyOptions)]
         return [Output(model, "the labels", "the recordings were labelled", plural=True,
-                       inputs=[scores, source], settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
-                                                          for name in setting_fields(ApplyOptions)], **common)]
+                       inputs=[scores, source], settings=settings, **common)]
     opts = _resolve(project, FitOptions, {})
     separate = isinstance(record, Mapping) and bool((record.get("options") or {}).get("separate_trans"))
     return [Output(model, "the model", "the model was fitted", inputs=[scores, changepoints],
-                   settings=[Setting(name, f"`model.{name}`", getattr(opts, name))
+                   settings=[Setting(name, setting_named(FitOptions, name), getattr(opts, name))
                              for name in setting_fields(FitOptions)],
                    groups={item["key"]: item["group"] for item in included} if separate else None, **common)]
 
 
 def _waits(project: Project, walk: Walk) -> str | None:
-    """Why Fit model has nothing to run on although Scores and changepoints has run: Setup names a model fitted
-    before, and the scores were not computed with its PCA."""
+    """Why Fit model has nothing to run on although Scores and changepoints has run: the scores are missing (W28);
+    or Setup names a model fitted before that is missing, or whose PCA the scores were not computed with. A step
+    that waits asks nothing before it runs, so the step's own check says what is missing."""
     named = trained(project)
-    if named is None or _scores_from(project, named):
+    if named is None:
+        return None if _scores_file(project).is_file() else WAITING_NO_SCORES
+    if not Path(named.model).is_file():
+        return WAITING_NO_MODEL.format(path=named.model)
+    if _scores_from(project, named):
         return None
     return WAITING_OTHER_SCORES.format(project=named.project)
 
@@ -1453,10 +1463,11 @@ def _current(project: Project, judged: Judged) -> str:
 
 
 #: Fit model as the judgement of whether each step's output is up to date reads it (``moseq2_common.up_to_date``):
-#: running while a fit is queued or running (``fit_run``), whose progress its status says.
+#: running while a fit is queued or running (``fit_run``), whose progress its status says, and the steps after it
+#: say a queued fit waits in the cluster's queue.
 DECLARED_STEPS = (
-    Step("fit-model", ("scores-and-changepoints",), _outputs, running=_live, waits=_waits, current=_current,
-         running_text=fit_running_text),
+    Step("fit-model", ("scores-and-changepoints",), _outputs, running=_live, queued=lambda run: run.state == "queued",
+         waits=_waits, current=_current, running_text=fit_running_text),
 )
 
 

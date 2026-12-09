@@ -73,8 +73,9 @@ def set_exclude(project: Project, keys: Sequence[str]) -> None:
 
 def record_extraction(project: Project, key: str, h5: Path) -> Path:
     """Give the extraction ``h5`` of session ``key`` the record of an extraction run with the settings ``project``
-    resolves for the recording now and its head/tail detection, as Extract writes it, so the judgement of whether
-    it is up to date (``moseq2_common.up_to_date``) finds it so. Returns ``h5``."""
+    resolves for the recording now (their defaults before it has a ``config.yaml``) and its head/tail detection,
+    as Extract writes it, so the judgement of whether it is up to date (``moseq2_common.up_to_date``) finds it so.
+    Returns ``h5``."""
     from dataclasses import replace
 
     from moseq2_common.project import settings_files
@@ -84,14 +85,26 @@ def record_extraction(project: Project, key: str, h5: Path) -> Path:
 
     recording = Path(project.folder) / key
     detection = head_tail_detection(project)
-    opts = recording_options(extract_settings(project.config_file),
-                             recording_entry(project, recording, read_entries(project)))
+    config = extract_settings(project.config_file) if Path(project.config_file).is_file() else {}
+    opts = recording_options(config, recording_entry(project, recording, read_entries(project), quiet=True))
     run = start_record("extract", replace(opts, flip_classifier=str(detection.path)), settings_files(project),
                        project=project)
     run.add_inputs([{"path": str(recording)}])
     with h5py.File(h5, "a") as f:
         f.attrs["provenance"] = record_text(run.finish({"files": [str(h5)]}))
     return h5
+
+
+def record_extractions(project: Project) -> None:
+    """Give each extraction ``project``'s ``moseq2-project.yaml`` lists its record (``record_extraction``), for a
+    project whose ``results.h5`` files were written without one: an extraction with no record was not made by the
+    project's steps, so Extract reads out of date and every step after it asks before it runs."""
+    from moseq2_common.bookkeeping import load, session_h5
+
+    for key, session in load(project).sessions.items():
+        h5 = session_h5(project, session)
+        if h5.is_file():
+            record_extraction(project, key, h5)
 
 
 def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: Sequence[str] = (),

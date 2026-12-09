@@ -83,6 +83,9 @@ RUN_FIRST_FIX = ("run {commands} first to bring {earlier} up to date, or run `mo
                  "`--even-if-out-of-date` to go ahead with what {earlier} made before.")
 WAIT_FIX = ("wait for {earlier} to finish (`moseq2 show-status` says where it stands), or run `moseq2 {command}` "
             "again with `--even-if-out-of-date` to go ahead with what {earlier} made before.")
+WAIT_THEN_FIX = ("wait for {running} to finish (`moseq2 show-status` says where it stands), then run {commands}, or "
+                 "run `moseq2 {command}` again with `--even-if-out-of-date` to go ahead with what {earlier} made "
+                 "before.")
 
 
 # ------------------------------------------------------------------------------- running a step
@@ -147,12 +150,16 @@ def on_a_terminal() -> bool:
 
 def _go_ahead_error(found: OutOfDateEarlier, command: str) -> ExpectedError:
     """What ``moseq2 <command>`` says without a terminal when the step it runs on is out of date or running: how to
-    bring it up to date, or wait for it, and ``--even-if-out-of-date``."""
+    bring it up to date, or wait for it (or for a step before it that is running, then run the rest), and
+    ``--even-if-out-of-date``."""
     earlier = found.earlier_name
+    commands = ", then ".join(f"`moseq2 {step}`" for step in found.run_first)
     if found.running:
         fix = WAIT_FIX.format(earlier=earlier, command=command)
+    elif found.waiting_for:
+        fix = WAIT_THEN_FIX.format(running=found.waiting_for_name, commands=commands, earlier=earlier,
+                                   command=command)
     else:
-        commands = ", then ".join(f"`moseq2 {step}`" for step in found.run_first)
         fix = RUN_FIRST_FIX.format(commands=commands, earlier=earlier, command=command)
     return ExpectedError(GOES_AHEAD_WHEN_TOLD.format(note=found.note, command=command), fix=fix)
 

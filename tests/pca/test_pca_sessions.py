@@ -24,6 +24,9 @@ import pytest
 from click.testing import CliRunner
 
 import moseq2_pca.util as util
+from pca_projects import record_extractions
+
+from moseq2_common.project import Project
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml, write_yaml
 
@@ -69,6 +72,7 @@ def project(tmp_path, monkeypatch):
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS}},
                str(root / "moseq2-project.yaml"))
+    record_extractions(Project.at(root))
     return root
 
 

@@ -93,15 +93,12 @@ def listing_a_session(project: Path) -> Path:
 
 
 def run_pca(command, project, *typed):
-    """``moseq2 <command>`` in ``project``, as typed. ``moseq2 train-pca`` is told to go ahead: the session's
-    extraction is a stand-in with no record, so Extract counts as out of date."""
+    """``moseq2 <command>`` in ``project``, as typed."""
     import os
 
     from moseq2_app.cli import cli
 
     listing_a_session(project)
-    if command == "train-pca" and "--even-if-out-of-date" not in typed:
-        typed = (*typed, "--even-if-out-of-date")
     before = os.getcwd()
     os.chdir(project)
     try:
@@ -218,7 +215,9 @@ def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
 
 
 def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca_steps, monkeypatch):
-    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which train-pca reads."""
+    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which train-pca reads. The
+    recordings are empty stand-ins that are never extracted, so Extract is out of date and train-pca is told to go
+    ahead."""
     from moseq2_app.cli import cli as moseq2
 
     for name in ("session_0", "session_1"):
@@ -229,7 +228,7 @@ def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca
         m.chdir(tmp_path)
         generated = CliRunner().invoke(moseq2, ["setup"])
     assert generated.exit_code == 0, generated.output
-    result = run_pca("train-pca", tmp_path)
+    result = run_pca("train-pca", tmp_path, "--even-if-out-of-date")
 
     (opts,) = options_of(pca_steps["train_pca"])
     assert opts.gaussfilter_space == (2.25, 1.5)

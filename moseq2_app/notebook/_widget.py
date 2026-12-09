@@ -43,13 +43,14 @@ import threading
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from importlib import resources
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import ClassVar
 
 import anywidget
 import traitlets
 
 from moseq2_common import capture
+from moseq2_common.bookkeeping import session_labels
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
 from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, Project, StepStatus
@@ -61,25 +62,6 @@ __all__ = ["GuiReporter", "RunningStep", "StepWidget", "problem_of", "session_la
 BUG_TITLE = "Something unexpected went wrong"
 BUG_TEXT = ("This looks like a bug in MoSeq2, not a problem with your data or settings. Please report it at "
             "https://github.com/dattalab/moseq2-app/issues and include the details below.")
-
-
-def session_labels(keys: Sequence[str]) -> dict:
-    """How a GUI names each session: by its recording's folder, not the recording's file
-    (``saline_example_0`` for ``saline_example_0/depth.avi``), with as many folders above it as tell it from
-    the others. A recording whose folder holds another session's recording too keeps its file name, in the
-    shortest form no other session shares; one in the project folder itself is its file name."""
-    def candidates(key: str) -> list[str]:
-        *folders, name = PurePosixPath(key).parts
-        named = ["/".join(folders[-depth:]) for depth in range(1, len(folders) + 1)]
-        return named + ["/".join([*folders[len(folders) - depth:], name]) for depth in range(1, len(folders) + 1)] \
-            + [key]
-
-    every = {key: candidates(key) for key in keys}
-    labels = {}
-    for key, own in every.items():
-        taken = {label for other, theirs in every.items() if other != key for label in theirs}
-        labels[key] = next((label for label in own if label not in taken), key)
-    return labels
 
 
 def static_text(*names: str) -> str:
@@ -150,9 +132,11 @@ class StepWidget(anywidget.AnyWidget):
         cell, a warning is kept in ``lines``, and a problem is shown in the panel."""
         if not self.has_project():
             return
+        from moseq2_common.up_to_date import one_walk
+
         reporter = _LineReporter(self)
         try:
-            with reporting(reporter), capture.captured(reporter, io.StringIO()):
+            with reporting(reporter), capture.captured(reporter, io.StringIO()), one_walk(self.project):
                 self._read()
         except Exception as error:  # noqa: BLE001 -- shown in the GUI, never as a traceback in the cell
             self.report_problem(error)
@@ -402,9 +386,10 @@ class RunningStep(StepWidget):
             self.report_problem(error, outcome.details)
         with self._lock:
             self.run = run
-        from moseq2_app.notebook import _state
+        if not isinstance(outcome.error, EarlierOutOfDate):  # asked before doing anything: nothing changed
+            from moseq2_app.notebook import _state
 
-        _state.changed(self.project)
+            _state.changed(self.project)
         self._finished.set()
 
     def _on_start(self, content: Mapping) -> None:

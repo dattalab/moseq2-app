@@ -85,8 +85,8 @@ def test_stopping_training_keeps_the_pca_from_before_and_the_settings_typed(proj
     assert _leftovers(project) == []
     # the PCA from before was trained without the settings now saved
     assert step_status(project, "train-pca").text == (
-        "Out of date: Train PCA's settings changed since the PCA was trained: `pca.missing_data` false → true, "
-        "`pca.rank` 25 → 5.")
+        "Out of date: Train PCA's settings changed since the PCA was trained: Allow for a hidden mouse "
+        "(`pca.missing_data`) false → true, Components to compute (`pca.rank`) 25 → 5.")
     assert not any(line.startswith("Training interrupted.") for line in reporter.statuses)  # before dask started
 
 
@@ -189,4 +189,4 @@ def test_stopping_while_finding_changepoints_keeps_the_new_scores_and_the_change
     found = step_status(project, "scores-and-changepoints")
     assert (found.state, found.text) == (
         "stale", "Out of date: a run stopped after computing the scores, before finding the changepoints; Scores and "
-                 "changepoints' settings changed since the changepoints were found: `pca.threshold` 0.5 → 0.8.")
+                 "changepoints' settings changed since the changepoints were found: How big a change counts (`pca.threshold`) 0.5 → 0.8.")

@@ -28,6 +28,8 @@ help text live together. From that class:
   bare "Missing argument". ``project_argument`` is one that, left out in a
   project, is the project's file (``ProjectDefault``: its PC scores, its current
   model, a folder in it); outside a project it is required.
+- ``setting_named`` is how a message names a setting: its page's label with its
+  ``config.yaml`` key after it, or the key alone for a setting no page shows.
 - ``exclude_options`` are ``--exclude KEY`` and ``--no-exclude``, the sessions
   a step after extraction leaves out for one run in place of ``config.yaml``'s
   ``exclude``; ``typed_exclude`` reads them.
@@ -95,6 +97,7 @@ __all__ = [
     "read_settings",
     "save_settings",
     "setting_fields",
+    "setting_named",
     "to_gui",
     "typed_exclude",
     "with_control",
@@ -1010,6 +1013,17 @@ def _control(cls: type[Options], name: str) -> tuple[dataclasses.Field, Control]
     if control is None:
         raise TypeError(f"{cls.__name__}.{name} declares no GUI control (option(..., control=Control(...))).")
     return fields[name], control
+
+
+def setting_named(cls: type[Options], name: str) -> str:
+    """How a message names ``cls``'s setting ``name``: the label of the control a step's page shows it with, its
+    ``config.yaml`` key after it ("Fitting rounds (`model.num_iter`)"), or the key alone for a setting no page
+    shows ("`model.nlags`"). ``camera_type`` is keyed at the top level, where ``config.yaml`` holds it."""
+    key = name if not cls.SECTION or name == "camera_type" else f"{cls.SECTION}.{name}"
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    control = _spec(fields[name])["control"] if name in fields and _KEY in fields[name].metadata else None
+    # the label-then-key form is Claude's draft, for John
+    return f"{control.label} (`{key}`)" if control is not None else f"`{key}`"
 
 
 def _hours_label(value) -> str:

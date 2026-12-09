@@ -186,7 +186,7 @@ def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
     from moseq2_pca import project as pca
 
     set_section(chain, "pca", {"rank": 20})
-    reason = "Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20"
+    reason = "Train PCA's settings changed since the PCA was trained: Components to compute (`pca.rank`) 25 → 20"
     expected = {
         "train-pca": ("stale", f"Out of date: {reason}.", None),
         "scores-and-changepoints": ("stale", f"Out of date: {reason}.", f"Train PCA is out of date: {reason}."),
@@ -202,7 +202,8 @@ def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
 
 def test_a_changepoints_setting_changed_puts_scores_out_of_date_and_fit_model_asks(chain):
     set_section(chain, "pca", {"threshold": 0.6})
-    reason = "Scores and changepoints' settings changed since the changepoints were found: `pca.threshold` 0.5 → 0.6"
+    reason = ("Scores and changepoints' settings changed since the changepoints were found: How big a change counts "
+              "(`pca.threshold`) 0.5 → 0.6")
     _check(_rows(chain), {
         "train-pca": UP_TO_DATE["train-pca"],
         "scores-and-changepoints": ("stale", f"Out of date: {reason}.", None),
@@ -215,7 +216,7 @@ def test_a_fit_setting_changed_puts_fit_model_out_of_date(chain):
     _check(_rows(chain), {
         "scores-and-changepoints": UP_TO_DATE["scores-and-changepoints"],
         "fit-model": ("stale", "Out of date: Fit model's settings changed since the model was fitted: "
-                               "`model.num_iter` 3 → 4.", None),
+                               "Fitting rounds (`model.num_iter`) 3 → 4.", None),
     })
 
 
@@ -233,19 +234,68 @@ def test_a_recording_left_out_is_said_once_by_each_step(chain):
     })
 
 
-def test_a_recording_added_and_extracted_puts_each_step_after_extract_out_of_date(chain):
+def _analysis_written(monkeypatch) -> None:
+    """Make ``moseq2_viz.project.analyze`` write each part's files, empty, with the record the part writes, in place
+    of computing it: the small project's extractions hold no scalars to analyze."""
+    import dataclasses
+
+    from moseq2_common.records import record_text
+    from moseq2_viz import project as analysis
+
+    def write(part, record):
+        for path in map(Path, part.outputs):
+            if path.suffix:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+        Path(part.record).write_text(record_text(record.finish({"files": [str(path) for path in part.outputs]})))
+
+    real = analysis._parts
+    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [
+        dataclasses.replace(part, run=lambda record, part=part: write(part, record)) for part in real(ctx, crowd)])
+
+
+def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, monkeypatch):
+    """A recording Setup includes that the PCA wasn't trained on leaves Train PCA up to date, saying so in a note no
+    step after it repeats: Scores and changepoints computes the recording's scores with the PCA as it is, then a
+    refit covers it, and Analysis runs on that model, each without a question."""
+    from moseq2_common.up_to_date import judge
+    from moseq2_model import project as model
+    from moseq2_pca import project as pca
+    from moseq2_viz import project as analysis
+
     _add_session(chain, extracted=True)
-    pca_reason = (f"the PCA doesn't cover {W} (Scores and changepoints can still compute its scores with the PCA "
-                  "as it is)")
+    note = f"The PCA was trained without {W}; Scores and changepoints computes its scores with the PCA as it is."
+    trained = ("current", f"Up to date: trained on 3 of the 4 included recordings, {{T}}. {note}", None)
     scores_reason = f"the scores don't cover {W}"
     _check(_rows(chain), {
         "extract": ("current", "4 extracted.", None),
-        "train-pca": ("stale", f"Out of date: {pca_reason}.", None),
-        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.",
-                                    f"Train PCA is out of date: {pca_reason}."),
+        "train-pca": trained,
+        "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.", None),
         "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out).",
                       f"Scores and changepoints is out of date: {scores_reason}."),
     })
+
+    pca.scores_and_changepoints(chain, replace_existing=True, reporter=CollectingReporter())
+    _check(_rows(chain), {
+        "train-pca": trained,
+        "scores-and-changepoints": ("current", "Up to date: computed for all 4 included recordings, {T}.", None),
+        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out); Scores and "
+                               "changepoints ran again since the model was fitted ({T}).", None),
+    })
+
+    model.fit_model(chain, reporter=CollectingReporter())
+    _check(_rows(chain), {
+        "train-pca": trained,
+        "fit-model": ("current", "Up to date: fitted to all 4 included recordings, {T}.", None),
+    })
+
+    _analysis_written(monkeypatch)
+    analysis.analyze(chain, reporter=CollectingReporter())
+    judged = judge(chain, "analyze")
+    assert (judged.state, judged.reasons, judged.earlier) == ("current", (), None)
+    assert set(analysis.status_by_part(chain).parts.values()) == {"current"}
 
 
 def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
@@ -262,7 +312,8 @@ def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
                                          ("scores-and-changepoints", "Scores and changepoints")])
 def test_a_step_running_puts_the_steps_after_it_out_of_date_and_they_ask(chain, step, title):
     after = CHAIN[CHAIN.index(step) + 1:]
-    with step_lock(chain, step):
+    # where the run started is said, not detected: a test before this one may have left an IPython shell
+    with step_lock(chain, step, where="script"):
         rows = _rows(chain)
     running = "3 extracted." if step == "extract" else "Running: started {T} in a Python script."
     _check(rows, {step: ("running", running, None)})
@@ -272,6 +323,87 @@ def test_a_step_running_puts_the_steps_after_it_out_of_date_and_they_ask(chain, 
     for later in after[1:]:
         earlier = {"scores-and-changepoints": "Train PCA", "fit-model": "Scores and changepoints"}[later]
         _check(rows, {later: ("stale", f"Out of date: {reason}.", f"{earlier} is out of date: {reason}.")})
+
+
+def test_a_step_two_or_more_before_running_is_waited_for_then_the_rest_run(chain):
+    """While Train PCA runs, Fit model and Analysis each ask about the step right before them, say going ahead reads
+    out of date until Train PCA finishes, and without a terminal say to wait for Train PCA, then run the steps
+    after it."""
+    from click.testing import CliRunner
+
+    from moseq2_app.cli import cli
+    from moseq2_common.up_to_date import earlier_out_of_date
+
+    def run(command):
+        before = os.getcwd()
+        os.chdir(chain.folder)
+        try:
+            return CliRunner().invoke(cli, [command], prog_name="moseq2")
+        finally:
+            os.chdir(before)
+
+    with step_lock(chain, "train-pca"):
+        fit, analysis = (earlier_out_of_date(chain, step) for step in ("fit-model", "analyze"))
+        refused = {command: run(command) for command in ("fit-model", "analyze")}
+
+    assert fit == OutOfDateEarlier("fit-model", "scores-and-changepoints", why="Train PCA is running now",
+                                   run_first=("scores-and-changepoints",), waiting_for="train-pca")
+    assert analysis == OutOfDateEarlier("analyze", "fit-model", why="Train PCA is running now",
+                                        run_first=("scores-and-changepoints", "fit-model"), waiting_for="train-pca")
+    for found, step in ((fit, "Fit model"), (analysis, "Analysis")):
+        assert found.means == (f"Going ahead uses its results from before, and what {step} makes will read out of "
+                               f"date until Train PCA finishes and {step} runs again.")
+    wait = "wait for Train PCA to finish (`moseq2 show-status` says where it stands), then run"
+    assert (refused["fit-model"].exit_code, refused["fit-model"].stderr) == (1, (
+        "Error: Scores and changepoints is out of date: Train PCA is running now. `moseq2 fit-model` goes ahead "
+        "only when told to.\n"
+        f"To fix it: {wait} `moseq2 scores-and-changepoints`, or run `moseq2 fit-model` again with "
+        "`--even-if-out-of-date` to go ahead with what Scores and changepoints made before.\n"))
+    assert (refused["analyze"].exit_code, refused["analyze"].stderr) == (1, (
+        "Error: Fit model is out of date: Train PCA is running now. `moseq2 analyze` goes ahead only when told to.\n"
+        f"To fix it: {wait} `moseq2 scores-and-changepoints`, then `moseq2 fit-model`, or run `moseq2 analyze` "
+        "again with `--even-if-out-of-date` to go ahead with what Fit model made before.\n"))
+
+
+def test_a_step_whose_input_is_missing_waits_and_refuses_without_asking(chain):
+    """With the scores gone, Fit model and Analysis wait rather than ask, and each refuses with its own message
+    (W28; Analysis's missing input) instead of offering to go ahead with scores there are none of."""
+    from moseq2_common.errors import ExpectedError
+    from moseq2_common.records import InputError
+    from moseq2_common.up_to_date import judge
+    from moseq2_model import project as model
+    from moseq2_viz import project as analysis
+
+    scores = Path(chain.folder) / "_pca" / "pca_scores.h5"
+    scores.unlink()
+    _check(_rows(chain), {"fit-model": (
+        "blocked", "Waiting for Scores and changepoints: this project has no PC scores yet. Run it first.", None)})
+    with pytest.raises(ExpectedError, match="Fit model needs the PC scores and changepoints, and this project has "
+                                            "no PC scores yet"):
+        model.fit_model(chain, reporter=CollectingReporter())
+
+    judged = judge(chain, "analyze")
+    assert (judged.state, judged.earlier) == ("blocked", None)
+    assert judged.waiting == (f"Can't be analyzed. Analysis needs {scores}, which does not exist. Compute the PC "
+                              "scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
+                              "changepoints step), or give the scores file it wrote.")
+    with pytest.raises(InputError, match="Analysis needs"):
+        analysis.analyze(chain, reporter=CollectingReporter())
+
+
+def test_labelling_with_a_model_that_is_gone_waits_and_refuses_without_asking(chain):
+    from moseq2_common.errors import ExpectedError
+    from moseq2_common.yaml import write_config
+    from moseq2_model import project as model
+
+    gone = Path(chain.folder).parent / "elsewhere" / "models" / "model.p"
+    config = read_yaml(str(chain.config_file))
+    config["trained_model"] = str(gone)
+    write_config(config, str(chain.config_file))
+    _check(_rows(chain), {"fit-model": (
+        "blocked", f"Waiting for Setup: it names the model at {gone}, and there is no file there.", None)})
+    with pytest.raises(ExpectedError, match="and there is no file there"):
+        model.fit_model(chain, reporter=CollectingReporter())
 
 
 def test_fit_model_running_says_how_far_it_has_got(chain):
@@ -298,10 +430,22 @@ def test_a_step_never_run_leaves_the_steps_after_it_waiting(tmp_path):
 
 
 def test_settings_that_say_where_or_how_fast_a_step_runs_change_nothing(chain):
+    """The computing blocks, the PCA's pieces, and the extraction settings that change no extraction: the check
+    movie, and what happens to a ``.dat`` recording afterwards."""
     for step in ("extract", "train-pca", "scores-and-changepoints", "fit-model"):
         set_computing(chain, step, cores=2)
     set_section(chain, "pca", {"chunk_size": 1234, "dask_port": "8788", "timeout": 7})
+    set_section(chain, "extract", {"write_movie": False, "compress": True, "compress_chunk_size": 1000,
+                                   "delete": True})
     _check(_rows(chain), UP_TO_DATE)
+
+
+def test_the_size_of_the_chunks_extracted_at_a_time_puts_extract_out_of_date(chain):
+    """Extraction filters each chunk on its own, so another chunk size can change the frames at chunk edges."""
+    set_section(chain, "extract", {"chunk_size": 1000})
+    reason = "the extraction settings changed since all 3 recordings were extracted: `extract.chunk_size` 3000 → 1000"
+    _check(_rows(chain), {"extract": ("stale", "3 to redo.", None),
+                          "train-pca": ("stale", f"Out of date: {reason}.", f"Extract is out of date: {reason}.")})
 
 
 def test_going_ahead_never_reads_up_to_date(chain):
@@ -322,8 +466,193 @@ def test_the_question_names_what_to_run_first(chain):
     found = earlier_out_of_date(chain, "fit-model")
     assert found == OutOfDateEarlier(
         "fit-model", "scores-and-changepoints",
-        why="Train PCA's settings changed since the PCA was trained: `pca.rank` 25 → 20",
+        why="Train PCA's settings changed since the PCA was trained: Components to compute (`pca.rank`) 25 → 20",
         run_first=("train-pca", "scores-and-changepoints"))
+
+
+# ------------------------------------------------------------------------------- what a status read reads
+
+
+#: The recordings of the larger project: as many as tell a read that grows with them from one that doesn't.
+MANY = tuple((f"rec{i:02d}/depth.avi", f"rec{i:02d}", f"uuid-{i:02d}", f"2020-02-{1 + i // 20:02d}T{i % 20:02d}:00:00"
+              f".000000-05:00") for i in range(32))
+
+
+@pytest.fixture(scope="module")
+def many(tmp_path_factory):
+    """A project of 32 recordings with Extract, Train PCA, Scores and changepoints and Fit model run, in order."""
+    from moseq2_model import project as model
+    from moseq2_pca import project as pca
+
+    project = pca_project(tmp_path_factory.mktemp("many") / "project", MANY)
+    set_section(project, "model", FAST)
+    pca.train_pca(project, reporter=CollectingReporter())
+    pca.scores_and_changepoints(project, reporter=CollectingReporter())
+    model.fit_model(project, reporter=CollectingReporter())
+    return project
+
+
+def _counted(monkeypatch, read) -> tuple[int, dict]:
+    """How many times ``read()`` parses ``moseq2-project.yaml``, and how many times it opens each extraction."""
+    from collections import Counter
+
+    import moseq2_common.yaml as common_yaml
+
+    parses, opens = [0], Counter()
+    make, init = common_yaml._parser, h5py.File.__init__
+
+    class Counted:
+        def __init__(self):
+            self._inner = make()
+
+        def load(self, stream):
+            if Path(str(getattr(stream, "name", ""))).name == "moseq2-project.yaml":
+                parses[0] += 1
+            return self._inner.load(stream)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def opened(self, name, *args, **kwargs):
+        if isinstance(name, (str, os.PathLike)) and Path(name).name == "results.h5":
+            opens[os.path.realpath(name)] += 1
+        init(self, name, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(common_yaml, "_parser", Counted)
+        patched.setattr(h5py.File, "__init__", opened)
+        read()
+    return parses[0], dict(opens)
+
+
+def _show_status(project):
+    from moseq2_app.status import project_status
+
+    project_status(project)
+
+
+def _plan(project):
+    from moseq2_extract.project import plan
+
+    plan(project)
+
+
+def _status(step):
+    def read(project):
+        from moseq2_app.status import gui_labels, step_status
+
+        step_status(project, step, label=gui_labels(project))
+
+    return read
+
+
+@pytest.mark.parametrize("read", [_show_status, _plan, *(_status(step) for step in (*CHAIN, "analyze"))],
+                         ids=["show-status", "extract-plan", *(f"{step}-status" for step in (*CHAIN, "analyze"))])
+def test_a_status_read_parses_the_bookkeeping_file_once_and_opens_each_extraction_once(fitted, many, read,
+                                                                                     monkeypatch):
+    """However many recordings a project has, a read of its state (``moseq2 show-status``, Extract's plan, a step's
+    status line) parses ``moseq2-project.yaml`` as often as for three, and opens each extraction at most once."""
+    few, _ = _counted(monkeypatch, lambda: read(fitted))
+    parses, opens = _counted(monkeypatch, lambda: read(many))
+
+    assert parses == few == 1
+    assert len(opens) == len(MANY) and set(opens.values()) == {1}, opens
+
+
+def test_a_question_asked_and_refused_refreshes_no_other_page(fitted, tmp_path, monkeypatch):
+    """Pressing a step's button while the step before is out of date asks before anything runs, and nothing ran,
+    so no other open page reads the project again; a run that goes ahead does refresh them."""
+    import moseq2_app.notebook as notebook
+    from moseq2_common.project import Project
+
+    shutil.copytree(fitted.folder, tmp_path / "project")
+    project = Project.at(tmp_path / "project")
+    monkeypatch.chdir(project.folder)
+    fit = notebook.fit_model()
+    scores = notebook.scores_and_changepoints()
+    refreshed = []
+    real = fit.refresh
+    monkeypatch.setattr(fit, "refresh", lambda: (refreshed.append(True), real()))
+    set_section(project, "pca", {"rank": 20})
+
+    scores.start(dict(scores.saved))
+    scores.wait(60)
+    assert scores.status["question"]["title"].startswith("Train PCA is out of date: ")
+    scores._on_msg(scores, {"action": "cancel"}, [])
+    assert refreshed == []
+
+    scores.start(dict(scores.saved))
+    scores.wait(60)
+    scores._on_msg(scores, {"action": "go_ahead"}, [])
+    assert scores.wait(300)["state"] == "finished", scores.problem
+    assert refreshed
+
+
+# ------------------------------------------------------------------------------- how a reason names things
+
+
+def test_a_long_list_of_recordings_names_the_first_three_and_every_one_is_all_of_them(many, tmp_path):
+    """Past five recordings a reason names the first three and how many more; every recording it could name is all
+    of them. The recordings are named by folder, as the GUIs name them."""
+    from moseq2_app.status import gui_labels, step_status
+    from moseq2_common.project import Project
+
+    shutil.copytree(many.folder, tmp_path / "project")
+    project = Project.at(tmp_path / "project")
+    keys = [key for key, *_ in MANY]
+
+    set_exclude(project, keys[:6])
+    assert step_status(project, "train-pca", label=gui_labels(project)).text == (
+        "Out of date: the PCA includes rec00, rec01, rec02 and 3 more, which Setup now leaves out.")
+
+    set_exclude(project, [])
+    for key, where, *_ in MANY:
+        record_extraction(project, key, Path(project.folder) / "aggregate_results" / where / "results.h5")
+    assert re.fullmatch(_pattern("Out of date: all 32 recordings were extracted again since the PCA was trained "
+                                 "({T})."), step_status(project, "train-pca", label=gui_labels(project)).text)
+
+
+def test_a_setting_two_outputs_of_a_step_hold_is_named_once_by_it(chain):
+    """The scores and the changepoints both hold where the frames are read from; Scores and changepoints says a change
+    to it once, with the scores, and the changepoints' reason names only their own setting. Train PCA, which holds it
+    too, says it as its own reason."""
+    from moseq2_app.status import step_status
+
+    set_section(chain, "pca", {"h5_path": "/frames_again", "threshold": 0.6})
+    text = step_status(chain, "scores-and-changepoints").text
+    assert text == ("Out of date: Scores and changepoints' settings changed since the scores were computed: "
+                    "`pca.h5_path` /frames → /frames_again; Scores and changepoints' settings changed since the "
+                    "changepoints were found: How big a change counts (`pca.threshold`) 0.5 → 0.6; Train PCA's "
+                    "settings changed since the PCA was trained: `pca.h5_path` /frames → /frames_again."), text
+
+
+def test_a_fit_waiting_in_the_clusters_queue_is_said_to_wait_there(chain, monkeypatch):
+    """A fit whose job waits in the cluster's queue reads so in Fit model's own line, and the steps after it say it
+    waits there, not that it runs."""
+    from moseq2_model import project as model
+    from moseq2_viz import project as analysis
+
+    _analysis_written(monkeypatch)
+    analysis.analyze(chain, reporter=CollectingReporter())
+    queued = model.FitRun("queued", "cluster", started=datetime.now().astimezone().isoformat(), job_id="1234")
+    monkeypatch.setattr(model, "fit_run", lambda project: queued)
+
+    rows = _rows(chain, ("fit-model", "analyze"))
+    _check(rows, {"fit-model": ("running", "Waiting in the cluster's queue since {T}.", None),
+                  "analyze": ("stale", "Out of date: Fit model is waiting in the cluster's queue.",
+                              "Fit model is waiting in the cluster's queue.")})
+
+
+def test_extract_running_here_counts_what_it_has_to_do_in_progress(chain):
+    """While a run on this computer holds Extract's lock, a recording to extract again reads in progress, as one
+    whose cluster job runs does."""
+    from moseq2_app.status import step_status
+
+    set_section(chain, "extract", {"min_height": 12})
+    assert step_status(chain, "extract").text == "3 to redo."
+    with step_lock(chain, "extract", where="script"):
+        found = step_status(chain, "extract")
+    assert (found.state, found.text) == ("running", "3 in progress.")
 
 
 # ------------------------------------------------------------------------------- Extraction diagnostics
@@ -425,11 +754,22 @@ def test_analysis_is_up_to_date_by_its_own_record_after_it_ran(analysis_copy):
 
 
 def test_fit_model_run_again_puts_every_part_of_analysis_out_of_date(analysis_copy):
+    """A refit that changes how many syllables cover most frames is said once, as the model fitted again: the count
+    the parts take from the model is not one of Analysis's settings."""
+    import joblib
+    import numpy as np
+
     from moseq2_common.records import start_record, write_record
-    from moseq2_viz.project import PARTS, model_file
+    from moseq2_viz.project import PARTS, _context, model_file
 
     model = model_file(analysis_copy)
+    before = _context(analysis_copy, quiet=True).syllables
+    fitted = joblib.load(model)
+    fitted["labels"] = [np.where(np.asarray(labels) >= 0, 0, labels) for labels in fitted["labels"]]
+    model.unlink()  # a link to the original's model in the light copy
+    joblib.dump(fitted, model)
     write_record(model, start_record("fit-model", {}, [], project=analysis_copy).finish({"files": [str(model)]}))
+    assert (before, _context(analysis_copy, quiet=True).syllables) != (before, before)
     judged, own, parts = _analysis(analysis_copy)
     assert len(own) == 1 and re.fullmatch(_pattern("Fit model ran again since the analysis ran ({T})"), own[0])
     assert parts == dict.fromkeys(PARTS, "stale")

@@ -95,7 +95,7 @@ from moseq2_common.project import Project, StepStatus, check_not_old, earlier_ou
 from moseq2_common.records import Record, check_inputs, start_record
 from moseq2_common.report import Reporter, reporting
 from moseq2_common.up_to_date import WAITING_NONE, Input, Judged, Output, Reason, Setting, Step, Walk, Waits, \
-    input_entry
+    input_entry, walk_for
 from moseq2_common.yaml import read_yaml
 from moseq2_viz import labels as syllable_labels
 from moseq2_viz import steps
@@ -362,7 +362,7 @@ def _names_fit(path: Path, model: Path, project: Project) -> bool:
         return True
     names = Output(path, "the syllable names", "the syllable names were given", plural=True,
                    inputs=[Input(model, "fit-model", FIT_AGAIN, gone="the model is gone")])
-    return Walk(project).output(names, "analyze").state == "current"
+    return walk_for(project).output(names, "analyze").state == "current"
 
 
 def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None, dict | None]:
@@ -555,11 +555,16 @@ def _check(ctx: _Context, part: _Part, record: Mapping) -> list[Reason]:
     return [unfinished]
 
 
+#: The options a part takes from the current model (how many syllables cover 99% of its frames): the model is an
+#: input of every part that carries them, so a refit that changes them reads as the model fitted again.
+FROM_MODEL = ("max_syllable", "syllables")
+
+
 def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
     """``part`` as the judgement compares it (``moseq2_common.up_to_date``): against the model, the scores, the
     extractions, the syllable names and the other parts it reads, the recordings it covers, its settings (all but
-    those that say how it is made, ``_Part.not_compared``, and whether there are names to draw, which the names
-    themselves say) and, when it uses them, the groups."""
+    those that say how it is made, ``_Part.not_compared``, those taken from the model, ``FROM_MODEL``, and whether
+    there are names to draw, which the names themselves say) and, when it uses them, the groups."""
     extractions = {abspath(h5): key for key, h5 in zip(ctx.keys, ctx.extractions)}
     names = abspath(ctx.names_file) if ctx.names_file is not None else None
     inputs = []
@@ -580,7 +585,7 @@ def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
             inputs.append(Input(path, "analyze", ""))
     shown = "`crowd_movies.{}`" if part.key == "crowd_movies" else "`{}`"
     settings = [Setting(name, shown.format(name), value) for name, value in part.options.items()
-                if name not in part.not_compared and name != "names"]
+                if name not in (*part.not_compared, *FROM_MODEL, "names")]
     return Output(part.outputs[0], "the analysis", "the analysis ran", name=part.key, record_file=part.record,
                   files=part.outputs, inputs=inputs, settings=settings, whose="Analysis's settings",
                   recordings=list(ctx.keys), groups=dict(ctx.groups) if part.uses_groups else None,
@@ -589,11 +594,13 @@ def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
 
 def _outputs(project: Project, walk: Walk) -> list[Output]:
     """Each part of the analysis as the judgement compares it (``_part_output``). Waits when there is no model or
-    the project can't be analyzed as it stands, saying what ``analyze`` would stop with."""
+    the project can't be analyzed as it stands (its scores among them), saying what ``analyze`` would stop
+    with."""
     if model_file(project) is None:
         raise Waits(WAITING_NONE.format(earlier="Fit model", step="Analysis"))
     try:
         ctx = _context(project, quiet=True)
+        check_inputs("Analysis", {ctx.scores: steps.SCORES_ADVICE})
         parts = _parts(ctx, _crowd_options(project))
     except ExpectedError as error:
         raise Waits(_cant_analyze(error)) from None
@@ -780,7 +787,7 @@ def status_by_part(project: Project, *, label: Callable[[str], str] | None = Non
     """Analysis's status (``moseq2_common.up_to_date``), with each part's own state beside it, from one judgement:
     what the notebook's Analysis step lists under "Computed". ``label`` names each recording in the text (its
     session key when None)."""
-    walk = Walk(project, label)
+    walk = walk_for(project, label)
     judged = walk.step("analyze")
     return AnalysisStatus(walk.status("analyze"), {name: state.state for name, state in judged.outputs.items()})
 
@@ -956,6 +963,6 @@ def crowd_movie(project: Project, syllable: int) -> Path | None:
             return None
         movies = Output(folder, "the crowd movies", "the crowd movies were rendered", plural=True,
                         record_file=record_file, inputs=[Input(model, "fit-model", FIT_AGAIN)])
-        if Walk(project).output(movies, "analyze").state != "current":
+        if walk_for(project).output(movies, "analyze").state != "current":
             return None
     return found[0]

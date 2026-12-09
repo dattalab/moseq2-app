@@ -48,8 +48,8 @@ def test_none_then_each_reason_of_its_own(tmp_path):
 
     set_exclude(project, ["yak/depth.avi"])
     set_section(project, "model", {"num_iter": 5, "max_states": 12})
-    assert _own(project)[1] == ["Fit model's settings changed since the model was fitted: `model.num_iter` 3 → 5, "
-                                "`model.max_states` 10 → 12"]
+    assert _own(project)[1] == ["Fit model's settings changed since the model was fitted: Fitting rounds "
+                                "(`model.num_iter`) 3 → 5, `model.max_states` 10 → 12"]
 
     set_section(project, "model", {"num_iter": 3, "max_states": 10})
     assert _own(project)[1] == []

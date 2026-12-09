@@ -95,7 +95,8 @@ from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, resolve_path, session_index, \
     sessions_folder, update
-from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields
+from moseq2_common.options import Options, read_config, read_settings, save_settings, setting_fields, \
+    setting_named
 from moseq2_common.project import Project, check_not_old, earlier_out_of_date, going_ahead, settings_files, step_lock
 from moseq2_common.records import Record, read_record
 from moseq2_common.report import Reporter, reporting
@@ -598,8 +599,10 @@ def _scores(project, apply_opts, changepoint_opts, computing, typed, components,
 # ------------------------------------------------------------------------------- whether they are up to date
 
 
-#: What each step's status says when it is up to date (Claude's drafts, for John; the adopted one W56).
+#: What each step's status says when it is up to date (Claude's drafts, for John; the adopted one W56). A PCA
+#: trained without some of the recordings included now is up to date too, with ``ADDED_NOTE`` after.
 CURRENT_TRAINED = "Up to date: trained on all {n} included recordings, {when}."
+CURRENT_TRAINED_SOME = "Up to date: trained on {n} of the {total} included recordings, {when}."
 CURRENT_SCORES = "Up to date: computed for all {n} included recordings, {when}."
 CURRENT_ADOPTED = "Up to date: uses the PCA from {project}, copied {when}."
 #: Train PCA's reasons when Setup names a model fitted before, and after it stops naming one (the first two W56,
@@ -609,9 +612,10 @@ SOURCE_AGAIN = "the PCA from {project} was trained again since it was copied"
 TRAINED_HERE = ("the PCA was trained on these recordings, and Setup now says to use the PCA of a model fitted "
                 "before")
 ADOPTED_IN_LEARN = "the PCA is the one from {project}, and Setup now says to learn syllables from these recordings"
-#: What Train PCA's reason adds about a recording it doesn't cover; Scores and changepoints' reasons when a run
-#: stopped part way; its wait for components it can't read (Claude's drafts, for John).
-ADDED_NOTE = " (Scores and changepoints can still compute {its} scores with the PCA as it is)"
+#: Train PCA's note about a recording Setup includes that the PCA wasn't trained on, which leaves it up to date;
+#: Scores and changepoints' reasons when a run stopped part way; its wait for components it can't read (Claude's
+#: drafts, for John).
+ADDED_NOTE = "The PCA was trained without {keys}; Scores and changepoints computes {its} scores with the PCA as it is."
 SCORES_UNFINISHED = "the scores are gone"
 CHANGEPOINTS_UNFINISHED = "a run stopped after computing the scores, before finding the changepoints"
 UNREADABLE_PCA = "Waiting for Train PCA: {path} isn't a PCA this version can read. Run Train PCA again first."
@@ -632,7 +636,7 @@ def _included(project: Project) -> list[tuple[str, str]]:
 
 def _compared(cls: type[Options], opts) -> list[Setting]:
     """The settings of ``cls`` that change what its step makes, as ``opts`` holds them now."""
-    return [Setting(name, f"`pca.{name}`", getattr(opts, name)) for name in setting_fields(cls)
+    return [Setting(name, setting_named(cls, name), getattr(opts, name)) for name in setting_fields(cls)
             if name not in HOW_IT_RUNS + _AS_INPUT]
 
 
@@ -669,7 +673,8 @@ def _train_outputs(project: Project, walk: Walk) -> list[Output]:
                        check=lambda _record: found)]
     if named is not None:
         configured = _resolve(project, TrainPCAOptions, {})
-        settings = [Setting(name, f"`pca.{name}`", getattr(configured, name)) for name in TRAINED_SETTINGS]
+        settings = [Setting(name, setting_named(TrainPCAOptions, name), getattr(configured, name))
+                    for name in TRAINED_SETTINGS]
         if not copied:
             reasons, only = [Reason("mode", ("mode", "train-pca"), TRAINED_HERE, "train-pca")], True
         elif not source or abspath(source) != abspath(named.pca):
@@ -686,7 +691,7 @@ def _train_outputs(project: Project, walk: Walk) -> list[Output]:
     return [Output(path, "the PCA", "the PCA was trained", record=record, whose="Train PCA's settings",
                    inputs=_extractions(walk, included),
                    settings=_compared(TrainPCAOptions, _resolve(project, TrainPCAOptions, {})),
-                   recordings=[key for key, _ in included], added_note=ADDED_NOTE)]
+                   recordings=[key for key, _ in included], added_as_note=ADDED_NOTE)]
 
 
 def _train_current(project: Project, judged: Judged) -> str:
@@ -694,8 +699,11 @@ def _train_current(project: Project, judged: Judged) -> str:
     if record.get("step") == ADOPT_STEP:
         source = (record.get("notes") or {}).get("source")
         return CURRENT_ADOPTED.format(project=project_of(source), when=time_of_day(record["ended"]))
-    return CURRENT_TRAINED.format(n=len((record.get("notes") or {}).get("sessions") or []),
-                                  when=time_of_day(record["ended"]))
+    n = len((record.get("notes") or {}).get("sessions") or [])
+    added = sum(len(note.root[1]) for note in judged.notes if note.kind == "added")
+    if added:
+        return CURRENT_TRAINED_SOME.format(n=n, total=n + added, when=time_of_day(record["ended"]))
+    return CURRENT_TRAINED.format(n=n, when=time_of_day(record["ended"]))
 
 
 def _scores_outputs(project: Project, walk: Walk) -> list[Output]:

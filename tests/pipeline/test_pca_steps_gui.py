@@ -294,7 +294,9 @@ def test_train_pca_is_out_of_date_once_a_recording_is_extracted_again(tmp_path, 
                         r"[ap]m\)\.", widget.status["text"]), widget.status
 
 
-def test_train_pca_is_out_of_date_once_a_recording_is_included_again(tmp_path, in_folder):
+def test_train_pca_notes_a_recording_included_again_and_stays_up_to_date(tmp_path, in_folder):
+    """Scores and changepoints computes the recording's scores with the PCA as it is, so the PCA needn't be
+    trained again; its status says so."""
     project = pca_project(tmp_path / "project", exclude=[SESSIONS[1][0]])
     in_folder(project.folder)
     _trained(project)
@@ -303,9 +305,11 @@ def test_train_pca_is_out_of_date_once_a_recording_is_included_again(tmp_path, i
 
     widget = _open(project, in_folder, "train_pca")
 
-    assert widget.status == {"state": "stale", "blocked": False,
-                             "text": "Out of date: the PCA doesn't cover yak (Scores and changepoints can still "
-                                     "compute its scores with the PCA as it is)."}
+    components = Path(project.folder) / "_pca" / "pca.h5"
+    assert widget.status == {"state": "current", "blocked": False,
+                             "text": f"Up to date: trained on 2 of the 3 included recordings, {_when(components)}. "
+                                     "The PCA was trained without yak; Scores and changepoints computes its scores "
+                                     "with the PCA as it is."}
 
 
 def _stop_at(monkeypatch, label: str, seen: list | None = None) -> None:
@@ -351,7 +355,7 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
     assert widget.saved["rank"] == 5
     assert widget.status == {"state": "stale", "blocked": False,
                              "text": f"Out of date: Train PCA's settings changed since the PCA was trained: "
-                                     f"`pca.rank` {config['pca']['rank']} → 5."}
+                                     f"Components to compute (`pca.rank`) {config['pca']['rank']} → 5."}
 
 
 def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, monkeypatch):

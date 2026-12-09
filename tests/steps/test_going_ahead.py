@@ -45,7 +45,7 @@ from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, earlier_ou
 from moseq2_common.yaml import write_yaml
 
 #: Train PCA out of date in ``scores_project``, as the project layer and the command name the recording.
-TRAIN_NOTE = "Train PCA is out of date: the PCA includes yak/depth.avi, which Setup now leaves out."
+TRAIN_NOTE = "Train PCA is out of date: the PCA includes yak, which Setup now leaves out."
 #: Scores and changepoints out of date in a ``model_project``, whose scores were written with no record.
 SCORES_NOTE = ("Scores and changepoints is out of date: nothing records how the scores were made; nothing records "
                "how the changepoints were made.")
@@ -125,7 +125,7 @@ def test_scores_and_changepoints_asks_before_any_work_while_train_pca_is_out_of_
         scores_and_changepoints(scores_project, reporter=CollectingReporter())
 
     assert asked.value.found == OutOfDateEarlier("scores-and-changepoints", "train-pca",
-                                                 why="the PCA includes yak/depth.avi, which Setup now leaves out",
+                                                 why="the PCA includes yak, which Setup now leaves out",
                                                  run_first=("train-pca",))
     assert str(asked.value) == (
         f"{TRAIN_NOTE} Scores and changepoints goes ahead only when told to. Call it again with "
@@ -394,7 +394,7 @@ def test_the_gui_stops_on_what_its_step_cannot_go_ahead_with_before_asking(tmp_p
     set_exclude(project, [SESSIONS[1][0]])
     in_folder(project.folder)
     widget = scores_and_changepoints()
-    assert widget.status["behind"] == TRAIN_NOTE.replace("yak/depth.avi", "yak")
+    assert widget.status["behind"] == TRAIN_NOTE
     Path(project.bookkeeping_file).write_text("- not the sessions\n")
 
     widget.start(dict(widget.saved))
