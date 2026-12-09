@@ -3,8 +3,10 @@
     scancel ID [ID ...]
 
 A job still queued is marked cancelled; a running one's process group is sent
-SIGTERM first, as SLURM signals a job's processes. A job that has ended is left
-as it is, with the error the real one prints.
+SIGTERM first, as SLURM signals a job's processes. With
+``FAKE_SLURM_SLOW_CANCEL=1`` a running job is left ``COMPLETING`` instead, until
+its command ends (``_cluster``). A job that has ended, or is ending, is left as
+it is, with the error the real one prints.
 """
 
 import os
@@ -28,7 +30,10 @@ def main(args):
                 os.killpg(job["pid"], signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        _cluster.update(job_id, state="CANCELLED", reason="None", pid=None)
+        if job["state"] == "RUNNING" and os.environ.get("FAKE_SLURM_SLOW_CANCEL") == "1":
+            _cluster.update(job_id, state="COMPLETING", reason="None")
+        else:
+            _cluster.update(job_id, state="CANCELLED", reason="None", pid=None)
     return 0
 
 

@@ -142,21 +142,26 @@ def test_every_number_flag_takes_exactly_its_controls_range(cls, name):
 
 def test_the_target_syllable_length_takes_its_controls_range_or_median():
     """The target syllable length's control chooses the changepoints' median or a length in its range, so its flag
-    takes ``median`` (no target, the default) or seconds from the control's minimum to its maximum."""
+    takes ``median`` (no target, the default) or seconds from the control's minimum to its maximum, each length as
+    the GUI's conversion gives it (``from_gui``)."""
     from moseq2_model.options import FitOptions
 
     control = _spec(FitOptions.__dataclass_fields__["target_duration"])["control"]
     command = _command(FitOptions, "target_duration")
     assert control.kind == "target"
 
-    for typed, accepted in (([], True), (["median"], True), ([str(control.minimum)], True),
-                            ([str(control.maximum)], True), ([f"{control.minimum - control.step:g}"], False),
-                            ([f"{control.maximum + control.step:g}"], False)):
+    lengths = ((control.minimum, True), (control.maximum, True), (control.minimum - control.step, False),
+               (control.maximum + control.step, False))
+    cases = [([], True, "the default"), (["median"], True, "the changepoints' median")]
+    for shown, accepted in lengths:
+        cases.append((_tokens(from_gui(FitOptions, {"target_duration": shown})["target_duration"]), accepted,
+                      f"the GUI's {shown:g}"))
+    for typed, accepted, what in cases:
         result = _invoke(command, [*(["--target-duration"] if typed else []), *typed])
         if accepted:
-            assert result.exit_code == 0, f"--target-duration {' '.join(typed)}: {result.output}"
+            assert result.exit_code == 0, f"--target-duration {' '.join(typed)} ({what}): {result.output}"
         else:
-            assert result.exit_code == 2, f"--target-duration {' '.join(typed)} was accepted"
+            assert result.exit_code == 2, f"--target-duration {' '.join(typed)} ({what}) was accepted"
             assert "Invalid value for '--target-duration'" in result.output
 
 

@@ -10,7 +10,9 @@ A submitted job starts at once as a local process running its ``--wrap``
 command, unless the test holds the queue (``hold``), in which case it stays
 pending until the test moves it on (``set``). ``fail`` makes a job end in a
 SLURM state without running, or ``sbatch`` refuse it; ``no_accounting`` makes
-``sacct`` answer as a cluster with accounting turned off. ``calls`` reads every
+``sacct`` answer as a cluster with accounting turned off; ``slow_cancel`` makes
+a cancelled running job stay listed, ``COMPLETING``, until its process has
+ended, as SLURM does. ``calls`` reads every
 call the commands received. When the test ends, any job still running is
 stopped.
 
@@ -55,6 +57,11 @@ class FakeSlurm:
     def no_accounting(self) -> None:
         """Make ``sacct`` answer as a cluster with accounting turned off."""
         self._monkeypatch.setenv("FAKE_SLURM_NO_SACCT", "1")
+
+    def slow_cancel(self) -> None:
+        """Leave a running job ``scancel`` cancels ``COMPLETING``, listed by ``squeue``, until its process ends; one
+        with no process of its own stays so until the test moves it on (``set``)."""
+        self._monkeypatch.setenv("FAKE_SLURM_SLOW_CANCEL", "1")
 
     # ---- what happened
     def jobs(self) -> dict:
@@ -114,7 +121,7 @@ def fake_slurm(tmp_path, monkeypatch):
         launcher.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_folder}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("FAKE_SLURM_STATE", str(state))
-    for name in ("FAKE_SLURM_PENDING", "FAKE_SLURM_FAIL", "FAKE_SLURM_NO_SACCT"):
+    for name in ("FAKE_SLURM_PENDING", "FAKE_SLURM_FAIL", "FAKE_SLURM_NO_SACCT", "FAKE_SLURM_SLOW_CANCEL"):
         monkeypatch.delenv(name, raising=False)
     cluster = FakeSlurm(state, bin_folder, monkeypatch)
     yield cluster

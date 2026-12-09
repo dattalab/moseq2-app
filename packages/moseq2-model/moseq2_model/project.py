@@ -11,10 +11,14 @@ take turns and the second finds the first running, and:
    the last fit is known to have failed or stopped, remove the Fit model lock it
    left on another computer (``LOCK_FILE``), since a cluster job SLURM ends
    outright (out of memory, a failed node) never removes its own and
-   ``step_lock`` takes over a leftover lock only on the computer that wrote it;
-   while Scores and changepoints is out of date, ask whether to go ahead with
-   the scores as they are (``moseq2_common.project.EarlierOutOfDate``, answered
-   by ``even_if_out_of_date``, decision 9), and do nothing when told not to;
+   ``step_lock`` takes over a leftover lock only on the computer that wrote it.
+   A lock naming a cluster job is removed only once SLURM no longer lists that
+   job as queued or running: Stop cancels a job at once, SLURM ends its process
+   afterwards, and until then the job holds the lock and the start stops with
+   W35. Then, while Scores and changepoints is out of date, ask whether to go
+   ahead with the scores as they are
+   (``moseq2_common.project.EarlierOutOfDate``, answered by
+   ``even_if_out_of_date``, decision 9), and do nothing when told not to;
 2. save the settings typed: the fit's into ``config.yaml``'s ``model`` section,
    where it runs into its ``computing.fit-model`` block;
 3. stop when the project has no PC scores, or no changepoints when the fit aims
@@ -63,6 +67,15 @@ refused before it runs; ``run_job``, for one that stops or fails in its own
 process; and ``fit_run``, once, for one whose process was ended outright (killed
 for memory, a failed node) or whose job was cancelled before it began.
 
+Every write a fit makes as it ends belongs to that fit. A newer fit saves its
+settings and replaces the submission record while it holds the claim to start,
+so ``run_job`` and ``fit_run`` put settings back, and note it in the record,
+only under that claim and while the record is still the ended fit's; a fit's
+lock is removed only while it names that fit (``step_lock``), and its progress
+file is written only while it is its own (``ProgressFileReporter``). A fit that
+ends after a newer one has started leaves that one's settings, record, lock and
+progress as they are.
+
 When Setup names a model fitted before (``moseq2_common.trained``), the step
 labels the included recordings with that model instead of fitting one. It stops
 when the model is missing, is this project's own, or can't label recordings
@@ -99,7 +112,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from os.path import abspath
 from pathlib import Path
@@ -322,13 +335,42 @@ def _put_back(project: Project, before: Mapping | None, since=None) -> bool:
     return True
 
 
-def _settle(project: Project, before: Mapping | None, since=None) -> None:
+def _settle(project: Project, before: Mapping | None, since, mine: Callable[[Mapping], bool], *,
+            wait: float | None = None) -> None:
     """``_put_back`` for a fit that was submitted and ended without writing a model, noting in the submission
     record that it was done (``settings_put_back``, whether any settings went back), so it is done once: a
-    setting edited by hand afterwards stays."""
-    if before:
-        with contextlib.suppress(Exception):  # a record that can't be written is read again next time
-            _mark(project, settings_put_back=_put_back(project, before, since))
+    setting edited by hand afterwards stays.
+
+    Only while the submission record is still that fit's (``mine``), checked holding the claim to start
+    (``_starting``, waiting ``wait`` seconds for it, ``STARTING_WAIT`` when None): a newer fit saves its settings
+    and replaces the record while it holds that claim, so a record that is still this fit's means no newer fit has
+    saved its own settings. A settle that can't take the claim, or write, is left for a later read."""
+    if not before:
+        return
+    with contextlib.suppress(Exception):  # what ended the fit is the problem to show
+        with _starting(project, wait=wait):
+            record = _submission(project)
+            if record is None or not mine(record) or "settings_put_back" in record:
+                return
+            _write_yaml(_path(project, SUBMITTED_FILE),
+                        {**record, "settings_put_back": _put_back(project, before, since)})
+
+
+def _names_this_process(record: Mapping) -> bool:
+    """Whether the submission ``record`` is the one of the fit this process runs: its SLURM job (``SLURM_JOB_ID``)
+    for a job, else this process on this computer."""
+    if record.get("job_id") is not None:
+        return str(record["job_id"]) == os.environ.get("SLURM_JOB_ID")
+    return record.get("pid") == os.getpid() and record.get("host") == socket.gethostname()
+
+
+def _same_submission(record: Mapping) -> Callable[[Mapping], bool]:
+    """Whether a submission record read later is still ``record``: the same job or process, submitted at the same
+    time."""
+    def same(found: Mapping) -> bool:
+        return all(found.get(key) == record.get(key) for key in ("job_id", "pid", "host", "started"))
+
+    return same
 
 
 def _now() -> str:
@@ -351,10 +393,11 @@ def _submission(project: Project) -> dict | None:
     return dict(record) if isinstance(record, Mapping) else None
 
 
-def _mark(project: Project, **values) -> None:
-    """Add ``values`` to the submission record, when there is one."""
+def _mark(project: Project, *, of: Callable[[Mapping], bool] | None = None, **values) -> None:
+    """Add ``values`` to the submission record, when there is one, and, with ``of``, only when it is the fit ``of``
+    says (``_names_this_process``)."""
     record = _submission(project)
-    if record is not None:
+    if record is not None and (of is None or of(record)):
         _write_yaml(_path(project, SUBMITTED_FILE), {**record, **values})
 
 
@@ -466,18 +509,23 @@ _STARTED_IN = {"notebook": "in a notebook", "command line": "on the command line
                "script": "in a Python script"}
 
 
+def _already_running(run: FitRun) -> StepRunning:
+    """W35: the fit ``run`` is already queued or running in the project."""
+    where = _STARTED_IN.get(run.where, run.where)
+    what = "Labelling" if run.labelling else "A fit"
+    return StepRunning(
+        f"{what} is already running in this project: it was started {time_of_day(run.started, at=True)} {where} "
+        f"({run.runner}) and is at {run.words.unit} {run.done or 0} of {run.total}.",
+        fix="wait for it (`moseq2 fit-model --wait`), or stop it (`moseq2 fit-model --stop`, or Stop in the "
+            "notebook's Fit model step).")
+
+
 def _check_not_running(project: Project) -> FitRun | None:
     """W35: stop when a fit is already queued or running in the project. The last fit, as it ended, otherwise."""
     run = fit_run(project)
     if run is None or not run.live:
         return run
-    where = _STARTED_IN.get(run.where, run.where)
-    what = "Labelling" if run.labelling else "A fit"
-    raise StepRunning(
-        f"{what} is already running in this project: it was started {time_of_day(run.started, at=True)} {where} "
-        f"({run.runner}) and is at {run.words.unit} {run.done or 0} of {run.total}.",
-        fix="wait for it (`moseq2 fit-model --wait`), or stop it (`moseq2 fit-model --stop`, or Stop in the "
-            "notebook's Fit model step).")
+    raise _already_running(run)
 
 
 def _read_holder(path: Path) -> dict | None:
@@ -492,16 +540,26 @@ def _read_holder(path: Path) -> dict | None:
     return holder if isinstance(holder, dict) else None
 
 
-def _take_over_lock(project: Project, last: FitRun | None) -> None:
-    """Remove the Fit model lock the last fit, known to have failed or stopped, left on another computer (module
-    docstring, step 1)."""
+def _lock_to_take_over(project: Project, last: FitRun | None) -> Path | None:
+    """The Fit model lock the last fit, known to have failed or stopped, left on another computer, which a new fit
+    removes before it starts (module docstring, step 1); None when there is none to remove.
+
+    A lock naming a cluster job (its own ``job``, else the last fit's job for a lock a job holds) stays while SLURM
+    lists that job as queued or running, as it does a cancelled job until its process has ended: that process still
+    holds the lock, and the start stops with W35, as for a fit still running. Reading the fit's state still calls
+    the cancelled fit stopped (``fit_run``)."""
     if last is None or last.state not in ("failed", "stopped"):
-        return
+        return None
     path = _path(project, LOCK_FILE)
     holder = _read_holder(path)
-    if holder and holder.get("host") != socket.gethostname():
-        with contextlib.suppress(FileNotFoundError):
-            path.unlink()
+    if not holder or holder.get("host") == socket.gethostname():
+        return None
+    job = holder.get("job") or (last.job_id if holder.get("where") == "cluster" else None)
+    if job is not None:
+        found = job_states([str(job)]).get(str(job))
+        if found is not None and found.state in ("queued", "running"):
+            raise _already_running(replace(last, job_id=str(job), where="cluster"))
+    return path
 
 
 def _claim_gone(path: Path, holder: Mapping | None) -> bool:
@@ -522,20 +580,29 @@ def _claim_gone(path: Path, holder: Mapping | None) -> bool:
         return True
 
 
-#: What a start says when another start has held the claim for ``STARTING_WAIT`` seconds (Claude's draft).
+#: W59: what a start says when another start has held the claim for ``STARTING_WAIT`` seconds (Claude's draft).
 STILL_STARTING = ("Another fit is being started in this project {where} (process {pid} on {host}), and it hasn't "
                   "finished starting after a minute.")
 STILL_STARTING_FIX = ("wait for it, then see where it stands with `moseq2 show-status`. If nothing is starting a fit, "
                       "delete {path} and start again.")
 
 
+#: The claims to start (``STARTING_FILE``) the running thread holds, by path, so a block inside one holds it already.
+_held = threading.local()
+
+
 @contextlib.contextmanager
-def _starting(project: Project):
-    """Hold the project's claim to start a fit (``STARTING_FILE``) for the block, waiting up to ``STARTING_WAIT``
-    seconds for another start to finish with it; one left by a start that has ended is taken over."""
+def _starting(project: Project, *, wait: float | None = None):
+    """Hold the project's claim to start a fit (``STARTING_FILE``) for the block, waiting up to ``wait`` seconds
+    (``STARTING_WAIT`` when None) for another start to finish with it; one left by a start that has ended is taken
+    over. A block run inside one that holds it, in the same thread, holds it already."""
     path = _path(project, STARTING_FILE)
+    held = _held.__dict__.setdefault("paths", set())
+    if str(path) in held:
+        yield
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    end = time.monotonic() + STARTING_WAIT
+    end = time.monotonic() + (STARTING_WAIT if wait is None else wait)
     while True:
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -557,9 +624,11 @@ def _starting(project: Project):
     with os.fdopen(handle, "w") as stream:
         json.dump({"pid": os.getpid(), "host": socket.gethostname(), "started": _now(), "where": started_from()},
                   stream)
+    held.add(str(path))
     try:
         yield
     finally:
+        held.discard(str(path))
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
 
@@ -602,9 +671,12 @@ def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: 
     _check_typed(typed)
     check_not_old(project.folder)
     last = _check_not_running(project)
+    left = _lock_to_take_over(project, last)
     if not going_ahead(earlier_out_of_date(project, "fit-model"), even_if_out_of_date):
         return None
-    _take_over_lock(project, last)
+    if left is not None:
+        with contextlib.suppress(FileNotFoundError):
+            left.unlink()
     named = trained(project)
     if named is not None:
         return _prepare_labelling(project, named, typed, where)
@@ -824,7 +896,7 @@ def fit_model(project: Project, *, settings: Mapping | None = None, even_if_out_
         try:
             run_job(prepared.job_file)
         except (KeyboardInterrupt, StepStopped):
-            _mark(project, stopped=_now())
+            _mark(project, of=_names_this_process, stopped=_now())
             raise
         return fit_run(project)
 
@@ -939,8 +1011,8 @@ def run_job(job_file: str | os.PathLike, *,
     Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and ends
     with W33. What it does goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
     ``PROGRESS_FILE``, its rounds (or recordings) counted and how it ended said. A fit that stops or fails puts
-    the fit settings back as the block's ``settings_before`` holds them, when there is a model from before
-    (module docstring).
+    the fit settings back as the block's ``settings_before`` holds them, when there is a model from before, while
+    the submission record is still its own (module docstring).
     """
     data = read_config(job_file)
     check_top_level(job_file, data)
@@ -959,7 +1031,7 @@ def run_job(job_file: str | os.PathLike, *,
                     with _cores(job.get("cores")):
                         return _label(project, opts, job) if labelling else _fit(project, opts, job)
                 except BaseException:
-                    _settle(project, job.get("settings_before"), job.get("started"))
+                    _settle(project, job.get("settings_before"), job.get("started"), _names_this_process)
                     raise
 
 
@@ -1158,7 +1230,8 @@ def fit_run(project: Project) -> FitRun | None:
     file is rewritten and ``failed`` once it has not been for ``STALLED_AFTER`` seconds.
 
     A fit found failed, or stopped before it began (a job cancelled in the queue), whose own process could not
-    put the fit settings back (module docstring) has them put back here, once.
+    put the fit settings back (module docstring) has them put back here, once, unless a start holds its claim
+    meanwhile (a later read then sees whether that start replaced the fit).
     """
     record = _submission(project)
     if record is None:
@@ -1170,7 +1243,7 @@ def fit_run(project: Project) -> FitRun | None:
     run = _fit_run(project, record, progress, job_id)
     if record.get("settings_before") and "settings_put_back" not in record and (
             run.state == "failed" or (run.state == "stopped" and progress is None)):
-        _settle(project, record["settings_before"], record.get("started"))
+        _settle(project, record["settings_before"], record.get("started"), _same_submission(record), wait=0)
     return run
 
 

@@ -4,7 +4,8 @@
 for a run's local work. A second start, from another notebook tab or a terminal,
 is refused, saying where and when the first started and which process holds it,
 and the first run goes on undisturbed. A lock left by a process that has ended
-is taken over.
+is taken over. A cluster job's lock names its SLURM job, and a run ending
+removes the lock only while it still names that run.
 """
 
 from __future__ import annotations
@@ -144,3 +145,31 @@ def test_a_lock_from_another_day_says_the_day(tmp_path):
 
     assert str(refused.value) == ("Extract is already running in this project: it was started on 2026-11-23 at "
                                   "9:05 pm on the command line (process 1 on another-computer).")
+
+
+def test_a_lock_a_newer_run_took_is_left_to_it(tmp_path):
+    """A run whose lock was taken over while it was still ending (a fit Stop cancelled, whose job a newer fit's
+    start found ended) leaves the newer run's lock when it ends."""
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "fit-model.running"
+
+    with step_lock(project, "fit-model", where="cluster"):
+        newer = json.dumps({"pid": 4242, "host": "another-node", "started": "2026-11-23T09:00:00-05:00",
+                            "where": "cluster", "job": "1002"})
+        lock.write_text(newer)
+
+    assert lock.read_text() == newer
+
+
+def test_a_cluster_jobs_lock_names_its_job(tmp_path, monkeypatch):
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "fit-model.running"
+    monkeypatch.setenv("SLURM_JOB_ID", "1001")
+
+    with step_lock(project, "fit-model", where="cluster"):
+        assert json.loads(lock.read_text())["job"] == "1001"
+    # a run in a SLURM allocation that is not a job of the step (a notebook on a cluster node) names none
+    with step_lock(project, "fit-model", where="notebook"):
+        assert "job" not in json.loads(lock.read_text())
+
+    assert not lock.exists()

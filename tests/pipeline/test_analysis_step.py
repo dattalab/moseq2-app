@@ -400,7 +400,7 @@ def test_waits_for_fit_model_and_goes_ahead_when_told(project, in_folder, monkey
     stale = StepStatus("stale", "Out of date: the scores were computed again since it was fitted.")
     for fit, text, note, means in (
             (stale, status.ANALYSIS_WAITING_STALE,
-             "Fit model is out of date (the scores were computed again since it was fitted).",
+             "Fit model is out of date: the scores were computed again since it was fitted.",
              "Going ahead uses its results as they are, and what Analysis makes will be out of date once Fit model "
              "runs again."),
             (StepStatus("running", "Fitting: round 3 of 100, started 10:00."), status.ANALYSIS_WAITING_RUNNING,

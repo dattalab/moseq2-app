@@ -321,12 +321,12 @@ def test_waits_for_scores_and_changepoints_until_there_are_some(tmp_path, in_fol
     # a recording left out makes Train PCA out of date, and Scores and changepoints waits for it
     set_exclude(project, [SESSIONS[0][0]])
     widget.refresh()
-    behind = "Scores and changepoints is out of date (waiting for Train PCA, which is out of date)."
+    behind = "Scores and changepoints is out of date: it waits for Train PCA, which is out of date."
     assert widget.status == {"state": "blocked", "text": WAITING_STALE, "blocked": False, "behind": behind}
     found = step_status(project, "fit-model")
     assert (found.state, found.text) == ("blocked", WAITING_STALE)
     assert found.earlier == OutOfDateEarlier("fit-model", "scores-and-changepoints",
-                                             why="waiting for Train PCA, which is out of date",
+                                             why="it waits for Train PCA, which is out of date",
                                              run_first=("train-pca", "scores-and-changepoints"))
 
 
