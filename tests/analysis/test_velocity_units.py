@@ -35,6 +35,12 @@ PER_SECOND = re.compile(r"(?i)(velocity|speed)[^\n'\"]{0,40}\b[cm]m ?/ ?s(ec)?\b
 #: per-frame percentiles times 30.
 PER_SECOND_ALLOWED = {"fingerprint_classifier.py"}
 
+#: Lines elsewhere allowed to, with what makes each true: the fingerprint's
+#: speed panel (``moseq2_viz.steps.FINGERPRINT_PANELS``) labels the numbers
+#: ``fingerprint_data`` takes from ``create_fingerprint_dataframe``, which
+#: are the frames' velocity times 30.
+PER_SECOND_LINES = {("steps.py", '("velocity_2d_mm", "Speed", "Speed (mm/s)"),')}
+
 
 def test_velocity_is_the_centroid_displacement_between_consecutive_frames(moseq_df):
     """The number itself: millimetres moved since the previous frame.
@@ -82,6 +88,6 @@ def test_no_velocity_label_says_per_second_unless_it_rescales():
             if path.name in PER_SECOND_ALLOWED:
                 continue
             for number, line in enumerate(path.read_text().splitlines(), start=1):
-                if PER_SECOND.search(line):
+                if PER_SECOND.search(line) and (path.name, line.strip()) not in PER_SECOND_LINES:
                     found.append(f"{path}:{number}: {line.strip()}")
     assert found == []

@@ -245,7 +245,7 @@ def test_a_run_holds_the_steps_lock(sessions):
         check(sessions)
 
     assert str(refused.value).startswith("Extraction diagnostics is already running in this project: it was "
-                                         "started at ")
+                                         "started on 2026-11-23 at ")
     assert not (Path(sessions.folder) / "_diagnostics").exists()
     lock.unlink()
     check(sessions)
