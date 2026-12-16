@@ -1,7 +1,7 @@
 """Writing movies: the open-file writer, and the false-coloured preview a person watches.
 
-Extraction writes its depth output and its preview movie through these, the
-flip widget its corrected preview, and moseq2-viz its crowd movies.
+Extraction writes its depth output and its preview movie through these, and
+moseq2-viz its crowd movies.
 
 This module imports PyAV, OpenCV and matplotlib, which come with the
 ``video`` extra: ``python -m pip install "moseq2-common[video]"``.

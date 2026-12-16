@@ -199,20 +199,15 @@ def fingerprint(path: str | os.PathLike) -> dict:
 
 
 def run_of(path: str | os.PathLike) -> dict | None:
-    """The run that wrote ``path``, from the record it carries: its ``step``, ``started`` and ``ended``, and,
-    for an extraction a flip classifier was applied to, when that was (``flip_corrected``). None when ``path``
-    carries no record it can be read from (a raw recording, a downloaded flip classifier)."""
+    """The run that wrote ``path``, from the record it carries: its ``step``, ``started`` and ``ended``. None
+    when ``path`` carries no record it can be read from (a raw recording)."""
     try:
         record = read_record(path)
     except Exception:  # an unreadable record identifies nothing; the file is then known by its fingerprint
         return None
     if not isinstance(record, Mapping):
         return None
-    run = {"step": record.get("step"), "started": record.get("started"), "ended": record.get("ended")}
-    flip = (record.get("notes") or {}).get("flip_correction")
-    if isinstance(flip, Mapping) and flip.get("applied"):
-        run["flip_corrected"] = flip["applied"]
-    return run
+    return {"step": record.get("step"), "started": record.get("started"), "ended": record.get("ended")}
 
 
 def unchanged(entry: Mapping, path: str | os.PathLike) -> bool:

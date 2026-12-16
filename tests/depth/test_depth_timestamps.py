@@ -1,7 +1,9 @@
 """A recording's frame times come from its timestamp file, or an mkv's own frame stamps, in milliseconds.
 
 The gaps where the camera dropped frames are every interval longer than 1.75 nominal ones, and a
-recording with no timestamps anywhere stops with the error every extraction gives for it.
+recording with no timestamps anywhere stops with the error every extraction gives for it. Matched to
+the frames, extra timestamps go unused, up to a second of frames past the last timestamp are left
+out, and more stops the extraction: no timestamp is made up.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from depth_scenes import Scene, timestamps_text, write_dat, write_mkv, write_tar
 from moseq2_common.records import InputError
 from moseq2_extract.depth import timestamps
 from moseq2_extract.depth.reader import open_recording
-from moseq2_extract.depth.timestamps import TimestampsError
+from moseq2_extract.depth.timestamps import TimestampCountError, TimestampsError
 
 
 def test_a_depth_ts_file_reads_its_first_column_in_milliseconds(tmp_path):
@@ -105,12 +107,40 @@ def test_a_tarball_without_timestamps_says_where_it_looked(tmp_path):
         timestamps.find(recording)
 
 
-def test_align_cuts_a_long_list_and_extends_a_short_one():
+def test_timestamps_past_the_last_frame_are_left_unused():
     ts = np.arange(10, dtype=float) * 33.0
-    cut, added = timestamps.align(ts, 6)
-    assert added == 0 and cut.tolist() == ts[:6].tolist()
-    longer, added = timestamps.align(ts, 13)
-    assert added == 3 and longer[-3:].tolist() == [330.0, 363.0, 396.0]
+    cut, frames_left_out, timestamps_left_out = timestamps.match(ts, 6, 30.0, recording="rec.avi",
+                                                                 source="depth_ts.txt")
+    assert cut.tolist() == ts[:6].tolist() and (frames_left_out, timestamps_left_out) == (0, 4)
+
+
+def test_frames_up_to_one_second_past_the_last_timestamp_are_left_out():
+    ts = np.arange(70, dtype=float) * 33.0
+    kept, frames_left_out, timestamps_left_out = timestamps.match(ts, 100, 30.0, recording="rec.avi",
+                                                                  source="depth_ts.txt")
+    assert kept.tolist() == ts.tolist() and (frames_left_out, timestamps_left_out) == (30, 0)
+
+
+def test_more_than_one_second_of_frames_past_the_last_timestamp_stops_the_extraction():
+    """One frame more than a second's worth: no timestamp is made up for it."""
+    ts = np.arange(69, dtype=float) * 33.0
+    with pytest.raises(TimestampCountError) as raised:
+        timestamps.match(ts, 100, 30.0, recording="rec.avi", source="/data/s/depth_ts.txt")
+    assert str(raised.value) == (
+        "rec.avi has 100 frames but /data/s/depth_ts.txt holds 69 timestamps, 31 fewer. A recording can end at most "
+        "30 frames (one second) after its last timestamp, when the camera stopped while the timestamp file was being "
+        "written; this many fewer usually means the timestamp file belongs to another recording, was cut short when "
+        "copied, or could not be read in full.")
+    assert raised.value.fix == ("put the recording's own full timestamp file beside it, as the acquisition software "
+                                "wrote it, and extract the recording again.")
+    with pytest.raises(TimestampCountError) as raised:
+        timestamps.match(ts, 100, 30.0, recording="s.tar.gz", source="depth_ts.txt inside s.tar.gz", in_tarball=True)
+    assert "full timestamp file inside the tarball" in raised.value.fix
+
+
+@pytest.mark.parametrize("fps, allowed", [(30.0, 30), (29.97, 30), (15.0, 15), (90.0, 90)])
+def test_one_second_of_frames_is_the_frame_rate_to_the_nearest_frame(fps, allowed):
+    assert timestamps.short_frames_allowed(fps) == allowed
 
 
 def test_the_nominal_interval_is_the_median_unless_it_is_implausible():

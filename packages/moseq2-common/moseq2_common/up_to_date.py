@@ -537,11 +537,7 @@ class Walk:
         record = self.record(path)
         if record is None:
             return None
-        run = {"step": record.get("step"), "started": record.get("started"), "ended": record.get("ended")}
-        flip = (record.get("notes") or {}).get("flip_correction")
-        if isinstance(flip, Mapping) and flip.get("applied"):
-            run["flip_corrected"] = flip["applied"]
-        return run
+        return {"step": record.get("step"), "started": record.get("started"), "ended": record.get("ended")}
 
     @_reads
     def unchanged(self, entry: Mapping, path: str | os.PathLike) -> bool:

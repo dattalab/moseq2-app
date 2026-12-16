@@ -1,25 +1,21 @@
 """Label files, the step that saves them, and what each one labels.
 
 Syllable labels (``syll_info.yaml``) are keyed by usage-sorted syllable number, so
-they describe one fit of one model; the Flip-Classifier-Training notebook's saved
-frame ranges (``flip-training-frame-ranges.p``) describe one state of each
-session's frames. A label file holds the labels only.
+they describe one fit of one model. A label file holds the labels only.
 
 Saving labels is a step with its own record (``save_record``), written beside the
-labels file (``moseq2_common.records.sidecar_path``: ``syll_info.record.yaml``,
-``flip-training-frame-ranges.yaml``). It carries the save time and, as its inputs,
-what the labels label with the run that wrote it (``moseq2_common.records.run_of``):
-the model for syllable labels, each labelled session's extraction for the frame
-ranges.
+labels file (``moseq2_common.records.sidecar_path``: ``syll_info.record.yaml``). It
+carries the save time and, as its inputs, what the labels label with the run that
+wrote it (``moseq2_common.records.run_of``).
 
 Labels are stale when the file they label now carries the record of another run:
-a model fit again, a session extracted again or flipped by a flip classifier, or
-another model altogether (``stale``). A tool opening stale labels does not attach
-them: it says so (``stale_labels_message``) and offers two choices, to wipe the
-labels and continue, or to stop so the person can copy the labels somewhere
-first. The pipeline keeps no old label file. Labels with no record beside them
-have nothing to check against and are opened as they are. Nothing here reads a
-file's modification time.
+a model fit again, a session extracted again, or another model altogether
+(``stale``). A tool opening stale labels does not attach them: it says so
+(``stale_labels_message``) and offers two choices, to wipe the labels and
+continue, or to stop so the person can copy the labels somewhere first. The
+pipeline keeps no old label file. Labels with no record beside them have nothing
+to check against and are opened as they are. Nothing here reads a file's
+modification time.
 
 The names of the project's model's syllables (``syllable_names``) are one file,
 ``syll_info.yaml`` in the model's analysis folder (``names_file``:
@@ -49,14 +45,13 @@ from moseq2_common.project import Project
 from moseq2_common.records import read_record, run_of, sidecar_path, start_record, unchanged, write_record
 from moseq2_common.yaml import read_yaml
 
-__all__ = ["FLIP_LABELS_STEP", "SYLLABLE_LABELS_STEP", "WIPE", "STOP", "EarlierNames", "SyllableNames",
-           "clear_earlier_names", "earlier_error", "index_project", "labelled_in", "names_file", "read_syllable_labels",
-           "remove_labels", "save_record", "save_syllable_names", "stale", "stale_labels_message", "stopped_message",
+__all__ = ["SYLLABLE_LABELS_STEP", "WIPE", "STOP", "EarlierNames", "SyllableNames", "clear_earlier_names",
+           "earlier_error", "index_project", "labelled_in", "names_file", "read_syllable_labels", "remove_labels",
+           "save_record", "save_syllable_names", "stale", "stale_labels_message", "stopped_message",
            "syllable_names"]
 
-#: The steps that save labels, as their records name them.
+#: The step that saves syllable labels, as its records name it.
 SYLLABLE_LABELS_STEP = "save-syllable-labels"
-FLIP_LABELS_STEP = "save-flip-labels"
 
 #: The two choices offered for stale labels, as their buttons read.
 WIPE = "Wipe labels and continue"
@@ -115,9 +110,6 @@ def stale(entry: Mapping, path: str | os.PathLike, verb: str, different: str | N
     now = run_of(path)
     if now is None or not now.get("ended"):
         reason = "has changed since, and carries no record of the run that wrote it"
-    elif (now.get("flip_corrected") and now.get("flip_corrected") != then.get("flip_corrected")
-          and (now.get("started"), now.get("ended")) == (then.get("started"), then.get("ended"))):
-        reason = f"was flipped by a flip classifier {time_of_day(now['flip_corrected'], at=True)}"
     else:
         reason = f"was {verb} again {time_of_day(now['ended'], at=True)}"
     return f"{made}, and {path} {reason}"

@@ -5,15 +5,19 @@ arena, written as an ``.avi`` with its timestamps. The segmenter and the head an
 real; the cable model stands in as ``cable_scenes.StubSession`` and the network is never reached.
 
 Checked here: the three files an extraction writes and the layout of ``results.h5`` (frames, masks,
-17 scalars, timestamps with their unit, flips, metadata, the record), that every per-frame dataset
-holds one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p), that two
-runs write the same frames and scalars to the bit and that a Stop or a failure leaves the folder's
-previous outputs as they were and no temporary file (each on both tracks), which frames
-``frame_range`` picks, and the preview's clip.
+17 scalars, timestamps with their unit, flips False on every frame, even on the cabled track's frames
+whose heading points against the body axis, metadata, the record), that every per-frame dataset holds
+one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p), that two runs
+write the same frames and scalars to the bit and that a Stop or a failure leaves the folder's previous
+outputs as they were and no temporary file (each on both tracks), which frames ``frame_range`` picks,
+what happens when the timestamps and the frames differ in number (a second of frames past the last
+timestamp left out, one frame more stopping the extraction before a frame is read, extra timestamps
+unused), and the preview's clip.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import h5py
@@ -25,6 +29,7 @@ from extract_projects import walking_recording
 from moseq2_common.errors import StepStopped
 from moseq2_extract.depth import models
 from moseq2_extract.depth import run as depth_run
+from moseq2_extract.depth.output import FLIPS_DESCRIPTION
 
 N_FRAMES = 40
 SCALARS = ("centroid_x_px", "centroid_y_px", "velocity_2d_px", "velocity_3d_px", "width_px", "length_px",
@@ -90,7 +95,11 @@ def test_an_extraction_writes_its_three_files_with_one_row_per_frame(recording, 
             assert f[f"scalars/{name}"].attrs["description"], name
         assert f["timestamps"].shape == (N_FRAMES,)
         assert f["timestamps"].attrs["unit"] == "milliseconds"
-        assert f["metadata/extraction/flips"].shape == (N_FRAMES,)
+        flips = f["metadata/extraction/flips"]
+        assert flips.dtype == bool and flips.shape == (N_FRAMES,) and not flips[()].any()
+        assert flips.attrs["description"] == FLIPS_DESCRIPTION
+        if tethered:  # here the walking animal's heading points against its body axis on some frames
+            assert json.loads(f["metadata/extraction/qc"].attrs["summary"])["heading_flips"] > 0
         assert f["metadata/uuid"][()].decode() == "uuid-walking"
         assert f["metadata/fps"][()] == pytest.approx(30.0, rel=1e-3)
         assert f["metadata/extraction/roi"].ndim == 2 and f["metadata/extraction/roi"][()].any()
@@ -210,6 +219,74 @@ def test_frame_range_takes_every_frame_when_asked_for_more_and_says_so():
         assert depth_run.frame_range(50, (0, 0), 80, "rec.avi") == (0, 50)
     assert reporter.warnings == ["rec.avi has 50 frames, fewer than the 80 `extract.num_frames` asks for, so all "
                                  "50 are extracted."]
+
+
+def _with_timestamps(recording, folder, n):
+    """A copy of ``recording``'s folder at ``folder`` whose ``depth_ts.txt`` holds ``n`` timestamps; the copy's
+    recording."""
+    import shutil
+
+    from depth_scenes import timestamps_text
+
+    shutil.copytree(Path(recording).parent, folder)
+    (folder / "depth_ts.txt").write_text(timestamps_text(n))
+    return folder / Path(recording).name
+
+
+def test_frames_up_to_one_second_past_the_last_timestamp_are_left_out(recording, tmp_path):
+    """30 frames past the last timestamp, one second at 30 frames a second: the extraction takes the frames up to
+    the last timestamp, and ``frame_trim``'s end trim counts back from there."""
+    from moseq2_common.records import read_record
+    from moseq2_common.report import reporting
+    from reporting import CollectingReporter
+
+    short = _with_timestamps(recording, tmp_path / "short", N_FRAMES - 30)
+    reporter = CollectingReporter()
+    with reporting(reporter):
+        h5 = extract(short, tmp_path / "out", frame_trim=(0, 2))
+
+    assert reporter.warnings == [
+        f"{short} has {N_FRAMES} frames but {short.parent / 'depth_ts.txt'} holds {N_FRAMES - 30} timestamps, so the "
+        "last 30 frames after the last timestamp are left out of the extraction. A recording usually ends this way "
+        "when the camera stopped while the timestamp file was being written; the frames before it are extracted as "
+        "usual."]
+    with h5py.File(h5, "r") as f:
+        assert f["frames"].shape[0] == f["timestamps"].shape[0] == N_FRAMES - 30 - 2
+    options_recorded = read_record(h5)["options"]
+    assert (options_recorded["first_frame"], options_recorded["last_frame"]) == (0, N_FRAMES - 30 - 2)
+    assert (options_recorded["frames_left_out"], options_recorded["timestamps_left_out"]) == (30, 0)
+
+
+def test_more_than_one_second_past_the_last_timestamp_stops_before_any_frame_is_read(recording, tmp_path,
+                                                                                     monkeypatch):
+    from moseq2_extract.depth.timestamps import TimestampCountError
+
+    short = _with_timestamps(recording, tmp_path / "short", N_FRAMES - 31)
+    monkeypatch.setattr(depth_run, "_scene", lambda *a, **k: pytest.fail("read the recording's frames"))
+
+    with pytest.raises(TimestampCountError, match=f"holds {N_FRAMES - 31} timestamps, 31 fewer"):
+        extract(short, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_timestamps_past_the_last_frame_are_left_unused(recording, tmp_path):
+    from moseq2_common.records import read_record
+    from moseq2_common.report import reporting
+    from reporting import CollectingReporter
+
+    long = _with_timestamps(recording, tmp_path / "long", N_FRAMES + 5)
+    reporter = CollectingReporter()
+    with reporting(reporter):
+        h5 = extract(long, tmp_path / "out")
+
+    depth_ts = long.parent / "depth_ts.txt"
+    assert reporter.warnings == [
+        f"{depth_ts} holds {N_FRAMES + 5} timestamps for the {N_FRAMES} frames of {long}, so the last 5 are not used. "
+        f"If {depth_ts} belongs to another recording, put the recording's own timestamp file beside it and extract "
+        "it again."]
+    with h5py.File(h5, "r") as f:
+        assert f["frames"].shape[0] == f["timestamps"].shape[0] == N_FRAMES
+    assert read_record(h5)["options"]["timestamps_left_out"] == 5
 
 
 @pytest.mark.parametrize("trim, num_frames, setting", [((-1, 0), None, "extract.frame_trim"),

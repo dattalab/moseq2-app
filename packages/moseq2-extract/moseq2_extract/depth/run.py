@@ -3,14 +3,18 @@
 **Extracting a recording** (``extract``) runs in four parts.
 
 1. *What the passes read* (``prepare``): the recording opened (``reader.open_recording``); its
-   timestamps read and matched to its frames (``timestamps.find``, ``timestamps.align``), with the
-   frame interval the passes use from their median interval (``timestamps.nominal_interval_ms``) and the
-   frame rate written for the steps after from the same median to the nearest whole frame per second
-   (``moseq2_common.timestamps.rate_from_timestamps``, else the rate the video declares); its lens (``intrinsics.resolve``); ``SAMPLE_FRAMES``
-   frames spread across it and Stage 1 built from them (``stage1.build_stage1``); the startup probe,
-   measured on those frames (``probe.probe_recording``) or the one a project cached, and the
-   background switched as the probe found the recording (``probe.apply_probe``). The frames
-   extracted are ``[first, last)`` (``frame_range``).
+   timestamps read and matched to its frames before any frame is read (``timestamps.find``,
+   ``timestamps.match``): extra timestamps are left unused, up to a second of frames past the last
+   timestamp are left out, and more stops the extraction (``timestamps.TimestampCountError``); the
+   frame interval the passes use from the timestamps' median interval
+   (``timestamps.nominal_interval_ms``) and the frame rate written for the steps after from the same
+   median to the nearest whole frame per second (``moseq2_common.timestamps.rate_from_timestamps``, else
+   the rate the video declares); its lens (``intrinsics.resolve``); ``SAMPLE_FRAMES`` frames spread across
+   it and Stage 1 built from them (``stage1.build_stage1``); the startup probe, measured on those frames
+   (``probe.probe_recording``) or the one a project cached, and the background switched as the probe found
+   the recording (``probe.apply_probe``). The frames extracted are ``[first, last)`` of the frames with a
+   timestamp (``frame_range``): ``num_frames`` takes the first of those, and ``frame_trim``'s end trim
+   counts back from the last of them.
 2. *The streaming pass* (``loop.stream``) over those frames through the track ``tethered`` picks
    (``loop.UntetheredTrack``, ``loop.CabledTrack``), each frame's crop written to the pass-one cache
    (``output.FrameCache``) and its picture to ``results.mp4`` (``output.Movie``). The cabled track
@@ -48,7 +52,8 @@ every included recording, so every session of a project shares one scale.
 ``metadata.json`` are the run's inputs; what the run found goes in its options (``Record.ran_with``): the
 SHA-256 of each model file it ran on (``model_fingerprints``), the probe as measured, the background mode,
 the lens's source, the output crop, the heights the movie colours from first colour to last
-(``movie_heights_mm``), the frames extracted, and the timestamps added or left over to match the frames.
+(``movie_heights_mm``), the frames extracted, and the frames past the last timestamp and timestamps past the last
+frame that were left out.
 
 **The startup probe alone** (``measure_probe``) runs the first part's probe without the timestamps,
 for the project's probe cache.
@@ -131,9 +136,10 @@ class FrameRangeError(StepInputError, ValueError):
 class Prepared:
     """What every pass over a recording reads (module docstring, part 1).
 
-    ``timestamps_ms`` holds every frame of the recording; ``timestamps_added`` and ``timestamps_dropped``
-    count those made up past the end of a short list and those left over past the frames. ``nominal_ms`` is
-    the frame interval the passes use; ``fps`` the frame rate the outputs are written at.
+    ``timestamps_ms`` holds one time per frame that can be extracted: every frame of the recording, or those up
+    to its last timestamp. ``timestamp_count`` is how many the timestamps held; ``frames_left_out`` counts the
+    recording's frames past its last timestamp and ``timestamps_left_out`` the timestamps past its last frame.
+    ``nominal_ms`` is the frame interval the passes use; ``fps`` the frame rate the outputs are written at.
     ``probe`` is the probe as measured; ``output`` the same with the output crop the frames are cut at.
     ``stage1`` is Stage 1 with the probe applied.
     """
@@ -148,8 +154,9 @@ class Prepared:
     sample_indices: np.ndarray
     timestamps_ms: np.ndarray | None = None
     timestamp_source: str = ""
-    timestamps_added: int = 0
-    timestamps_dropped: int = 0
+    timestamp_count: int = 0
+    frames_left_out: int = 0
+    timestamps_left_out: int = 0
     nominal_ms: float = 1000.0 / _DEFAULT_FPS
     fps: float = _DEFAULT_FPS
 
@@ -158,10 +165,8 @@ class Prepared:
         return int(len(self.timestamps_ms)) if self.timestamps_ms is not None else int(self.recording.n_frames)
 
 
-def _scene(path, segmenter, *, probe: Probe | None, pixel_size_mm: float | None,
+def _scene(recording, name: str, segmenter, *, probe: Probe | None, pixel_size_mm: float | None,
            crop_size_px: int | None) -> Prepared:
-    recording = open_recording(path)
-    name = str(path)
     intrinsics = resolve_intrinsics(recording)
     indices, samples = recording.sample(SAMPLE_FRAMES)
     stage1 = build_stage1(samples, intrinsics, name)
@@ -180,32 +185,46 @@ def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, p
 
     ``segmenter`` is the segmenter's session (``models.session("segmenter", threads)``). ``probe`` is the probe a
     project cached, None to measure it; ``pixel_size_mm`` and ``crop_size_px`` the output crop, None for the
-    probe's. Warns when the timestamps and the frames differ in number.
+    probe's. The timestamps are matched to the frames first, so a recording whose timestamps stop too early
+    raises ``timestamps.TimestampCountError`` before any frame is read; warns when frames or timestamps are left
+    out.
     """
-    prepared = _scene(path, segmenter, probe=probe, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px)
-    recording = prepared.recording
+    recording = open_recording(path)
+    name = str(path)
     found, source = ts.find(recording)
-    n_total = recording.n_frames
-    aligned, added = ts.align(found, n_total)
-    dropped = max(0, int(found.size) - n_total)
-    if added:
+    n_total = int(recording.n_frames)
+    fps = rate_from_timestamps(found, ts.TIMESTAMP_UNIT) or float(recording.fps or _DEFAULT_FPS)
+    matched, frames_left_out, timestamps_left_out = ts.match(found, n_total, fps, recording=name, source=source,
+                                                             in_tarball=recording.kind == "tar")
+    if frames_left_out:
         current().warning(
-            f"{prepared.name} has {n_total} frames but {source} holds {found.size} timestamps, so the last {added} "
-            f"frames are given times one median frame interval apart. If {source} belongs to another recording or "
-            "was cut short when copied, put the recording's own full timestamp file back beside it and extract it "
-            "again.")
-    elif dropped:
+            f"{name} has {n_total} frames but {source} holds {found.size} timestamps, so "
+            f"{_last_frames(frames_left_out)} after the last timestamp {_left_out(frames_left_out)} of the "
+            "extraction. A recording usually ends this way when the camera stopped while the timestamp file was "
+            "being written; the frames before it are extracted as usual.")
+    elif timestamps_left_out:
         current().warning(
-            f"{source} holds {found.size} timestamps for the {n_total} frames of {prepared.name}, so the last "
-            f"{dropped} are not used. If {source} belongs to another recording, put the recording's own timestamp "
-            "file beside it and extract it again.")
-    prepared.timestamps_ms = aligned
+            f"{source} holds {found.size} timestamps for the {n_total} frames of {name}, so the last "
+            f"{timestamps_left_out} are not used. If {source} belongs to another recording, put the recording's own "
+            "timestamp file beside it and extract it again.")
+    prepared = _scene(recording, name, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
+                      crop_size_px=crop_size_px)
+    prepared.timestamps_ms = matched
     prepared.timestamp_source = source
-    prepared.timestamps_added = int(added)
-    prepared.timestamps_dropped = int(dropped)
-    prepared.nominal_ms = ts.nominal_interval_ms(aligned, recording.fps)
-    prepared.fps = rate_from_timestamps(aligned, ts.TIMESTAMP_UNIT) or float(recording.fps or _DEFAULT_FPS)
+    prepared.timestamp_count = int(found.size)
+    prepared.frames_left_out = int(frames_left_out)
+    prepared.timestamps_left_out = int(timestamps_left_out)
+    prepared.nominal_ms = ts.nominal_interval_ms(matched, recording.fps)
+    prepared.fps = fps
     return prepared
+
+
+def _last_frames(n: int) -> str:
+    return "the last frame" if n == 1 else f"the last {n} frames"
+
+
+def _left_out(n: int) -> str:
+    return "is left out" if n == 1 else "are left out"
 
 
 def measure_probe(path: str | os.PathLike, *, threads: int = 2) -> Probe:
@@ -213,7 +232,8 @@ def measure_probe(path: str | os.PathLike, *, threads: int = 2) -> Probe:
     its timestamps are not read."""
     with models.limit_library_threads():
         segmenter = models.session("segmenter", threads)
-        return _scene(path, segmenter, probe=None, pixel_size_mm=None, crop_size_px=None).probe
+        return _scene(open_recording(path), str(path), segmenter, probe=None, pixel_size_mm=None,
+                      crop_size_px=None).probe
 
 
 def frame_range(n_total: int, frame_trim: Sequence[int] = (0, 0), num_frames: int | None = None,
@@ -439,14 +459,13 @@ def _scalars(prepared: Prepared, columns: Columns, path: Trajectory, written: _W
 
 def _describe(record: Record, prepared: Prepared, acquisition_source, tethered: bool) -> None:
     recording = prepared.recording
-    facts = {"path": str(recording.path), "frame_count": prepared.n_frames,
+    facts = {"path": str(recording.path), "frame_count": int(recording.n_frames),
              "resolution": [int(recording.width), int(recording.height)], "frame_rate": round(prepared.fps, 6),
              "camera": prepared.intrinsics.source}
     inputs: list = [facts]
     source = Path(prepared.timestamp_source)
     if source.is_file():
-        inputs.append({"path": str(source), "timestamp_count": int(prepared.n_frames - prepared.timestamps_added
-                                                                    + prepared.timestamps_dropped)})
+        inputs.append({"path": str(source), "timestamp_count": prepared.timestamp_count})
     if acquisition_source is not None:
         inputs.append(str(acquisition_source))
     elif recording.kind != "tar" or "metadata.json" not in recording.text_files:
@@ -467,8 +486,8 @@ def _ran_with(prepared: Prepared, first: int, last: int, tethered: bool) -> dict
             "background_mode": prepared.stage1.background_mode,
             "intrinsics_source": prepared.intrinsics.source, "pixel_size_mm": float(prepared.output.pixel_size_mm),
             "crop_size_px": int(prepared.output.crop_size_px), "movie_heights_mm": list(MOVIE_HEIGHTS_MM),
-            "first_frame": int(first), "last_frame": int(last), "timestamps_added": prepared.timestamps_added,
-            "timestamps_dropped": prepared.timestamps_dropped}
+            "first_frame": int(first), "last_frame": int(last), "frames_left_out": prepared.frames_left_out,
+            "timestamps_left_out": prepared.timestamps_left_out}
 
 
 def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, record: Record | None = None,
@@ -537,7 +556,7 @@ def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem:
         gaps = int(np.count_nonzero(ts.gaps(timestamps_ms, prepared.nominal_ms)))
         overview = summary(qc, fps=prepared.fps, gaps=gaps, flips=path.flips, crop_angle=path.crop_angle,
                            smoothed_heading=path.heading, probe=prepared.probe)
-        results.write_trajectory(scalars, timestamps_ms, path.flips)
+        results.write_trajectory(scalars, timestamps_ms)
         results.write_metadata(uuid=uuid, fps=prepared.fps, acquisition=acquisition, roi=stage1.arena.mask,
                                true_depth_mm=float(stage1.arena.floor_depth_mm), frame_range=(first, last),
                                probe=asdict(prepared.probe),
