@@ -1,4 +1,5 @@
-"""``moseq2 fit-model`` and the standalone ``fit-model``, ``apply-model`` and ``count-frames``.
+"""``moseq2 fit-model``, ``moseq2 apply-model`` and the standalone ``fit-model``, ``apply-model`` and
+``count-frames``.
 
 ``moseq2 fit-model`` runs Fit model in the project in the working folder
 (``moseq2_model.project.fit_model``), the same function with the same settings
@@ -16,6 +17,14 @@ changepoints is out of date it asks whether to go ahead with the scores as they
 are, and without a terminal stops naming ``--even-if-out-of-date``
 (``moseq2_app.cli.decided``).
 
+``moseq2 apply-model`` labels new recordings with the project's model
+(``moseq2_app.apply.apply_model``, which the notebook's Apply model step calls
+too): every included recording the model labels nothing of, after computing
+the PC scores again when they are not up to date. It runs as a fit does, from
+``config.yaml``'s ``computing.apply-model`` block, with the same ``--wait`` and
+``--stop``; a fit and labelling share where each stands, so either command's
+``--stop`` stops whichever is running.
+
 ``moseq2 standalone fit-model``, ``apply-model`` and ``count-frames`` run the
 file layer (``moseq2_model.steps``) on the files named, with one set of settings
 (``--config-file``'s ``model`` section, then the options typed), reading and
@@ -31,33 +40,41 @@ from moseq2_app.cli import (EXIT_EXPECTED, common_options, decided, even_if_out_
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import described_argument, read_settings
-from moseq2_model.options import MODEL_STAGE, ApplyOptions, FitComputing, FitOptions, check_targets
+from moseq2_model.options import MODEL_STAGE, ApplyComputing, ApplyOptions, FitComputing, FitOptions, check_targets
 
 ORDER = 60
 
 #: The classes whose settings ``moseq2 fit-model`` takes: the fit's, then where it runs.
 FIT_CLASSES = (FitOptions, FitComputing)
+#: The classes whose settings ``moseq2 apply-model`` takes: labelling's, then where it runs.
+APPLY_CLASSES = (ApplyOptions, ApplyComputing)
 
 #: What ``moseq2 fit-model --wait`` says when Ctrl-C stops it following a cluster fit (W34).
 STOPPED_FOLLOWING = "Stopped following; the fit keeps running. Run `moseq2 show-status` to see where it stands."
 
 #: What ``moseq2 fit-model --stop`` says when no fit is queued or running (Claude's draft).
 NOTHING_TO_STOP = "No fit is queued or running in this project."
+#: What ``moseq2 apply-model --stop`` says when no labelling or fit is queued or running (Claude's draft).
+NOTHING_TO_STOP_LABELLING = "No labelling or fit is queued or running in this project."
+#: What ``moseq2 apply-model --wait`` says when Ctrl-C stops it following cluster labelling (Claude's draft).
+STOPPED_FOLLOWING_LABELLING = ("Stopped following; labelling keeps running. Run `moseq2 show-status` to see where it "
+                               "stands.")
 
 
-def submitted_line(job_id: str, *, follow: bool = True) -> str:
-    """What ``moseq2 fit-model`` says after submitting the fit as job ``job_id`` (W34); with ``follow`` False,
-    only that it submitted it (``--wait`` follows it next)."""
-    head = f"Submitted the fit as job {job_id}."
+def submitted_line(job_id: str, *, follow: bool = True, labelling: bool = False) -> str:
+    """What ``moseq2 fit-model`` says after submitting the fit as job ``job_id`` (W34), and ``moseq2 apply-model``
+    after submitting labelling; with ``follow`` False, only that it submitted it (``--wait`` follows it next)."""
+    what, command = ("labelling", "apply-model") if labelling else ("the fit", "fit-model")
+    head = f"Submitted {what} as job {job_id}."
     if not follow:
         return head
-    return (f"{head} Run `moseq2 show-status` to see where it stands, `moseq2 fit-model --wait` to follow it, "
-            "or `moseq2 fit-model --stop` to cancel it.")
+    return (f"{head} Run `moseq2 show-status` to see where it stands, `moseq2 {command} --wait` to follow it, "
+            f"or `moseq2 {command} --stop` to cancel it.")
 
 
 def stopped_line(run) -> str:
-    """What ``moseq2 fit-model --stop`` says after stopping the fit ``run`` (W45); labelling in its words, and
-    stopped while computing the syllables' results, in theirs (Claude's draft)."""
+    """What ``--stop`` says after stopping the fit or labelling ``run`` (W45), in its words; stopped while computing
+    the syllables' results, in theirs (Claude's draft)."""
     from moseq2_model.project import what_is_kept, where_it_ended
 
     runner = f"job {run.job_id}" if run.job_id else f"process {run.pid}"
@@ -65,15 +82,18 @@ def stopped_line(run) -> str:
     return f"Stopped {what} ({runner}) {where_it_ended(run)}; {what_is_kept(run)}."
 
 
-def interrupted_line(run) -> str:
-    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45); labelling in its words, and
-    stopped while computing the syllables' results, in theirs (Claude's draft)."""
+def interrupted_line(run, *, labelling: bool = False) -> str:
+    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45), and ``moseq2 apply-model``
+    labelling, in its words; stopped while computing the syllables' results, in theirs (Claude's draft)."""
     from moseq2_model.project import what_is_kept, where_it_ended
 
+    command = "apply-model" if labelling else "fit-model"
     if run is None:
-        return "Stopped at the round it was at; the model from before is kept. Run `moseq2 fit-model` to start again."
+        where = "the recording it was at" if labelling else "the round it was at"
+        kept = "the model is kept as it was" if labelling else "the model from before is kept"
+        return f"Stopped at {where}; {kept}. Run `moseq2 {command}` to start again."
     again = "finish them" if run.stage or run.finishing else "start again"
-    return f"Stopped {where_it_ended(run)}; {what_is_kept(run)}. Run `moseq2 fit-model` to {again}."
+    return f"Stopped {where_it_ended(run)}; {what_is_kept(run)}. Run `moseq2 {command}` to {again}."
 
 
 # ------------------------------------------------------------------------------- in a project
@@ -106,9 +126,6 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     where the fit stands. When Scores and changepoints is out of date, it asks whether to go ahead with the scores
     as they are; without a terminal it stops, unless --even-if-out-of-date is given. When the model is up to date
     and only the syllables' results are unfinished (a fit stopped while computing them), it computes only them.
-
-    When `moseq2 setup --trained-model` names a model fitted before, it labels every included recording with
-    that model into models/model.p instead of fitting one.
     """
     from moseq2_model import project as model
     from moseq2_viz.syllable_results import compute
@@ -139,6 +156,61 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
             return model.follow(project, reporter=reporter)
         except KeyboardInterrupt:
             click.echo(STOPPED_FOLLOWING, file=capture.terminal())
+            raise click.exceptions.Exit(EXIT_EXPECTED) from None
+
+    run_step(work, quiet=quiet, debug=debug)
+
+
+@click.command("apply-model", short_help="Label new recordings with the project's model.")
+@settings_flags(*APPLY_CLASSES)
+@click.option("--wait", is_flag=True, default=False,
+              help="On a cluster, follow labelling until it ends, recording by recording; with labelling already "
+                   "queued or running, follow that.")
+@click.option("--stop", "stop_labelling", is_flag=True, default=False,
+              help="Stop the project's labelling or fit when it is queued or running, instead of labelling; the "
+                   "model is kept as it was.")
+@common_options
+@click.pass_context
+def apply_model(ctx, wait, stop_labelling, quiet, debug, **_):
+    """Label new recordings with the project's model, so Analysis takes them in.
+
+    Run it in the project folder, after Fit model and after extracting the new recordings. It labels every
+    included recording the model labels nothing of yet with models/model.p, using the project's PCA, and adds the
+    labels to the model. When the PC scores are not up to date (a recording extracted since they were computed),
+    it computes them again first, with the project's PCA as it is. Settings typed as options are saved to the
+    project first; where it runs is the project's computing settings for apply-model.
+
+    On a cluster labelling is one job, and the command returns once it is submitted. Run `moseq2 show-status` to
+    see where it stands. To label recordings with a model from another project, use
+    `moseq2 standalone apply-model`.
+    """
+    from moseq2_app import apply
+    from moseq2_model import project as model
+
+    settings = typed_settings(ctx, APPLY_CLASSES)
+
+    def work(reporter):
+        project = project_here("apply-model")
+        if stop_labelling:
+            run = model.stop(project)
+            reporter.status(stopped_line(run) if run is not None else NOTHING_TO_STOP_LABELLING)
+            return run
+        running = model.fit_run(project)
+        if not (wait and running is not None and running.live and running.labelling):
+            try:
+                run = apply.apply_model(project, settings=settings, reporter=reporter)
+            except KeyboardInterrupt:
+                click.echo(interrupted_line(model.fit_run(project), labelling=True), file=capture.terminal())
+                raise click.exceptions.Exit(EXIT_EXPECTED) from None
+            if run is None or run.job_id is None:
+                return run
+            reporter.status(submitted_line(run.job_id, follow=not wait, labelling=True))
+            if not wait:
+                return run
+        try:
+            return model.follow(project, reporter=reporter)
+        except KeyboardInterrupt:
+            click.echo(STOPPED_FOLLOWING_LABELLING, file=capture.terminal())
             raise click.exceptions.Exit(EXIT_EXPECTED) from None
 
     run_step(work, quiet=quiet, debug=debug)
@@ -247,7 +319,8 @@ def standalone_apply_model(ctx, model_file, scores_file, output_file, config_fil
     """Label every recording in SCORES (the PC scores) with the syllables of MODEL, and write the labels to
     --output-file.
 
-    The settings are --config-file's, then the options typed. No project file is read or written.
+    The settings are --config-file's, then the options typed. No project file is read or written, so MODEL can be
+    any project's model; in a project, `moseq2 apply-model` labels its new recordings with its own model.
     """
     from moseq2_model import steps
 
@@ -277,6 +350,6 @@ def count_frames(ctx, scores_file, var_name, quiet, debug, **_):
     run_step(work, quiet=quiet, debug=debug)
 
 
-STEPS = (fit_model,)
+STEPS = (fit_model, apply_model)
 STANDALONE = (standalone_fit_model, standalone_apply_model, count_frames)
 HIDDEN = ()

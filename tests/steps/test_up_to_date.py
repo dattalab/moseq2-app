@@ -273,7 +273,8 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
         "extract": ("current", "4 extracted.", None),
         "train-pca": trained,
         "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.", None),
-        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out).",
+        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out until Apply model "
+                               "labels it or the model is fitted again).",
                       f"Scores and changepoints is out of date: {scores_reason}."),
     })
 
@@ -281,8 +282,9 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
     _check(_rows(chain), {
         "train-pca": trained,
         "scores-and-changepoints": ("current", "Up to date: computed for all 4 included recordings, {T}.", None),
-        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out); Scores and "
-                               "changepoints ran again since the model was fitted ({T}).", None),
+        "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out until Apply model "
+                               "labels it or the model is fitted again); Scores and changepoints ran again since the "
+                               "model was fitted ({T}).", None),
     })
 
     model.fit_model(chain, reporter=CollectingReporter())
@@ -301,7 +303,8 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
 def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
     """An included recording with no extraction is an input missing: the PCA steps wait, with no question."""
     _add_session(chain, extracted=False)
-    waiting = "Waiting for Extract: 1 recording hasn't finished extracting."
+    waiting = ("Waiting for Extract: 1 recording hasn't finished extracting. To go on without it, untick it in "
+               "Setup's recording list (or `moseq2 setup --exclude`).")
     _check(_rows(chain), {
         "train-pca": ("blocked", waiting, None),
         "scores-and-changepoints": ("blocked", waiting, None),
@@ -389,21 +392,6 @@ def test_a_step_whose_input_is_missing_waits_and_refuses_without_asking(chain):
                               "changepoints step), or give the scores file it wrote.")
     with pytest.raises(InputError, match="Analysis needs"):
         analysis.analyze(chain, reporter=CollectingReporter())
-
-
-def test_labelling_with_a_model_that_is_gone_waits_and_refuses_without_asking(chain):
-    from moseq2_common.errors import ExpectedError
-    from moseq2_common.yaml import write_config
-    from moseq2_model import project as model
-
-    gone = Path(chain.folder).parent / "elsewhere" / "models" / "model.p"
-    config = read_yaml(str(chain.config_file))
-    config["trained_model"] = str(gone)
-    write_config(config, str(chain.config_file))
-    _check(_rows(chain), {"fit-model": (
-        "blocked", f"Waiting for Setup: it names the model at {gone}, and there is no file there.", None)})
-    with pytest.raises(ExpectedError, match="and there is no file there"):
-        model.fit_model(chain, reporter=CollectingReporter())
 
 
 def test_fit_model_running_says_how_far_it_has_got(chain):

@@ -41,13 +41,9 @@ it again, so the results, the settings and the later steps' status follow.
 A GUI opened while a fit is queued or running follows it, wherever it was
 started; one opened after the latest fit died (killed for memory, a cluster
 job that failed) shows why in its problem panel, with the fix (W46, W12 to
-W14).
-
-When Setup names a model fitted before (``moseq2_common.trained``), the step
-labels the included recordings with that model instead of fitting one
-(``mode`` ``trained``): "The model" names it in place of the target, "More
-settings" is not shown, and the button, "Label recordings", starts the same
-``moseq2_model.project.start``, which then labels them, counted by recording.
+W14). Labelling new recordings with the model (``moseq2_app.notebook.apply``)
+runs as a fit does: a GUI opened while it is queued or running follows it in
+its words, and leaves how it failed to the Apply model step.
 """
 
 from __future__ import annotations
@@ -57,8 +53,6 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
-import traitlets
-
 from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
 from moseq2_common import capture
 from moseq2_common.clock import time_of_day
@@ -66,25 +60,18 @@ from moseq2_common.computing import available_cores
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
-from moseq2_common.trained import trained
 from moseq2_model.options import MEDIAN, MODEL_STAGE, FitComputing, FitOptions
 
 __all__ = ["FitWidget", "fit_model"]
 
 #: The settings each section shows: the model's, where it runs, then the folded ones.
 THE_MODEL = ("target_duration",)
-WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time", "gpus")
+WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 MORE_SETTINGS = ("num_iter", "robust")
 
 #: What "Where it runs" says under its title (W44).
 RUNS_APART = ("Fitting runs apart from this notebook: closing it or restarting its kernel leaves the fit running, "
               "and this step picks it up again when you run the cell.")
-#: W44 when the step labels the recordings with a model fitted before, and what "The model" says then (Claude's
-#: drafts).
-LABELS_APART = ("Labelling runs apart from this notebook: closing it or restarting its kernel leaves it running, and "
-                "this step picks it up again when you run the cell.")
-LABELS_WITH = ("Setup names a model fitted before, so this step labels every included recording with it: {model}, "
-               "from {project}.")
 
 #: The target syllable length's two choices: the changepoints' median, or a length set on the page (Claude's
 #: drafts).
@@ -93,6 +80,9 @@ TARGET_CHOICES = ((MEDIAN, "The changepoints' median"), ("own", "A length you se
 #: The choices of a cluster fit's time per job: from the frames and rounds (``auto``), or hours (Claude's drafts).
 WALL_TIMES = (("auto", "From the recordings and rounds"), (2, "2 hours"), (6, "6 hours"), (12, "12 hours"),
               (24, "24 hours"), (48, "48 hours"))
+
+#: What the panel says of the model once labelling is stopped (Claude's draft).
+STOPPED_LABELLING = "The model is kept as it was, with no labels added."
 
 #: Where a run happens, as the ``run`` trait says it.
 CLUSTER = "the cluster"
@@ -143,9 +133,6 @@ class FitWidget(RunningStep):
 
     STEP = "fit-model"
     PHASE = "modeling"
-    #: ``trained`` when Setup names a model fitted before, which the step labels the recordings with; else
-    #: ``learn``.
-    mode = traitlets.Unicode("learn").tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "fit.js")
 
     def __init__(self, project: Project | None = None):
@@ -197,13 +184,6 @@ class FitWidget(RunningStep):
                 field.update(max=cores, unit=f"of {cores}")
             if field["key"] == "wall_time":
                 field["choices"] = _time_choices(saved.get("wall_time"))
-        named = trained(self.project)
-        self.mode = "learn" if named is None else "trained"
-        if named is not None:
-            note = LABELS_WITH.format(model=named.model, project=named.project)
-            saved = {key: value for key, value in saved.items() if key in WHERE_IT_RUNS}
-            return saved, [{"title": "The model", "note": note, "fields": []},
-                           {"title": "Where it runs", "note": LABELS_APART, "fields": where}]
         more = gui_fields(FitOptions, MORE_SETTINGS, saved)
         sections = [
             {"title": "The model", "fields": [target]},
@@ -229,13 +209,18 @@ class FitWidget(RunningStep):
         self.results = model.fit_results(self.project)
         self._pick_up(fit)
 
+    def _shows(self, fit) -> bool:
+        """Whether this GUI picks up ``fit`` when it opens (``_pick_up``): a fit, or labelling while it is queued or
+        running."""
+        return not fit.labelling or fit.live
+
     def _pick_up(self, fit) -> None:
         """When nothing has run in this GUI yet, show the project's latest fit, ``fit``: while it is queued or
         running, as a run going on; when it died, as a run that failed, with why in the problem panel."""
         with self._lock:
             if self.run.get("state") != "idle" or not self._finished.is_set():
                 return
-        if fit is None or not (fit.live or fit.state == "failed"):
+        if fit is None or not (fit.live or fit.state == "failed") or not self._shows(fit):
             return
         with self._lock:
             if self.run.get("state") != "idle":
@@ -318,8 +303,8 @@ class FitWidget(RunningStep):
         _state.changed(self.project)
 
     def _stopped(self, fit) -> ExpectedError:
-        """W45: what the panel says once the fit ``fit`` is stopped; stopped while computing the syllables' results,
-        that the model is kept with the results finished (Claude's draft)."""
+        """W45: what the panel says once the fit ``fit``, or labelling, is stopped; stopped while computing the
+        syllables' results, that the model is kept with the results finished (Claude's draft)."""
         from moseq2_model import project as model
 
         words = fit.words
@@ -327,8 +312,12 @@ class FitWidget(RunningStep):
             return ExpectedError(f"Stopped at {time_of_day(datetime.now())}, {model.where_it_ended(fit)}. "
                                  f"{model.what_is_kept(fit).capitalize()}.",
                                  fix=f"press {words.button} to finish the syllables' results.")
-        kept = ("The model from before is kept." if (Path(self.project.folder) / model.MODEL_FILE).is_file()
-                else "There was no model before.")
+        if fit.labelling:
+            kept = STOPPED_LABELLING
+        elif (Path(self.project.folder) / model.MODEL_FILE).is_file():
+            kept = "The model from before is kept."
+        else:
+            kept = "There was no model before."
         return ExpectedError(f"Stopped at {time_of_day(datetime.now())}, at {words.unit} {fit.done or 0} of "
                              f"{fit.total}. {kept}", fix=f"press {words.button} to start again.")
 

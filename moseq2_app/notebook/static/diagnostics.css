@@ -1,0 +1,90 @@
+/* Extraction diagnostics: the picking dots, the timeline with its strip of the whole recording, and the clips
+   that play in step. Shared pieces (cards, strips, switches, buttons) are kit.css's. */
+
+.m2-diagnostics { position: relative; }
+
+/* A section title with something at its right, such as the Export button. */
+.m2-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: 0 0 2px 0; }
+.m2-section-head .m2-section-title { margin-bottom: 0; }
+.m2-section-head .m2-export-wrap { margin-top: 12px; }
+
+/* Flagged cards: the switch apart, at the right of the name; the Show button under the reasons. */
+.m2-card-actions { display: flex; gap: 8px; margin: 6px 0 0 -12px; }
+
+/* The tooltip for the dots and the timeline: values first, in the ink colour, names after. */
+.m2-tip {
+  position: absolute; z-index: 5; pointer-events: none; min-width: 140px; max-width: 320px;
+  padding: 7px 10px; border-radius: 6px; border: 1px solid var(--m2-rule-strong);
+  background: var(--m2-raised); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18); font-size: 12.5px; line-height: 1.45;
+}
+.m2-tip[hidden] { display: none; }
+.m2-tip-head { font-size: 12px; color: var(--m2-soft); margin-bottom: 2px; }
+.m2-tip-head b { color: var(--m2-ink); }
+.m2-tip-row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.m2-tip-key { display: inline-block; width: 14px; border-top: 3px solid; border-radius: 2px; }
+.m2-tip-value { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--m2-ink); }
+.m2-tip-name { color: var(--m2-soft); overflow: hidden; text-overflow: ellipsis; }
+
+/* The dots: a picked recording's dot in its colour, ringed with the surface; a ring where the pointer is. */
+.m2-dot-pick { stroke: var(--m2-surface); stroke-width: 2; }
+.m2-dot-flag-ring { fill: none; stroke: var(--m2-warn); stroke-width: 2.5; }
+.m2-dot-ring { fill: none; stroke: var(--m2-ink); stroke-width: 1.5; pointer-events: none; }
+.m2-hit, .m2-tl-hit, .m2-tl-strip-hit { fill: transparent; }
+.m2-tl-hit { cursor: crosshair; touch-action: none; }
+.m2-tl-strip-hit { touch-action: none; }
+
+/* Above the timeline: the measure menu, then the recordings followed and the band, as the legend. */
+.m2-timeline-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 8px 0; }
+.m2-field-label { font-size: 13px; font-weight: 600; }
+.m2-select-small { height: 32px; min-width: 0; font-size: 13px; }
+.m2-legend.m2-picked { align-items: center; color: var(--m2-ink); margin: 8px 0 6px 0; }
+.m2-pick { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.m2-pick-key { display: inline-block; width: 18px; border-top: 3px solid; border-radius: 2px; }
+.m2-pick-remove {
+  font: inherit; font-size: 15px; line-height: 1; width: 24px; height: 24px; padding: 0; border-radius: 999px;
+  border: 1px solid transparent; background: none; color: var(--m2-soft); cursor: pointer;
+}
+.m2-pick-remove:hover { color: var(--m2-ink); background: var(--m2-wash); border-color: var(--m2-rule); }
+.m2-pick-remove:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--m2-navy-ring); }
+.m2-band-item { display: inline-flex; align-items: center; gap: 7px; color: var(--m2-soft); }
+.m2-band-key { display: inline-block; width: 18px; height: 10px; border-radius: 2px; background: var(--m2-soft); opacity: 0.16; }
+
+/* The timeline. */
+.m2-timeline { max-width: 860px; }
+.m2-tl-chart, .m2-tl-strip { width: 100%; height: auto; display: block; overflow: visible; user-select: none; }
+.m2-tl-band { fill: var(--m2-soft); fill-opacity: 0.16; }
+.m2-tl-axis { stroke: var(--m2-rule-strong); stroke-width: 1; }
+.m2-tl-trace { fill: none; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.m2-tl-trace.dense { stroke-width: 1; }
+.m2-tl-span { fill: var(--m2-ink); fill-opacity: 0.08; stroke: var(--m2-ink); stroke-opacity: 0.5; stroke-width: 1; pointer-events: none; }
+.m2-tl-playhead { stroke: var(--m2-ink); stroke-width: 1.5; pointer-events: none; }
+.m2-tl-cross { stroke: var(--m2-soft); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.m2-tl-strip { margin-top: 2px; }
+.m2-tl-strip-back { fill: var(--m2-wash); }
+.m2-tl-strip-trace { fill: none; stroke-width: 1; opacity: 0.85; }
+.m2-tl-outside { fill: var(--m2-soft); fill-opacity: 0.2; pointer-events: none; }
+.m2-tl-window { fill: none; stroke: var(--m2-navy); stroke-width: 1.5; pointer-events: none; }
+.m2-tl-handle { fill: var(--m2-navy); pointer-events: none; }
+.m2-tl-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: 2px 0 0 60px; font-size: 12.5px; color: var(--m2-soft); }
+.m2-tl-hint { font-size: 12.5px; color: var(--m2-soft); margin: 6px 0 12px 0; max-width: 660px; }
+
+/* Watching a stretch: one set of controls, then a clip per recording followed. */
+.m2-playbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 12px 0; }
+.m2-play { min-width: 76px; }
+.m2-scrub { flex: 1 1 220px; max-width: 360px; width: auto; }
+.m2-play-time { font-size: 12.5px; color: var(--m2-soft); font-variant-numeric: tabular-nums; min-width: 230px; }
+.m2-clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; margin: 0 0 14px 0; }
+.m2-clip { border: 1px solid var(--m2-rule); border-radius: 8px; padding: 8px 10px 10px 10px; background: var(--m2-raised); min-width: 0; }
+.m2-clip.off { opacity: 0.75; }
+.m2-clip.off .m2-card-name { text-decoration: line-through; }
+.m2-clip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.m2-clip-head .m2-card-name { overflow: hidden; text-overflow: ellipsis; }
+.m2-clip-video { display: block; width: 100%; max-width: 646px; aspect-ratio: 646 / 320; border-radius: 6px; background: #000; }
+.m2-clip-wait {
+  display: flex; align-items: center; justify-content: center; gap: 10px; aspect-ratio: 646 / 320; max-width: 646px;
+  border-radius: 6px; border: 1.5px dashed var(--m2-rule-strong); color: var(--m2-soft); font-size: 13px; padding: 0 16px; text-align: center;
+}
+.m2-clip-wait.warn { border-color: var(--m2-warn-edge); background: var(--m2-warn-tint); color: var(--m2-ink); }
+.m2-clip-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 8px; }
+.m2-clip-foot .m2-button.quiet { height: 30px; padding: 0 8px; margin-left: -8px; }
+.m2-clip-foot > :last-child { margin-left: auto; }

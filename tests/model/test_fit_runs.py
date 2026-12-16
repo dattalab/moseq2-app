@@ -187,7 +187,7 @@ def test_on_slurm_one_job_is_submitted_with_the_fit_block(project, fake_slurm):
     assert job["model"]["num_iter"] == 3
     keys = sorted(load(project).sessions)
     assert job["job"]["project"] == str(Path(project.folder).absolute())
-    assert (job["job"]["step"], job["job"]["sessions"], job["job"]["gpus"]) == ("fit-model", keys, 0)
+    assert (job["job"]["step"], job["job"]["sessions"]) == ("fit-model", keys) and "gpus" not in job["job"]
     assert job["job"]["uuids"] == {key: session.uuid for key, session in load(project).sessions.items()}
     assert job["job"]["groups"] == {key: "default" for key in keys}
     assert job["job"]["target_frames"] == pytest.approx(job["job"]["target_duration"] * 30)
@@ -222,21 +222,6 @@ def test_a_rerun_while_the_job_runs_submits_nothing(project, fake_slurm):
 
     assert fake_slurm.calls("scancel") == [[run.job_id]]
     assert model.fit_run(project).state == "stopped"
-
-
-def test_gpus_add_a_gres_request(project, fake_slurm):
-    from moseq2_model import project as model
-
-    fake_slurm.hold()
-    set_computing(project, "fit-model", cluster_type="slurm")
-
-    model.fit_model(project, even_if_out_of_date=True, settings={"gpus": 1, "memory": "32GB"},
-                    reporter=CollectingReporter())
-
-    words = fake_slurm.calls("sbatch")[0]
-    assert words[words.index("-t") + 2:words.index("--wrap")] == ["--gres=gpu:1"]
-    assert "--mem=32GB" in words
-    assert _fit_job(project)["job"]["gpus"] == 1
 
 
 def test_a_fit_that_goes_nan_stops_and_keeps_the_previous_model(project, monkeypatch):

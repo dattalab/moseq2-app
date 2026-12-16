@@ -5,8 +5,9 @@ Extraction diagnostics GUI (``moseq2_app.notebook.diagnostics``) and
 ``moseq2 check-extractions`` both call it. It compares every session the
 project lists in ``moseq2-project.yaml``, those left out by ``exclude`` too, so
 a recording left out still shows how it compares. Since the comparison needs
-every recording, it first stops (``UnfinishedExtractionsError``) when a session
-that is not left out has no extraction yet. A run holds the step's lock
+every included recording, it first stops (``UnfinishedExtractionsError``, W25)
+when a session that is not left out has no extraction yet, saying both ways on:
+finish extracting it, or leave it out in Setup. A run holds the step's lock
 (``moseq2_common.project.step_lock``), so two at once in one project are
 refused. Asked to reuse what it saved (the GUI, which reads it on opening and
 whenever another GUI saves), it returns the last run's result without comparing
@@ -14,7 +15,8 @@ or writing anything while that result is up to date, as the judgement of whether
 each step's output is up to date finds it (``moseq2_common.up_to_date``, which
 reads the step as ``DECLARED_STEPS`` declares it): made from the extractions
 there are now, each unchanged since, covering every recording the project
-lists, with the ``mouse_threshold`` set now and every file it wrote there.
+lists, with the ``mouse_threshold`` set now and every file it wrote there, its
+exports included.
 
 The tests are in ``moseq2_app.roi.validation``: an outlier
 test across the recordings' mean scalars, and for each recording the share of
@@ -33,11 +35,29 @@ It writes into ``_diagnostics/`` in the project:
   record beside them (``moseq2_common.figures.save_figure``);
 - ``flagged.yaml``: each recording's numbers, and the reasons and clip of each
   one flagged, with the run's record as ``flagged.record.yaml``;
-- ``clips/``: a clip of each flagged recording's extraction movie
-  (``results.mp4``), its middle 20 seconds or the whole movie when it is
-  shorter, H.264 in 4:2:0 with its index first so a browser plays it, each with
-  its record. A clip whose movie is unchanged since it was cut is kept; the
-  clip of a recording no longer flagged is removed.
+- ``clips/``: a clip of each flagged recording's extraction (``write_clip``),
+  its middle 20 seconds or all of it when it is shorter, each with its record.
+  A clip whose extraction is unchanged since it was cut is kept; the clip of a
+  recording no longer flagged is removed.
+
+and its exports (``moseq2_common.exports``) into ``exports/check-extractions/``:
+``recordings.csv`` (each recording's mean of each measure the chart compares,
+and whether it was flagged), ``reasons.csv`` (one row per reason a recording
+was flagged), ``typical ranges.csv`` (each per-frame measure's middle 90% over
+every frame of every recording, ``typical_range``) and, for each recording,
+``frames <recording>.csv``: every per-frame measure (``FRAME_MEASURES``) at
+every frame, the numbers the GUI's timeline draws.
+
+A clip (``write_clip``) shows a stretch of one recording's extraction in two
+panels side by side and in step: on the left each frame of its extraction movie
+(``results.mp4``) as extraction drew it, the whole arena with the cropped mouse
+small in its corner; on the right the cropped mouse the extraction saved
+(``results.h5``'s ``frames``), turned to face the same way in every frame,
+enlarged, in the movie's colours. That is what the steps after extraction use.
+It is H.264 in 4:2:0 with its index first and an even width and height, so a
+browser plays it. The GUI asks for clips of any stretch of any recording, at
+most ``LONGEST_STRETCH`` seconds long; they are written to a temporary file and
+sent to the page, never kept in the project.
 
 The step lives in moseq2-app, beside the tests it runs, because they need
 scikit-learn, which moseq2-extract does not depend on.
@@ -46,8 +66,9 @@ scikit-learn, which moseq2-extract does not depend on.
 from __future__ import annotations
 
 import math
+import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
@@ -55,12 +76,14 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 
 from moseq2_common.bookkeeping import SESSION_FILE, load, relative_path, resolve_path, sessions_folder
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.project import Project, read_exclude, step_lock
 from moseq2_common.report import Reporter, reporting
 
-__all__ = ["CLIP_SECONDS", "FOLDER", "MEASURES", "STEP", "Diagnostics", "Flagged", "UnfinishedExtractionsError",
-           "check_extractions", "reasons"]
+__all__ = ["CLIP_SECONDS", "FOLDER", "FRAME_MEASURES", "LONGEST_STRETCH", "MEASURES", "STEP", "ClipStopped",
+           "Diagnostics", "FrameSeries", "Flagged", "UnfinishedExtractionsError", "check_extractions",
+           "export_paths", "extraction_files", "frame_series", "measure_behind", "reasons", "typical_range",
+           "write_clip"]
 
 #: The step, as records name it.
 STEP = "check-extractions"
@@ -72,8 +95,21 @@ FIGURE = "how_recordings_compare"
 FLAGGED_FILE = "flagged.yaml"
 #: The folder of the clips, in ``FOLDER``.
 CLIPS = "clips"
-#: How long a clip is, in seconds.
+#: How long a flagged recording's saved clip is, in seconds.
 CLIP_SECONDS = 20
+#: The longest stretch a clip the GUI asks for may cover, in seconds: four recordings' clips of it take about
+#: 15 s to make on a shared cluster node, and about 0.8 MB each to send to the page.
+LONGEST_STRETCH = 30
+#: A clip's height in pixels: the whole frame is scaled to it, and the cropped mouse enlarged to a square of it.
+CLIP_HEIGHT = 320
+#: The gap between a clip's two panels, in pixels.
+CLIP_GAP = 4
+#: What a clip's record says it shows, so a clip cut another way is cut again.
+_CLIP_OPTIONS = {"seconds": CLIP_SECONDS, "panels": ["movie", "cropped mouse"], "height": CLIP_HEIGHT}
+#: The step's exports (``moseq2_common.exports``): each recording's means and whether it was flagged, the reasons,
+#: each per-frame measure's typical range, and each recording's per-frame measures (``frames <recording>``).
+EXPORT_RECORDINGS, EXPORT_REASONS, EXPORT_RANGES, EXPORT_FRAMES = ("recordings", "reasons", "typical ranges",
+                                                                   "frames {name}")
 
 #: The measures the recordings are compared on: each scalar, how it is shown, and how a recording that stands
 #: out on it is described. Speed is a scalar in mm per frame, shown per second.
@@ -87,6 +123,28 @@ MEASURES: tuple[dict, ...] = (
     {"key": "velocity_2d_mm", "label": "Speed", "unit": "mm/s", "per_second": True,
      "high": "Moves faster", "low": "Moves slower"},
 )
+
+#: The per-frame measures the GUI's timeline offers, in its menu's order, and the exports hold: every measure the
+#: outlier test reads (the four the chart compares, and width and speed counting up and down), then how fast the
+#: mouse turns, where it is, and the time between frames, which show a lost mouse, a head-and-tail flip and dropped
+#: frames. ``source`` is the extraction's scalar each is read from; ``per_second`` turns a value per frame into one
+#: per second; ``turning`` is the change in the mouse's heading (``angle``) since the frame before, the shorter way
+#: round, in degrees per second, and ``frame_gap`` the time since the frame before, from the timestamps. The first
+#: frame has neither.
+FRAME_MEASURES: tuple[dict, ...] = (
+    {"key": "area_mm", "label": "Mouse area", "unit": "mm²"},
+    {"key": "length_mm", "label": "Mouse length", "unit": "mm"},
+    {"key": "width_mm", "label": "Mouse width", "unit": "mm"},
+    {"key": "height_ave_mm", "label": "Mouse height", "unit": "mm"},
+    {"key": "velocity_2d_mm", "label": "Speed", "unit": "mm/s", "per_second": True},
+    {"key": "velocity_3d_mm", "label": "Speed, counting up and down", "unit": "mm/s", "per_second": True},
+    {"key": "turning", "label": "Turning speed", "unit": "°/s"},
+    {"key": "centroid_x_mm", "label": "Position, left to right", "unit": "mm"},
+    {"key": "centroid_y_mm", "label": "Position, top to bottom", "unit": "mm"},
+    {"key": "frame_gap", "label": "Time between frames", "unit": "ms"},
+)
+#: The share of every recording's frames the timeline's typical range leaves below it and above it.
+TYPICAL_TAILS = (5, 95)
 
 #: The reasons that are a share of a recording's frames, in the order they are given: the flag
 #: ``moseq2_app.roi.validation`` sets, and its sentence (W24).
@@ -125,18 +183,33 @@ class Diagnostics:
     flagged_file: Path
 
 
+#: W25's fix, for one recording and for several, in the notebook and on the command line (Claude's drafts, from the
+#: walkthrough note's, for John).
+UNFINISHED_FIX = {
+    "one": ("wait for Extract to finish, or run it again if it failed. To leave the recording out instead, untick it "
+            "in Setup's recording list (the setup() cell). Then run this cell again."),
+    "many": ("wait for Extract to finish, or run it again for any that failed. To leave them out instead, untick them "
+             "in Setup's recording list (the setup() cell). Then run this cell again."),
+}
+UNFINISHED_COMMAND_LINE_FIX = {
+    "one": ("wait for `moseq2 extract` to finish, or run it again if it failed. To leave the recording out instead, "
+            "run `moseq2 setup --exclude RECORDING`. Then run `moseq2 check-extractions` again."),
+    "many": ("wait for `moseq2 extract` to finish, or run it again for any that failed. To leave them out instead, "
+             "run `moseq2 setup --exclude RECORDING` for each. Then run `moseq2 check-extractions` again."),
+}
+
+
 class UnfinishedExtractionsError(ExpectedError):
-    """Diagnostics compares every recording, and some have no extraction yet (W25)."""
+    """Diagnostics compares every included recording, and some have no extraction yet (W25): the fix names both
+    ways on, and more than two recordings are listed after it, one per line."""
 
     def __init__(self, keys: Sequence[str]):
         self.keys = list(keys)
-        n = len(self.keys)
+        many = "one" if len(self.keys) == 1 else "many"
         super().__init__(
-            f"Diagnostics compares every recording, and {n} {'hasn' if n == 1 else 'haven'}'t finished extracting: "
-            f"{', '.join(self.keys)}.",
-            fix="wait for Extract to finish, or run it again for the ones that failed, then run this cell again.",
-            command_line_fix="wait for `moseq2 extract` to finish, or run it again for the ones that failed, then "
-                             "run `moseq2 check-extractions` again.")
+            f"Diagnostics compares every included recording, and {in_sentence(self.keys)} "
+            f"{'hasn' if many == 'one' else 'haven'}'t finished extracting.",
+            fix=UNFINISHED_FIX[many], command_line_fix=UNFINISHED_COMMAND_LINE_FIX[many], items=self.keys)
 
 
 # ------------------------------------------------------------------ the reasons
@@ -169,6 +242,26 @@ def reasons(flags: Mapping, *, standing_out: str | None = None, higher: bool = T
     if no_mouse:
         found.append(NO_MOUSE)
     return found
+
+
+#: The per-frame measure that shows each share reason (``_SHARES``) along a recording: dropped frames as gaps
+#: between frames, a missing or very small mouse and unmeasured frames in its area, a still mouse in its speed.
+_SHARE_MEASURES = {"dropped_frames": "frame_gap", "missing": "area_mm", "stationary": "velocity_2d_mm",
+                   "size_anomaly": "area_mm", "corrupted": "area_mm"}
+
+
+def measure_behind(reason: str) -> str | None:
+    """The per-frame measure (a key of ``FRAME_MEASURES``) along which ``reason``, a sentence of ``reasons``, shows:
+    the measure a recording stands out on, or the one each share of its frames is counted on; its height for one
+    whose first frames hold no mouse; None for a sentence ``reasons`` does not write."""
+    for measure in MEASURES:
+        if reason.startswith((f"{measure['high']} ", f"{measure['low']} ")):
+            return measure["key"]
+    for name, sentence in _SHARES:
+        head, _, tail = sentence.partition("{}")
+        if reason.startswith(head) and reason.endswith(tail):
+            return _SHARE_MEASURES[name]
+    return "height_ave_mm" if reason == NO_MOUSE else None
 
 
 def _standing_out(values: Mapping[str, Mapping[str, float]], key: str) -> tuple[str, bool]:
@@ -219,6 +312,12 @@ def _options(project: Project):
     config = (read_settings(project.config_file, DiagnosticsOptions, stage_classes=EXTRACT_STAGE)
               if Path(project.config_file).is_file() else {})
     return DiagnosticsOptions.resolve(config)
+
+
+def extraction_files(project: Project) -> dict[str, Path]:
+    """The extraction (``results.h5``) of each recording ``check_extractions`` compares, by session key in order;
+    W25 (``UnfinishedExtractionsError``) when a session that is not left out has none, or none has one."""
+    return _extractions(project)[1]
 
 
 def _extractions(project: Project):
@@ -274,10 +373,11 @@ def _check(project: Project, settings: Mapping | None) -> Diagnostics:
 
     folder = Path(project.folder) / FOLDER
     run = _start_record(project, opts, list(extracted.values()))
-    clips = _clips(project, run, {key: extracted[key].with_suffix(".mp4") for key, _ in found},
+    clips = _clips(project, {key: extracted[key] for key, _ in found},
                    {key: bookkeeping.sessions[key].folder for key, _ in found})
     flagged = [Flagged(key=key, reasons=why, clip=clips.get(key)) for key, why in found]
     figure, flagged_file = _save(project, run, folder, values, flagged)
+    _write_exports(project, extracted, values, flagged)
     return Diagnostics(values=values, flagged=flagged, figure=figure, flagged_file=flagged_file)
 
 
@@ -333,7 +433,8 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
 
     return Output(
         path=flagged, noun="the comparison", since="the recordings were compared", record=record,
-        files=[folder / f"{FIGURE}.png", folder / f"{FIGURE}.pdf", *clips], whose="Extraction diagnostics' settings",
+        files=[folder / f"{FIGURE}.png", folder / f"{FIGURE}.pdf", *clips, *export_paths(project, recordings)],
+        whose="Extraction diagnostics' settings",
         inputs=[Input(h5, "extract", "{keys} {was} extracted again",
                       gone=f"the extraction of {walk.label(key)} is gone", key=key)
                 for key, h5 in extracted.items() if key in recordings],
@@ -428,19 +529,19 @@ def _start_record(project: Project, opts, inputs: Sequence[Path]):
 # ------------------------------------------------------------------ the clips
 
 
-def _clips(project: Project, run, movies: Mapping[str, Path], folders: Mapping[str, str]) -> dict[str, Path]:
-    """A clip of each of ``movies`` that exists, named after its session's folder, in ``_diagnostics/clips``;
-    every other file there is removed."""
+def _clips(project: Project, h5s: Mapping[str, Path], folders: Mapping[str, str]) -> dict[str, Path]:
+    """A clip of each of the extractions ``h5s`` whose movie exists, named after its session's folder, in
+    ``_diagnostics/clips``; every other file there is removed."""
     folder = Path(project.folder) / FOLDER / CLIPS
     clips, names = {}, set()
-    for key, movie in movies.items():
-        if not movie.is_file():
+    for key, h5 in h5s.items():
+        if not h5.with_suffix(".mp4").is_file():
             continue
         name = PurePosixPath(folders[key]).name
         while name in names:
             name = f"{name}_"
         names.add(name)
-        clips[key] = _clip(project, movie, folder / f"{name}.mp4")
+        clips[key] = _clip(project, h5, folder / f"{name}.mp4")
     if folder.is_dir():
         kept = {clip.stem for clip in clips.values()}
         for path in folder.iterdir():
@@ -449,67 +550,304 @@ def _clips(project: Project, run, movies: Mapping[str, Path], folders: Mapping[s
     return clips
 
 
-def _clip(project: Project, movie: Path, clip: Path) -> Path:
-    """``clip``, cut from ``movie`` unless it already was and the movie is unchanged since; its record beside it."""
+def _clip(project: Project, h5: Path, clip: Path) -> Path:
+    """``clip``, cut from the extraction ``h5`` unless it already was, the same way, from that extraction and its
+    movie as they are now; its record beside it."""
     from moseq2_common.records import read_record, start_record, unchanged, write_sidecar
 
+    movie = h5.with_suffix(".mp4")
     if clip.is_file():
         try:
-            if unchanged(read_record(clip)["inputs"][0], movie):
+            record = read_record(clip)
+            inputs = record["inputs"]
+            if record.get("options") == _CLIP_OPTIONS and len(inputs) == 2 and unchanged(inputs[0], movie) \
+                    and unchanged(inputs[1], h5):
                 return clip
         except Exception:  # noqa: BLE001 -- a clip without a readable record is cut again
             pass
     clip.parent.mkdir(parents=True, exist_ok=True)
-    run = start_record(STEP, {"seconds": CLIP_SECONDS}, [movie], project=project)
-    start = write_clip(movie, clip)
+    run = start_record(STEP, dict(_CLIP_OPTIONS), [movie, h5], project=project)
+    start = write_clip(h5, clip)
     write_sidecar(clip, run.finish({"files": [relative_path(project, clip)], "start_seconds": start}))
     return clip
 
 
-def _length(container, stream, rate: Fraction) -> float | None:
-    """A movie's length in seconds, from its stream, its container or its frame count."""
-    if stream.duration is not None and stream.time_base is not None:
-        return float(stream.duration * stream.time_base)
-    if container.duration is not None:
-        return container.duration / 1_000_000
-    if stream.frames:
-        return stream.frames / float(rate)
-    return None
+class ClipStopped(Exception):
+    """A clip abandoned part way through, because the stretch it shows is no longer wanted."""
 
 
-def write_clip(movie: str | Path, clip: str | Path, seconds: float = CLIP_SECONDS) -> float:
-    """Write ``seconds`` from the middle of ``movie`` to ``clip`` (all of it when it is shorter), for a browser:
-    H.264 in 4:2:0, its index first, its width and height even. Returns where the clip starts in the movie, in
-    seconds."""
+def _heights(h5: Path) -> tuple[float, float]:
+    """The heights above the floor, in mm, that the extraction's movie colours with its first colour and its last:
+    ``min_height`` and ``max_height`` as the extraction's record holds them, else their defaults."""
+    from moseq2_common.records import read_record
+
+    try:
+        options = read_record(h5)["options"]
+        return float(options["min_height"]), float(options["max_height"])
+    except Exception:  # noqa: BLE001 -- an extraction without a readable record was coloured by the defaults
+        from moseq2_extract.options import ExtractOptions
+
+        defaults = ExtractOptions.resolve({})
+        return float(defaults.min_height), float(defaults.max_height)
+
+
+def _colours() -> np.ndarray:
+    """The extraction movie's colours, matplotlib's ``jet`` as ``moseq2_common.video.write_frames_preview`` draws
+    it, as 256 RGB rows."""
+    import matplotlib
+
+    return (matplotlib.colormaps["jet"](np.arange(256))[:, :3] * 255).astype(np.uint8)
+
+
+def _mouse_panels(crops: np.ndarray, low: float, high: float) -> np.ndarray:
+    """The cropped mice ``crops`` (heights in mm) in the movie's colours, each enlarged to fit a square of
+    ``CLIP_HEIGHT`` and centred on the colour of the floor."""
+    import cv2
+
+    colours = _colours()
+    shares = np.clip((crops.astype(np.float32) - low) / max(high - low, 1e-6), 0, 1)
+    coloured = colours[np.minimum((shares * 256).astype(np.int32), 255)]
+    rows, cols = crops.shape[1:3]
+    scale = CLIP_HEIGHT / max(rows, cols)
+    size = (max(1, round(cols * scale)), max(1, round(rows * scale)))
+    top, left = (CLIP_HEIGHT - size[1]) // 2, (CLIP_HEIGHT - size[0]) // 2
+    panels = np.empty((len(crops), CLIP_HEIGHT, CLIP_HEIGHT, 3), np.uint8)
+    panels[:] = colours[0]
+    for i, image in enumerate(coloured):
+        panels[i, top:top + size[1], left:left + size[0]] = cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
+    return panels
+
+
+def write_clip(h5: str | Path, clip: str | Path, *, start: float | None = None, seconds: float = CLIP_SECONDS,
+               stop: Callable[[], bool] | None = None) -> float:
+    """Write ``seconds`` of the extraction ``h5`` to ``clip``, from ``start`` seconds into it (frame ``i`` lies
+    ``i / fps`` seconds in), its middle when ``start`` is None, all of it when it is shorter, in two panels
+    (module docstring): each frame of its movie (``results.mp4`` beside it) scaled to ``CLIP_HEIGHT``, then the
+    cropped mouse it saved enlarged to a square of that height. ``stop`` is asked between frames; once it says so,
+    the clip is abandoned (``ClipStopped``) and ``clip`` is not written. Returns where the clip starts, in seconds."""
     import av
+    import cv2
+    import h5py
 
     from moseq2_common.records import atomic_output, partial_name
     from moseq2_common.video import VideoWriter
 
-    with av.open(str(movie)) as source:
+    h5 = Path(h5)
+    with h5py.File(h5, "r") as f:
+        total = len(f["frames"])
+        fps = _fps(f)
+        first = 0 if start is None else min(max(int(round(start * fps)), 0), max(total - 1, 0))
+        count = max(1, min(int(round(seconds * fps)), total))
+        if start is None:
+            first = max(0, (total - count) // 2)
+        count = min(count, total - first)
+        panels = _mouse_panels(f["frames"][first:first + count], *_heights(h5))
+    with av.open(str(h5.with_suffix(".mp4"))) as source:
         stream = source.streams.video[0]
-        rate = stream.average_rate or stream.base_rate or Fraction(30)
-        length = _length(source, stream, rate)
-        start = max(0.0, (length - seconds) / 2) if length else 0.0
-        if start > 0:
-            source.seek(int(start / stream.time_base), stream=stream)
-        wanted = round(seconds * rate)
-        width, height = stream.codec_context.width // 2 * 2, stream.codec_context.height // 2 * 2
-        early = start - 0.5 / float(rate)
+        rate = stream.average_rate or stream.base_rate or Fraction(fps).limit_denominator(1000)
+        base = float(stream.time_base) if stream.time_base is not None else 1 / float(rate)
+        origin = stream.start_time or 0
+        width, height = stream.codec_context.width, stream.codec_context.height
+        left = max(2, round(width * CLIP_HEIGHT / height / 2) * 2)
+        canvas = np.zeros((CLIP_HEIGHT, left + CLIP_GAP + CLIP_HEIGHT, 3), np.uint8)
+        if first > 0:
+            source.seek(int(first / float(rate) / base) + origin, stream=stream)
         with atomic_output(clip, partial_name(clip)) as temporary:
-            writer = VideoWriter(temporary, "h264", "yuv420p", (width, height), rate, 2)
+            writer = VideoWriter(temporary, "h264", "yuv420p", (canvas.shape[1], canvas.shape[0]), rate, 2)
+            writer.stream.codec_context.options = {"preset": "veryfast"}
             try:
-                written = 0
+                written, index = 0, None
                 for frame in source.decode(stream):
-                    if frame.time is not None and frame.time < early:
+                    index = (round((frame.pts - origin) * base * float(rate)) if frame.pts is not None
+                             else (index + 1 if index is not None else first))
+                    if index < first:
                         continue
-                    writer.write(frame.to_ndarray(format="rgb24")[:height, :width], format="rgb24")
-                    written += 1
-                    if written >= wanted:
+                    if index >= first + count:
                         break
+                    if stop is not None and stop():
+                        raise ClipStopped(str(clip))
+                    canvas[:, :left] = cv2.resize(frame.to_ndarray(format="rgb24"), (left, CLIP_HEIGHT),
+                                                  interpolation=cv2.INTER_AREA)
+                    canvas[:, left + CLIP_GAP:] = panels[index - first]
+                    writer.write(canvas, format="rgb24")
+                    written += 1
             finally:
                 writer.communicate()
-    return start
+    return first / fps
+
+
+# ------------------------------------------------------------------ the per-frame measures
+
+
+#: The frame rate a recording is placed on the timeline at when its extraction records none.
+FALLBACK_FPS = 30.0
+
+
+@dataclass(frozen=True)
+class FrameSeries:
+    """One per-frame measure of one recording: its value at every frame, NaN where there is none, in the unit
+    ``FRAME_MEASURES`` gives; and the recording's frames per second, which put frame ``i`` at ``i / fps`` seconds."""
+
+    values: np.ndarray
+    fps: float
+
+
+def _fps(f) -> float:
+    """The open extraction ``f``'s frames per second; ``FALLBACK_FPS`` when it records none."""
+    from moseq2_common.timestamps import frame_rate
+
+    try:
+        return frame_rate(f)
+    except ValueError:
+        return FALLBACK_FPS
+
+
+def _frame_measure(key: str) -> dict:
+    for measure in FRAME_MEASURES:
+        if measure["key"] == key:
+            return measure
+    raise ValueError(f"{key!r} is not a per-frame measure; the measures are "
+                     f"{', '.join(m['key'] for m in FRAME_MEASURES)}.")
+
+
+def _series(f, measure: Mapping, fps: float) -> np.ndarray:
+    """``measure`` (one of ``FRAME_MEASURES``) at every frame of the open extraction ``f``, in its unit, float32;
+    NaN throughout when the extraction lacks what it is read from."""
+    from moseq2_common.timestamps import read_timestamps
+
+    key = measure["key"]
+    frames = len(f["frames"]) if "frames" in f else None
+    source = "angle" if key == "turning" else key
+    try:
+        if key == "frame_gap":
+            stored = np.asarray(read_timestamps(f, "milliseconds")[0], dtype=np.float64)
+        else:
+            stored = np.asarray(f[f"scalars/{source}"][()], dtype=np.float64)
+    except (KeyError, ValueError):
+        return np.full(frames or 0, np.nan, np.float32)
+    if key in ("frame_gap", "turning"):
+        values = np.full(len(stored), np.nan)
+        changes = np.diff(stored)
+        if key == "turning":  # the shorter way round: a heading from just below a half turn to just above is a step
+            changes = np.degrees((changes + np.pi) % (2 * np.pi) - np.pi) * fps
+        values[1:] = changes
+    else:
+        values = stored * fps if measure.get("per_second") else stored
+    return values.astype(np.float32)
+
+
+def frame_series(h5: str | Path, measure: str) -> FrameSeries:
+    """``measure``, a key of ``FRAME_MEASURES``, at every frame of the extraction ``h5``."""
+    import h5py
+
+    with h5py.File(h5, "r") as f:
+        fps = _fps(f)
+        return FrameSeries(_series(f, _frame_measure(measure), fps), fps)
+
+
+def _typical(values: Iterable[np.ndarray]) -> tuple[float, float] | None:
+    """The values below which ``TYPICAL_TAILS`` of every finite one of ``values`` lie; None when there are none."""
+    finite = [v[np.isfinite(v)] for v in values]
+    together = np.concatenate(finite) if finite else np.empty(0, np.float32)
+    if not together.size:
+        return None
+    low, high = np.percentile(together, TYPICAL_TAILS)
+    return float(low), float(high)
+
+
+def typical_range(h5s: Iterable[str | Path], measure: str) -> tuple[float, float] | None:
+    """The middle 90% of ``measure`` (a key of ``FRAME_MEASURES``) over every frame of every extraction of ``h5s``:
+    the values 5% and 95% of those frames lie below; None when no frame has a value."""
+    return _typical(frame_series(h5, measure).values for h5 in h5s)
+
+
+# ------------------------------------------------------------------ the exports
+
+
+def _frame_tables(keys: Sequence[str]) -> dict[str, str]:
+    """Each recording's per-frame export's table name, by session key: ``frames <recording>``, named as the GUI
+    names it (``session_labels``), with what a file name cannot hold made ``_`` and a repeat numbered."""
+    from moseq2_common.bookkeeping import session_labels
+
+    labels = session_labels(list(keys))
+    names, taken = {}, set()
+    for key in keys:
+        base = EXPORT_FRAMES.format(name=re.sub(r"[^A-Za-z0-9 ._-]", "_", labels[key]).rstrip(". "))
+        name, n = base, 2
+        while name.lower() in taken:
+            name, n = f"{base} {n}", n + 1
+        taken.add(name.lower())
+        names[key] = name
+    return names
+
+
+def export_paths(project: Project, keys: Sequence[str]) -> list[Path]:
+    """The files the step exports for the recordings ``keys`` (module docstring)."""
+    from moseq2_common.exports import export_folder
+
+    folder = export_folder(project, STEP)
+    names = [EXPORT_RECORDINGS, EXPORT_REASONS, EXPORT_RANGES, *_frame_tables(list(keys)).values()]
+    return [folder / f"{name}.csv" for name in names]
+
+
+def _column(measure: Mapping, mean: bool = False) -> str:
+    """An export's column for ``measure``: its label and unit, "Mean mouse area (mm²)" for a recording's mean."""
+    label = measure["label"]
+    return f"Mean {label[0].lower()}{label[1:]} ({measure['unit']})" if mean else f"{label} ({measure['unit']})"
+
+
+def _rounded(value: float | None) -> float | None:
+    """A number as the exports hold it, to three decimals; None where there is none."""
+    return round(float(value), 3) if value is not None and math.isfinite(value) else None
+
+
+def _padded(values: np.ndarray, n: int) -> np.ndarray:
+    out = np.full(n, np.nan)
+    out[:min(n, len(values))] = values[:n]
+    return out
+
+
+def _write_exports(project: Project, extracted: Mapping[str, Path], values: Mapping[str, Mapping[str, float]],
+                   flagged: Sequence[Flagged]) -> None:
+    """Write the step's exports (module docstring), replacing those of the run before."""
+    import h5py
+    import pandas as pd
+
+    from moseq2_common.bookkeeping import session_labels
+    from moseq2_common.exports import Table, write_exports
+
+    labels = session_labels(list(extracted))
+    why = {item.key: list(item.reasons) for item in flagged}
+    tables: dict[str, object] = {
+        EXPORT_RECORDINGS: [{"recording": labels[key], "session": key, "flagged": "yes" if key in why else "no",
+                             **{_column(m, mean=True): _rounded(values[key][m["key"]]) for m in MEASURES}}
+                            for key in extracted],
+        EXPORT_REASONS: Table(["recording", "session", "reason"],
+                              [{"recording": labels[key], "session": key, "reason": reason}
+                               for key in extracted for reason in why.get(key, [])]),
+    }
+    every: dict[str, list[np.ndarray]] = {m["key"]: [] for m in FRAME_MEASURES}
+    frames = {}
+    for key, name in _frame_tables(list(extracted)).items():
+        with h5py.File(extracted[key], "r") as f:
+            fps = _fps(f)
+            series = {m["key"]: _series(f, m, fps) for m in FRAME_MEASURES}
+        n = max(len(s) for s in series.values())
+        table = pd.DataFrame({"frame": np.arange(n), "time (s)": np.round(np.arange(n) / fps, 4)})
+        for measure in FRAME_MEASURES:
+            table[_column(measure)] = np.round(_padded(series[measure["key"]], n), 3)
+            every[measure["key"]].append(series[measure["key"]])
+        frames[name] = table
+    ranges = []
+    for measure in FRAME_MEASURES:
+        found = _typical(every[measure["key"]])
+        low, high = found if found is not None else (None, None)
+        ranges.append({"measure": measure["label"], "unit": measure["unit"],
+                       f"{TYPICAL_TAILS[0]}th percentile": _rounded(low),
+                       f"{TYPICAL_TAILS[1]}th percentile": _rounded(high)})
+    tables[EXPORT_RANGES] = ranges
+    tables.update(frames)
+    write_exports(project, STEP, tables)
 
 
 # ------------------------------------------------------------------ the chart and the list

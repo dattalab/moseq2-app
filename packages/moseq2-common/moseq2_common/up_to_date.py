@@ -129,8 +129,10 @@ OUT_OF_DATE = "Out of date: {reasons}."
 WAITING_NONE = "Waiting for {earlier}, which hasn't been run yet. Run it first."
 WAITING_RUNNING = "Waiting for {earlier}, which is running now. {step} can run once it finishes."
 WAITING_QUEUED = "Waiting for {earlier}, whose job is waiting in the cluster's queue. {step} can run once it finishes."
-#: A step that reads the extractions, while an included recording has none (W25's form, Claude's draft).
-WAITING_EXTRACTIONS = "Waiting for Extract: {n} {recordings} finished extracting."
+#: A step that reads the extractions, while an included recording has none (W25's form, both ways on; Claude's
+#: draft).
+WAITING_EXTRACTIONS = ("Waiting for Extract: {n} {recordings} finished extracting. To go on without {them}, untick "
+                       "{them} in Setup's recording list (or `moseq2 setup --exclude`).")
 #: A step running from a lock it holds, as a reader elsewhere sees it (Claude's draft).
 RUNNING = "Running: started {when}{where}."
 _RUNNING_WHERE = {"notebook": " in a notebook", "command line": " on the command line",
@@ -154,7 +156,8 @@ AND_MORE = "{first} and {n} more"
 def waiting_for_extractions(keys: Sequence[str]) -> str:
     """``WAITING_EXTRACTIONS`` for the recordings ``keys``."""
     n = len(keys)
-    return WAITING_EXTRACTIONS.format(n=n, recordings="recording hasn't" if n == 1 else "recordings haven't")
+    return WAITING_EXTRACTIONS.format(n=n, recordings="recording hasn't" if n == 1 else "recordings haven't",
+                                      them="it" if n == 1 else "them")
 
 
 def listed(names: Sequence[str]) -> str:

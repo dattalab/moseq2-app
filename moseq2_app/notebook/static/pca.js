@@ -2,8 +2,7 @@
 // the mouse's shape changes the first components capture, and the components themselves), where it
 // runs (saying the work runs inside the notebook), more settings folded away, and the button. While it
 // trains, the status says how far along it is and the footer holds Stop. State from Python: `status`,
-// `results`, `sections`, `saved`, `run`, `lines`, `problem` and `mode`: `trained` when Setup names a model
-// fitted before, whose PCA the step copies into the project ("Use it") instead of training one.
+// `results`, `sections`, `saved`, `run`, `lines` and `problem`.
 
 const SVGNS = SVG_NS;
 
@@ -120,7 +119,6 @@ function render({ model, el }) {
     const status = model.get("status");
     const results = model.get("results");
     const run = model.get("run");
-    const adopting = model.get("mode") === "trained";
     const where = run.where === "the cluster" ? "on the cluster" : "on this computer";
     root.replaceChildren(...[
       problemPanel(model.get("problem")),
@@ -137,20 +135,18 @@ function render({ model, el }) {
         componentsGrid(results)) : null,
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
       run.state === "running"
-        ? runningFooter(adopting ? "Copying the PCA" : `Training ${where}`,
-          adopting ? null : results.cumulative
+        ? runningFooter(`Training ${where}`,
+          results.cumulative
             ? "You can keep using the notebook. Stop ends training, and the PCA from before stays."
             : "You can keep using the notebook. Stop ends training.",
           () => model.send({ action: "stop" }))
-        : runFooter(status, run, adopting
-          ? { first: "Use it", again: "Use it again", stale: "Use it", note: "Setup's Syllables from names this PCA." }
-          : { first: "Train PCA", again: "Train again", stale: "Train PCA again",
-            note: "The settings above are saved when training starts." },
+        : runFooter(status, run, { first: "Train PCA", again: "Train again", stale: "Train PCA again",
+          note: "The settings above are saved when training starts." },
           () => model.send({ action: "start", settings: draft })),
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines", "mode"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
   // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
   model.on("change:saved", () => {
     const now = structuredClone(model.get("saved"));

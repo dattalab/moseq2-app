@@ -14,7 +14,6 @@ way ipywidgets hands it on.
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 
 import pytest
 
@@ -157,8 +156,7 @@ def test_a_recording_with_no_group_is_default(tmp_path, in_folder):
     assert "groups" not in read_yaml(str(project.config_file)), "nothing to save, so nothing written"
 
 
-def test_a_recording_left_out_in_setup_leaves_the_list(project, in_folder, monkeypatch):
-    monkeypatch.setattr("jax.devices", lambda *args, **kwargs: [SimpleNamespace(platform="cpu")])
+def test_a_recording_left_out_in_setup_leaves_the_list(project, in_folder):
     groups = _open(project.folder, in_folder)
     setup = _open(project.folder, in_folder, "setup")
 

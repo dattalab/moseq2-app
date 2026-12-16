@@ -230,6 +230,13 @@
 .m2-toggle input:checked + .m2-toggle-track::after { transform: translateX(16px); }
 .m2-toggle input:focus-visible + .m2-toggle-track { box-shadow: 0 0 0 3px var(--m2-navy-ring); }
 @media (prefers-reduced-motion: reduce) { .m2-toggle-track, .m2-toggle-track::after { transition: none; } }
+.m2-sided { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--m2-soft); white-space: nowrap; }
+.m2-sided input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.m2-sided .m2-sided-off, .m2-sided.on .m2-sided-on { font-weight: 700; color: var(--m2-ink); }
+.m2-sided.on .m2-sided-off { font-weight: 400; color: var(--m2-soft); }
+.m2-sided input:checked + .m2-toggle-track { background: var(--m2-warn); }
+.m2-sided input:checked + .m2-toggle-track::after { transform: translateX(16px); }
+.m2-sided input:focus-visible + .m2-toggle-track { box-shadow: 0 0 0 3px var(--m2-navy-ring); }
 
 /* A folded section. */
 .m2-fold > summary {

@@ -149,8 +149,19 @@ function toggleControl(field, value, onChange) {
     h("span", {}, value ? (field.on_label || "On") : (field.off_label || "Off")));
 }
 
+// One of two things, both named, one on each side of a switch: the switch is on when the right-hand one
+// (`on_label`) is chosen, and the side chosen reads strongest.
+function sidedControl(field, value, onChange) {
+  return h("label", { class: value ? "m2-sided on" : "m2-sided" },
+    h("span", { class: "m2-sided-off" }, field.off_label || "Off"),
+    h("input", { type: "checkbox", role: "switch", checked: !!value, "aria-label": field.label,
+      onchange: (e) => onChange(e.target.checked) }),
+    h("span", { class: "m2-toggle-track", "aria-hidden": "true" }),
+    h("span", { class: "m2-sided-on" }, field.on_label || "On"));
+}
+
 const CONTROLS = { choice: choiceControl, checklist: checklistControl, segmented: segmentedControl,
-  number: numberControl, toggle: toggleControl, text: textControl };
+  number: numberControl, toggle: toggleControl, sided: sidedControl, text: textControl };
 
 // Whether a field shows, given the other settings: `show_if` names a setting and the value it needs.
 function shown(field, values) {

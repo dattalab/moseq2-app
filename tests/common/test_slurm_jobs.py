@@ -142,7 +142,7 @@ def test_slurm_commands_quote_paths_with_spaces(project, received, tmp_path):
 
     fit_job = "\\".join([WINDOWS_PROJECT, "models", "fit-job.yaml"])
     line = slurm.sbatch_command(slurm.command_line(WINDOWS_PYTHON, "-m", "moseq2_app", "run-job", fit_job) + "; ",
-                                ncpus=8, memory="16GB", partition="gpu", wall_time="2:00:00", prefix="", gpus=1)
+                                ncpus=8, memory="16GB", partition="short", wall_time="2:00:00", prefix="")
     assert _wrapped(line) == [WINDOWS_PYTHON, "-m", "moseq2_app", "run-job", fit_job, ";"]
 
 
