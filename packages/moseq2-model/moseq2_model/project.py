@@ -58,9 +58,10 @@ model from before is kept.
 The same run then computes the syllables' results, the stages
 ``moseq2_common.syllables.AFTER_FIT`` names (each syllable's statistics and
 crowd movie, the groups of similar syllables and each group's movie), through
-the ``after`` it is given: ``moseq2_viz.syllable_results.compute``, which the
-app passes for ``moseq2 fit-model``, the notebook's fit process and a cluster
-job alike, so this package never imports moseq2-viz. The fit counts as finished
+the ``after`` it is given: ``moseq2_viz.names.after_fit`` (the results, then
+Name syllables' exports), which the app passes for ``moseq2 fit-model``, the
+notebook's fit process and a cluster job alike, so this package never imports
+moseq2-viz. The fit counts as finished
 once they are done: its progress file counts each stage on a bar of that
 stage's name, and ``FitRun.stage`` says which is running. A run stopped or
 failed during them keeps the model it fitted and the stages it finished; whether
@@ -144,7 +145,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -272,6 +273,9 @@ class FitRun:
     stage: str | None = None
     #: Whether it only computes the syllables' results of a model already fitted (the job file's ``finish``).
     finishing: bool = False
+    #: The latest steps of what ``done`` counts, as ``[seconds, done]`` marks (``moseq2_common.report.mark_step``),
+    #: from which the time left is estimated: the rounds, recordings or stage's steps as its progress file kept them.
+    step_times: list = field(default_factory=list)
 
     @property
     def words(self) -> _Words:
@@ -1201,8 +1205,8 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
     block that says ``labelling`` labels its recordings with the project's model instead (module docstring).
 
     Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and says
-    W33, then computes the syllables' results with ``after`` (``moseq2_viz.syllable_results.compute``, which the
-    app passes; nothing when None); with the ``job:`` block's ``finish``, it computes only them. What it does
+    W33, then computes the syllables' results with ``after`` (``moseq2_viz.names.after_fit``, which the app passes;
+    nothing when None); with the ``job:`` block's ``finish``, it computes only them. What it does
     goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into ``PROGRESS_FILE``: the
     rounds (or recordings), then each stage of the results on a bar of its name, and how it ended. A fit that
     stops or fails before its model is saved writes no model and leaves ``config.yaml`` as it is, holding the
@@ -1512,7 +1516,8 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
                pid=record.get("pid"), host=record.get("host"),
                done=progress.get("done") if progress is not None else 0, total=total, log=log,
                labelling=bool(record.get("labelling")), stage=stage if stage in AFTER_FIT else None,
-               finishing=bool(record.get("finishing")))
+               finishing=bool(record.get("finishing")),
+               step_times=list(progress.get("step_times") or []) if progress is not None else [])
     finished = progress is not None and progress["state"] == "finished"
     if finished:
         return FitRun(state="done", **{**run, "done": total})

@@ -1,6 +1,7 @@
 // Apply model: labelling recordings added to the project after the model was fitted, with the project's own
 // model and PCA. Its status (waiting for Fit model, can't label and why, how many included recordings have no
-// labels from the model yet, or up to date; while labelling runs, how far it has got, with a bar), the new
+// labels from the model yet, or up to date; while labelling runs, how far it has got, with a bar, the time
+// it has left and when the page last heard from it), the new
 // recordings one per line, where it runs (saying labelling runs apart from the notebook), the help page, and
 // the button. Labelling runs outside the notebook's kernel, as a fit does; while it runs, the page asks Python
 // every few seconds how far it has got, and Stop ends it. State from Python: `status`, `results`, `sections`,
@@ -13,23 +14,26 @@ const POLL_EVERY = 3000;
 const HELP_TITLE = "How do I Apply a MoSeq Model to New Data?";
 const HELP_PAGE = "https://github.com/dattalab/moseq2-app/wiki/How-do-I-Apply-a-MoSeq-Model-to-New-Data%3F";
 
-function spinnerStatus(text, bar) {
+function spinnerStatus(text, bar, checked) {
   return h("div", { class: "m2-status" },
-    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status")),
+    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status"), lastUpdated(checked)),
     h("div", { class: "m2-status-line", style: "display: flex; align-items: center; gap: 10px; padding-bottom: 8px" },
       h("span", { class: "m2-spinner", "aria-hidden": "true" }), text),
     bar);
 }
 
-// The status: what the project needs; while labelling runs, a spinner, how far it has got and a bar; while it
-// is starting (the PC scores computed first), a spinner and the latest line it said.
+// The status: what the project needs; while labelling runs, a spinner, how far it has got, a bar with the time
+// left under it and when the page last heard from it; while it is starting (the PC scores computed first), a
+// spinner and the latest line it said.
 function applyStatus(status, run, lines) {
   if (status.state === "running") {
     const percent = run.total ? Math.min(100, Math.round(100 * (run.done || 0) / run.total)) : 0;
-    const bar = run.queued || !run.total ? null : h("div", { style: "padding: 0 18px 8px 18px" },
+    const bar = run.queued || !run.total ? null : [h("div", { style: "padding: 0 18px 8px 18px" },
       h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
-        "aria-label": status.text }, h("span", { style: `width: ${percent}%` })));
-    return spinnerStatus(status.text, bar);
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))),
+      h("div", { class: "m2-status-note m2-time-left" },
+        `${timeLeftText({ done: run.done || 0, total: run.total, step_times: run.step_times || [] })}.`)];
+    return spinnerStatus(status.text, bar, run.state === "running" ? run.checked : null);
   }
   if (run.state === "running") {
     const said = lines.filter((l) => l.kind === "status").map((l) => l.text);
@@ -111,7 +115,9 @@ function render({ model, el }) {
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  // A check of running labelling that finds only the time moved changes only "Last updated".
+  onRunChange(model, root, paint);
   // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
   model.on("change:saved", () => {
     const now = structuredClone(model.get("saved"));

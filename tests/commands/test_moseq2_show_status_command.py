@@ -44,10 +44,10 @@ KEYS = [f"{name}/depth.avi" for name in RECORDINGS]
 
 #: Each step as the command names it, in the notebook's order.
 NAMES = ["Setup", "Arena tool", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints",
-         "Fit model", "Assign groups", "Analysis"]
+         "Fit model", "Name syllables", "Assign groups", "Analysis"]
 #: Each step as ``--json`` keys it, in the same order.
 STEPS = ["setup", "arena", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
-         "assign-groups", "analyze"]
+         "name-syllables", "assign-groups", "analyze"]
 
 #: What a new project shows: the recordings found, and every later step not run or waiting for the one before.
 NEW_PROJECT = [
@@ -58,8 +58,9 @@ NEW_PROJECT = [
     "5. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
     "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
     "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
-    "8. Assign groups: every recording is in group default.",
-    "9. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "8. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "9. Assign groups: every recording is in group default.",
+    "10. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
 ]
 
 
@@ -382,7 +383,7 @@ def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
     assert [entry["step"] for entry in entries] == STEPS
     assert all(set(entry) == {"step", "state", "text"} for entry in entries)
     assert [entry["state"] for entry in entries] == ["current", "current", "none", "blocked", "blocked", "blocked",
-                                                     "blocked", "none", "blocked"]
+                                                     "blocked", "blocked", "none", "blocked"]
     assert [f"{n}. {name}: {entry['text']}" for n, (name, entry) in enumerate(zip(NAMES, entries), 1)] == NEW_PROJECT
 
 

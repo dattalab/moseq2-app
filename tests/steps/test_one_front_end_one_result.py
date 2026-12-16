@@ -248,10 +248,10 @@ def model_contents(path, root):
 def test_fit_model(projects, seeded):
     from moseq2_common.project import Project
     from moseq2_model.project import fit_model
-    from moseq2_viz.syllable_results import compute
+    from moseq2_viz.names import after_fit
 
     both(seeded, projects, lambda root: cli("app", "fit-model", cwd=root),
-         lambda root: fit_model(Project.at(root), after=compute))
+         lambda root: fit_model(Project.at(root), after=after_fit))
     same(*[model_contents(projects[f] / "models" / "model.p", projects[f]) for f in FRONT_ENDS], "model.p")
     same_record(projects, "models/model.p")
     bookkeeping(projects)

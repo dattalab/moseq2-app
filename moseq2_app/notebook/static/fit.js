@@ -4,9 +4,11 @@
 // in the model), the target syllable length (the changepoints' median, or a length set here),
 // where it runs (saying the fit runs apart from the notebook), more settings folded away, and the button.
 // The fit runs outside the notebook's kernel; while one runs, the page asks Python every few seconds how
-// far it has got, and Stop ends it; labelling new recordings with the model runs the same way, and the
-// page follows it in its words while it runs. State from Python: `status`, `results`, `sections`, `saved`,
-// `run`, `lines` and `problem`.
+// far it has got, saying when it last heard ("Last updated") and how long the rounds or the stage going on
+// have left, and Stop ends it; labelling new recordings with the model runs the same way, and the page
+// follows it in its words while it runs. Each part of the page repaints on its own, so what a check of the
+// run changes leaves the results and the settings as they are. State from Python: `status`, `results`,
+// `sections`, `saved`, `run`, `lines` and `problem`.
 
 // How often, in milliseconds, the page asks where a running fit stands.
 const POLL_EVERY = 3000;
@@ -39,18 +41,30 @@ function noteSections(sections, values, folds, setValue) {
   });
 }
 
-// The status: up to date or not, and why; while a fit runs, a spinner, its round, a bar, and the fit's
-// latest line about how long syllables last.
+// How long the run has left, under its bar: the fitting rounds' time left, saying the syllables' results
+// follow; a stage of those results', with which of them it is; labelling's own. Claude's drafts.
+function fitTimeLeft(run) {
+  const left = timeLeftText({ done: run.done || 0, total: run.total, step_times: run.step_times || [] });
+  if (run.labelling) return `${left}.`;
+  if (run.stage_number) return `${left} in this stage (${run.stage_number} of ${run.stages}).`;
+  return `${left} in the fitting rounds; then each syllable's statistics, crowd movie and group are computed.`;
+}
+
+// The status: up to date or not, and why; while a fit runs, a spinner, its round, when the page last heard
+// from it, a bar with the time left under it, and the fit's latest line about how long syllables last.
 function fitStatus(status, run) {
   if (status.state !== "running") return statusBand(status);
   const percent = run.total ? Math.min(100, Math.round(100 * (run.done || 0) / run.total)) : 0;
+  const counting = !run.queued && run.state === "running";
   return h("div", { class: "m2-status" },
-    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status")),
+    h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status"),
+      run.state === "running" ? lastUpdated(run.checked) : null),
     h("div", { class: "m2-status-line", style: "display: flex; align-items: center; gap: 10px; padding-bottom: 8px" },
       h("span", { class: "m2-spinner", "aria-hidden": "true" }), status.text),
-    run.queued ? null : h("div", { style: "padding: 0 18px 8px 18px" },
+    counting ? h("div", { style: "padding: 0 18px 8px 18px" },
       h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
-        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))),
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))) : null,
+    counting ? h("div", { class: "m2-status-note m2-time-left" }, fitTimeLeft(run)) : null,
     run.stage ? h("div", { class: "m2-status-note" }, run.stage) : null);
 }
 
@@ -90,7 +104,7 @@ function fitFooter(status, run, hasModel, onStart, onStop, onAnswer) {
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
         h("div", { class: "m2-footer-title" }, `${verb} ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`),
-        `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again to see where it stands.`),
+        `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again when you come back to see where it stands.`),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   // waiting for Scores and changepoints with no model yet: the button still names the first fit
@@ -104,34 +118,53 @@ function render({ model, el }) {
   let draft = structuredClone(saved);
   const folds = {};
   const root = h("div", { class: `m2 phase-${model.get("phase") || "modeling"}` });
+  // The status and what the run warns, the results and settings, and the footer: each repaints on its own.
+  const head = h("div", {}), body = h("div", {}), foot = h("div", {});
+  root.append(head, body, foot);
   el.append(root);
 
-  function paint() {
+  function paintHead() {
     root.className = `m2 phase-${model.get("phase") || "modeling"}`;
-    const status = model.get("status");
-    const r = model.get("results");
     const run = model.get("run");
-    root.replaceChildren(...[
+    head.replaceChildren(...[
       problemPanel(model.get("problem")),
-      fitStatus(status, run),
+      fitStatus(model.get("status"), run),
       runWarnings(run, model.get("lines")),
-      results(r),
-      ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      fitFooter(status, run, r.median !== undefined,
-        () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" }),
-        (action) => model.send({ action })),
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  function paintBody() {
+    body.replaceChildren(...[
+      results(model.get("results")),
+      ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paintBody(); }),
+    ].filter(Boolean));
+  }
+
+  function paintFoot() {
+    foot.replaceChildren(fitFooter(model.get("status"), model.get("run"), model.get("results").median !== undefined,
+      () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" }),
+      (action) => model.send({ action })));
+  }
+
+  function paint() {
+    paintHead();
+    paintFoot();
+  }
+
+  for (const name of ["status", "phase", "problem", "lines"]) model.on(`change:${name}`, paint);
+  // A check of a running fit that finds only the time moved changes only "Last updated".
+  onRunChange(model, root, paint);
+  model.on("change:results", () => { paintBody(); paintFoot(); });
+  model.on("change:sections", paintBody);
   // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
   model.on("change:saved", () => {
     const now = structuredClone(model.get("saved"));
     draft = keepTyped(draft, saved, now);
     saved = now;
-    paint();
+    paintBody();
   });
   paint();
+  paintBody();
   // Ask where a running fit stands while this page shows it.
   const poll = setInterval(() => {
     if (model.get("run").state === "running") model.send({ action: "poll" });
