@@ -87,7 +87,7 @@ import pandas as pd
 
 from moseq2_common import report
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import ExpectedError, in_sentence, listed_last, with_list
 from moseq2_common.project import Project
 from moseq2_common.records import Record, atomic_output, start_record, unchanged, write_sidecar
 from moseq2_common.report import Reporter, checkpoint, reporting
@@ -134,10 +134,12 @@ WROTE = "Wrote {title}."
 SKIPPED = "Up to date, so not computed again: {title}."
 CLOSING = ("Computed each syllable's statistics, crowd movie and group for the {n} syllables that make up 99% of "
            "the times syllables occur in {duration}: {groups}. They are in {folder}.")
-NO_MOVIE = ("Syllable {syllable} has no bout between {low} and {high} frames long that starts at least {pad} frames "
-            "from either end of a recording, so it has no crowd movie.")
-LEFT_OUT = ("Syllable {syllable} has no bout with {nlags} frames before it and {horizon} after it, so it is left out "
-            "of the groups.")
+#: The two warnings name every syllable they are about at once (``_warn_syllables``): "Syllable 7 has", "Syllables
+#: 3 and 7 have", or "The 12 syllables listed below have", with the list last.
+NO_MOVIE = ("{which} no bout between {low} and {high} frames long that starts at least {pad} frames from either end "
+            "of a recording, so {they} no crowd movie.")
+LEFT_OUT = ("{which} no bout that has {nlags} frames before it and {horizon} after it, so {they} left out of the "
+            "groups.")
 WHITENING = ("Fit model whitened the scores {how} (`whiten: {whiten}`), and similar syllables can be grouped only "
              "for a model whose scores were whitened over every recording together or not at all.")
 WHITENING_FIX = "fit again with `whiten` set to all, the default (`moseq2 fit-model --whiten all`)."
@@ -517,6 +519,25 @@ def _resumed(ctx: _Context, stage: str, folder: Path, pattern: str, options: Map
     return record
 
 
+def _warn_syllables(template: str, syllables: Sequence[int], verbs: tuple[str, str], **values) -> None:
+    """One warning about every one of ``syllables`` (none when there are none): ``template`` with ``which`` naming
+    them as ``moseq2_common.errors.in_sentence`` does, ``they`` the pronoun and the verb ``verbs`` gives for one or
+    for more, and the list last when there are more than two (``with_list``)."""
+    names = [str(s) for s in syllables]
+    if not names:
+        return
+    one = len(names) == 1
+    said = in_sentence(names, below="the {n} syllables listed below")
+    if one:
+        which = f"Syllable {said} has"
+    elif len(listed_last(names)) == 0:
+        which = f"Syllables {said} have"
+    else:
+        which = f"{said[0].upper()}{said[1:]} have"
+    they = f"it {verbs[0]}" if one else f"they {verbs[1]}"
+    report.current().warning(with_list(template.format(which=which, they=they, **values), names))
+
+
 def _crowd_movies(ctx: _Context) -> None:
     """Stage 2 (module docstring)."""
     out = report.current()
@@ -529,7 +550,7 @@ def _crowd_movies(ctx: _Context) -> None:
     sessions = {key: crowd_in_place.ExtractionFrames(ctx.extractions[key], settings["frame_path"])
                 for key in ctx.keys}
     n_frames = {key: len(source) for key, source in sessions.items()}
-    selection, written = [], []
+    selection, written, missing = [], [], []
     with out.progress(STAGES["crowd_movies"], ctx.n, unit="syllables") as bar:
         for syllable in range(ctx.n):
             checkpoint()
@@ -540,12 +561,13 @@ def _crowd_movies(ctx: _Context) -> None:
                 if frames is not None:
                     crowd_in_place.write_crowd_movie(frames, path, settings)
                 else:
-                    out.warning(NO_MOVIE.format(syllable=syllable, low=settings["min_dur"] + 1,
-                                                high=settings["max_dur"] - 1, pad=settings["pad"]))
+                    missing.append(syllable)
             selection.append({"syllable": syllable, "movie": path.name if path.is_file() else None, **chosen})
             if path.is_file():
                 written.append(f"{CROWD_MOVIES}/{path.name}")
             bar.advance()
+    _warn_syllables(NO_MOVIE, missing, ("has", "have"), low=settings["min_dur"] + 1, high=settings["max_dur"] - 1,
+                    pad=settings["pad"])
     with atomic_output(ctx.folder / f"{CROWD_MOVIES}.csv") as temporary:
         pd.DataFrame(selection).to_csv(temporary, index=False)
     write_sidecar(folder, record.finish({"files": [*written, f"{CROWD_MOVIES}.csv"]}))
@@ -651,8 +673,8 @@ def _grouping(ctx: _Context) -> None:
         usage, bout_summary = grouping.summarize_syllable_usage(inputs, candidates)
         horizon = settings.horizon or max(1, int(round(bout_summary["median_bout_frames"])))
         states = grouping.usable_states(inputs, candidates, horizon)
-        for syllable in sorted(set(candidates) - set(states)):
-            out.warning(LEFT_OUT.format(syllable=syllable, nlags=inputs.nlags, horizon=horizon))
+        _warn_syllables(LEFT_OUT, sorted(set(candidates) - set(states)), ("is", "are"), nlags=inputs.nlags,
+                        horizon=horizon)
         bar.advance()
         k_values = [k for k in settings.k_values if k < len(states)]
         if states:

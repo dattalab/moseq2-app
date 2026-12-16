@@ -445,3 +445,19 @@ def test_angular_velocity_takes_each_turn_the_short_way_round():
     np.testing.assert_allclose(measures["angular_velocity_deg_s"][1:], np.rad2deg([0.1, 0.1]) * 30)
     np.testing.assert_allclose(measures["turning_speed_deg_s"][1:], np.rad2deg([0.1, 0.1]) * 30)
     assert np.isnan(measures["angular_velocity_deg_s"][0])
+
+
+def test_a_warning_names_every_syllable_it_is_about_once_with_a_long_list_last():
+    from moseq2_common.report import reporting
+    from moseq2_viz import syllable_results
+
+    reporter = CollectingReporter()
+    with reporting(reporter):
+        for syllables in ([7], [3, 7], [1, 3, 7, 9], []):
+            syllable_results._warn_syllables(syllable_results.LEFT_OUT, syllables, ("is", "are"), nlags=3, horizon=9)
+
+    rest = "no bout that has 3 frames before it and 9 after it, so"
+    assert reporter.warnings == [
+        f"Syllable 7 has {rest} it is left out of the groups.",
+        f"Syllables 3 and 7 have {rest} they are left out of the groups.",
+        f"The 4 syllables listed below have {rest} they are left out of the groups.\n  1\n  3\n  7\n  9"]
