@@ -22,7 +22,7 @@ To install this package on its own: `python -m pip install moseq2-viz`.
 You can find more information about MoSeq Pipeline, installation, step-by-step instructions, documentation for Command Line Interface(CLI), tutorials etc in [MoSeq2 Wiki](https://github.com/dattalab/moseq2-app/wiki).
 
 # Command line
-`moseq2-app` installs the `moseq2` command, which runs the analysis: `moseq2 analyze`, run in your project folder, compares the groups `moseq2 assign-groups` gave the recordings, and writes the syllable statistics, figures, transitions and crowd movies beside the model, as the pipeline notebook's Analysis step does.
+`moseq2-app` installs the `moseq2` command, which runs the analysis: `moseq2 analyze`, run in your project folder, compares the groups `moseq2 assign-groups` gave the recordings, and writes the syllable statistics, the group comparisons' figures and the numbers behind them beside the model, as the pipeline notebook's Analysis step does.
 
 Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.
 

@@ -11,6 +11,7 @@ has nothing to run on.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import pandas as pd
@@ -65,7 +66,7 @@ def test_a_left_out_recording_stays_out(analyzed, tmp_path, monkeypatch):
     assert analysis.status_by_part(project).parts == dict.fromkeys(analysis.PARTS, "stale")
     real = analysis._parts
     monkeypatch.setattr(analysis, "_parts",
-                        lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key == "statistics"])
+                        lambda ctx: [part for part in real(ctx) if part.key == "statistics"])
 
     run = analysis.analyze(project, even_if_out_of_date=True)
 
@@ -77,7 +78,8 @@ def test_a_left_out_recording_stays_out(analyzed, tmp_path, monkeypatch):
     assert key not in record["notes"]["sessions"] and len(record["notes"]["sessions"]) == 19
     assert input_entry(record, project, entry["path"][0]) is None
     assert analysis.status_by_part(project).parts["statistics"] == "current"
-    assert analysis.analysis_results(project)["sessions"] == 19
+    # the comparisons leave it out too
+    assert sum(len(keys) for keys in analysis.view_inputs(project).recordings.values()) == 19
 
 
 def test_every_recording_left_out_says_to_include_them_in_setup(analysis_project_1_6, tmp_path):
@@ -99,7 +101,7 @@ def test_every_recording_left_out_says_to_include_them_in_setup(analysis_project
         "blocked", f"Can't be analyzed. {analysis.NOTHING_INCLUDED.format(n=20)} To fix it: "
                    f"{analysis.NOTHING_INCLUDED_FIX}")
     assert analysis.status_by_part(project).parts == {}
-    assert analysis.analysis_results(project) == {}
+    assert analysis.view_inputs(project) is None
 
     before = os.getcwd()
     os.chdir(project.folder)
@@ -137,8 +139,8 @@ def test_the_status_says_what_stops_a_run(analysis_project_1_6, tmp_path, monkey
     real = analysis._load_model
 
     def others(path):
-        labels, ordering, fps, fitted = real(path)
-        return {f"another-{uuid}": value for uuid, value in labels.items()}, ordering, fps, fitted
+        loaded = real(path)
+        return dataclasses.replace(loaded, labels={f"another-{uuid}": value for uuid, value in loaded.labels.items()})
 
     monkeypatch.setattr(analysis, "_load_model", others)
     assert _status(project) == StepStatus(

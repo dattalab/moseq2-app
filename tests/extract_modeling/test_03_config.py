@@ -6,7 +6,7 @@ Setup writes a project's ``config.yaml`` with ``moseq2_extract.project.generate_
 
 It does not write a template. It writes every setting each stage's options
 classes declare, at its declared default, into that stage's section
-(``extract``, ``pca``, ``model``, ``crowd_movies``), with ``camera_type`` and
+(``extract``, ``pca``, ``model``, ``analysis``), with ``camera_type`` and
 ``animals`` at the top, so the contents of a user's config are a function of
 those declarations.
 

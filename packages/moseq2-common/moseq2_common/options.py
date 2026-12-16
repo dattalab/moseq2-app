@@ -35,7 +35,7 @@ help text live together. From that class:
   ``exclude``; ``typed_exclude`` reads them.
 
 ``config.yaml`` has one section per stage, named by each class's ``SECTION``
-(``extract``, ``pca``, ``model``, ``crowd_movies``), and ``camera_type`` at its
+(``extract``, ``pca``, ``model``, ``analysis``), and ``camera_type`` at its
 top level. A field declared with ``setting=False`` is a one-run switch: a flag on
 the command line and an argument of the notebook's function, never read from
 ``config.yaml``, a session entry or a job file.
@@ -107,7 +107,7 @@ _KEY = "moseq2_option"
 
 #: The sections of config.yaml: one per stage, and ``computing``, which holds a block per step that does long
 #: work (``moseq2_common.computing``).
-SECTIONS = ("extract", "pca", "model", "crowd_movies", "computing")
+SECTIONS = ("extract", "pca", "model", "analysis", "computing")
 
 #: The keys config.yaml holds at its top level, outside the sections; ``job`` is a job settings file's.
 TOP_LEVEL_KEYS = ("camera_type", "animals", "groups", "exclude", "job")
@@ -482,7 +482,7 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
 def _stray_message(config_file, stray: list[str]) -> str:
     return (f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
             f"they are ignored: {_ticked(stray)}. The top level holds only camera_type, groups and exclude; "
-            "move each of those lines into the section of its stage (extract, pca, model or crowd_movies), "
+            "move each of those lines into the section of its stage (extract, pca, model or analysis), "
             "or delete it, to silence this message.")
 
 

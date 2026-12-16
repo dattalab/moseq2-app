@@ -66,7 +66,10 @@ its next run finishes them without fitting again.
 What reads them: ``statistics``, ``summary``, ``bouts``, ``transitions``,
 ``crowd_movie``, ``groups``, ``regroup`` and ``group_movie``, each for the
 project's current model, and ``MEASURES``, each measure's column, name and
-unit.
+unit. Analysis (``moseq2_viz.project``) computes each recording's rows for the
+recordings Apply model labels too, by the same functions: ``recording_measures``
+(each frame's measures), ``syllable_rows`` (a recording's rows of
+``statistics.csv``), ``labelled_rows`` and ``transition_counts``.
 
 The file layer is reached through its modules (``grouping``, ``crowd_in_place``), never by a name imported
 from them.
@@ -102,8 +105,9 @@ from moseq2_viz.syllable_files import (BOUTS, CROWD_MOVIES, GROUP_MOVIES, GROUPI
                                        stage_output, stage_record, tiled_inputs)
 
 __all__ = ["GROUPING_SETTINGS", "MEASURES", "MOVIE_SETTINGS", "STAGES", "SyllableResults",
-           "bouts", "compute", "crowd_movie", "group_movie", "groups", "regroup", "results_folder", "statistics",
-           "summary", "transitions"]
+           "bouts", "compute", "crowd_movie", "group_movie", "groups", "labelled_rows", "recording_measures",
+           "regroup", "results_folder", "statistics", "summary", "syllable_rows", "transition_counts",
+           "transitions"]
 
 #: How each stage is named in what the run says (Claude's drafts).
 TITLES = {"statistics": "each syllable's statistics", "crowd_movies": "each syllable's crowd movie",
@@ -255,15 +259,20 @@ def _scores_index(scores: Path, uuids: Sequence[str]) -> dict[str, np.ndarray]:
         return {uuid: np.asarray(f["scores_idx"][uuid][()], dtype=float) for uuid in uuids}
 
 
-def _labelled_rows(ctx: _Context, rows: int) -> int:
-    """How many of a recording's first ``rows`` rows of scores the model labels: every one, or, for a model fitted
-    with ``percent_split`` and no recordings held out, those before the last ``percent_split`` percent, which the
-    fit kept out to check against (as moseq2-model's ``get_training_data_splits`` splits them)."""
-    run = ctx.contents.get("run_parameters") or {}
+def labelled_rows(run_parameters: Mapping | None, rows: int) -> int:
+    """How many of a fitted recording's first ``rows`` rows of scores a model fitted with ``run_parameters`` (its
+    file's) labels: every one, or, for a model fitted with ``percent_split`` and no recordings held out, those
+    before the last ``percent_split`` percent, which the fit kept out to check against (as moseq2-model's
+    ``get_training_data_splits`` splits them)."""
+    run = run_parameters or {}
     split = float(run.get("percent_split") or 0)
     if run.get("hold_out") or split <= 0:
         return rows
     return rows - int(np.ceil(rows * split / 100))
+
+
+def _labelled_rows(ctx: _Context, rows: int) -> int:
+    return labelled_rows(ctx.contents.get("run_parameters"), rows)
 
 
 def _runs(labels: np.ndarray) -> list[tuple[int, int, int]]:
@@ -325,9 +334,19 @@ def _measures(scalars: Mapping[str, np.ndarray], fps: float, roi: np.ndarray | N
     return out
 
 
-def _syllable_rows(key: str, uuid: str, labels: np.ndarray, index: np.ndarray, measures: Mapping[str, np.ndarray],
-                   fps: float, syllables: range, n: int) -> tuple[list[dict], list[dict], dict]:
-    """One recording's rows of ``statistics.csv`` and ``bouts.csv``, and what ``summary.csv`` pools from it."""
+def recording_measures(path: Path, fps: float) -> tuple[dict[str, np.ndarray], float]:
+    """Each frame's value of every measure of the recording whose extraction is ``path`` (``_measures``), and its
+    frame rate: the extraction's, or ``fps`` when it records none."""
+    scalars, found, roi = _scalars(path)
+    fps = found or fps
+    return _measures(scalars, fps, roi), fps
+
+
+def syllable_rows(key: str, uuid: str, labels: np.ndarray, index: np.ndarray, measures: Mapping[str, np.ndarray],
+                  fps: float, syllables: range, n: int) -> tuple[list[dict], list[dict], dict]:
+    """One recording's rows of ``statistics.csv`` and ``bouts.csv``, and what ``summary.csv`` pools from it (its
+    bouts and labelled frames in all, ``bouts`` and ``frames``, and each syllable's bout lengths and frames'
+    values)."""
     runs = _runs(labels)
     total_bouts = len(runs)
     labelled = labels >= 0
@@ -382,7 +401,7 @@ def _summary(per_recording: Sequence[dict], names: Sequence[str], fps: float, sy
     return pd.DataFrame(rows)
 
 
-def _transition_counts(sequences: Sequence[np.ndarray], n: int) -> np.ndarray:
+def transition_counts(sequences: Sequence[np.ndarray], n: int) -> np.ndarray:
     """How many times each of syllables 0 to n - 1 followed each other one, over every recording's runs."""
     counts = np.zeros((n, n), dtype=np.int64)
     for labels in sequences:
@@ -415,9 +434,7 @@ def _statistics(ctx: _Context) -> None:
         for key in ctx.keys:
             checkpoint()
             uuid = ctx.uuids[key]
-            scalars, fps, roi = _scalars(ctx.extractions[key])
-            fps = fps or ctx.fps
-            measures = _measures(scalars, fps, roi)
+            measures, fps = recording_measures(ctx.extractions[key], ctx.fps)
             names.update(dict.fromkeys(measures))
             labels = ctx.labels[uuid]
             index = indexes[uuid]
@@ -427,7 +444,7 @@ def _statistics(ctx: _Context) -> None:
                     f"have {len(index)} frames for it, so its labels can't be matched to its frames.",
                     fix="run Fit model again on these scores (`moseq2 fit-model`).")
             index = index[:len(labels)]
-            found, bouts_found, summed = _syllable_rows(key, uuid, labels, index, measures, fps, syllables, ctx.n)
+            found, bouts_found, summed = syllable_rows(key, uuid, labels, index, measures, fps, syllables, ctx.n)
             rows += found
             bout_rows += bouts_found
             pooled.append(summed)
@@ -438,7 +455,7 @@ def _statistics(ctx: _Context) -> None:
     summary_table = _summary(pooled, list(names), ctx.fps, syllables).reindex(columns=columns[2:])
     bout_table = pd.DataFrame(bout_rows, columns=["recording", "uuid", "syllable", "start_frame", "frames", "seconds",
                                                   "shown"])
-    counts = _transition_counts([ctx.labels[ctx.uuids[key]] for key in ctx.keys], ctx.n)
+    counts = transition_counts([ctx.labels[ctx.uuids[key]] for key in ctx.keys], ctx.n)
     community, order = grouping.transition_communities(counts)
     position = np.empty(ctx.n, dtype=int)
     position[order] = np.arange(ctx.n)

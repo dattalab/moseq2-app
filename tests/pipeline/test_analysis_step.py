@@ -1,18 +1,17 @@
 """The notebook's Analysis step: ``from moseq2_app.notebook import analysis`` then ``analysis()``.
 
 Running the cell only opens the GUI: "Computed", the step's status and each
-part of the analysis with whether it is up to date, then the dashboard of what
-the saved analysis gives: the syllables, each with a name box, its share of
-frames, its median length and Watch once its crowd movie is ready; how the
-groups differ; transitions; and the fingerprints and the dendrogram, drawn from
-the numbers saved beside their figures. Opening it computes
-nothing. Its button runs ``moseq2_viz.project.analyze`` in the background, each
-part's row following the run and Watch appearing beside each syllable as its
-crowd movie is done. A name typed is saved with a record naming the model;
-names saved for an earlier fit are a decision first (W50). With no model the
-step waits (W51), showing nothing else. While Fit model is out of date or
-running, the step says why it is out of date and shows what it computed
-before, its button asking first whether to go ahead (decision 9).
+part of the analysis with whether it is up to date, then the group comparisons
+the saved analysis gives (``moseq2_viz.project.views``) with the view settings'
+controls, offering only the choices that go together, and the fingerprints,
+drawn from the numbers saved beside their figure. Opening it computes nothing.
+Its button runs ``moseq2_viz.project.analyze`` in the background, each part's
+row following the run. A view setting chosen is saved to ``config.yaml``, the
+comparisons drawn again at once, and their figures and exports written again a
+moment later. With no model the step waits (W51), showing nothing else. While
+Fit model is out of date or running, the step says why it is out of date and
+shows what it computed before, its button asking first whether to go ahead
+(decision 9).
 
 Every test works on a light copy (``analysis_projects.light_copy``) of the
 project ``moseq2 analyze`` ran in (``conftest.analyzed``). Fit model's status
@@ -31,6 +30,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import importlib
 import io
 import json
 import os
@@ -41,18 +41,19 @@ import time
 import warnings
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from analysis_projects import light_copy
-from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_common.yaml import read_yaml, write_config, write_yaml
 
 #: Each part's record in the analysis folder, for the parts the tests make run.
-RECORDS = {"fingerprints": "plots/moseq_fingerprint.yaml", "dendrogram": "plots/syllable_dendrogram.yaml",
-           "usage": "plots/syll_stat.yaml", "crowd_movies": "crowd_movies.yaml"}
+RECORDS = {"fingerprints": "plots/moseq_fingerprint.yaml", "usage": "plots/syll_stat.yaml",
+           "views": "plots/group_comparison.yaml"}
 
 #: What the GUI's page holds, all of which reaches the browser as JSON.
-SYNCED = ("status", "parts", "run", "lines", "problem", "results", "names", "labeler", "decision", "movies",
-          "figures", "phase")
+SYNCED = ("status", "parts", "run", "lines", "problem", "views", "controls", "values", "figures", "phase",
+          "exportable")
 
 
 @pytest.fixture
@@ -141,9 +142,9 @@ def _stand_in(monkeypatch, runs) -> None:
 
     real = analysis._parts
 
-    def parts(ctx, crowd):
+    def parts(ctx):
         return [dataclasses.replace(part, run=lambda record, part=part: runs[part.key](part, ctx))
-                if part.key in runs else part for part in real(ctx, crowd)]
+                if part.key in runs else part for part in real(ctx)]
 
     monkeypatch.setattr(analysis, "_parts", parts)
 
@@ -164,7 +165,8 @@ def _files(folder) -> dict:
             for path in Path(folder).rglob("*")}
 
 
-def test_opening_shows_saved_results_without_computing(project, in_folder, fit_up_to_date, monkeypatch):
+def test_opening_shows_the_saved_comparisons_without_computing(project, in_folder, fit_up_to_date, monkeypatch):
+    from moseq2_common.options import to_gui
     from moseq2_viz import project as analysis
 
     ran = []
@@ -172,23 +174,26 @@ def test_opening_shows_saved_results_without_computing(project, in_folder, fit_u
     before = _files(project.folder)
 
     widget = _open(project, in_folder)
-    from moseq2_app.notebook.analysis import PART_NAMES
+    from moseq2_app.notebook.analysis import PART_NAMES, VIEW_SETTINGS
 
     assert widget.problem == {}
     assert widget.status["state"] == "current", widget.status
     assert widget.status["text"].startswith("Up to date")
+    assert set(PART_NAMES) == set(analysis.PARTS)
     assert widget.parts == [{"key": key, "name": PART_NAMES[key], "state": "current"} for key in analysis.PARTS]
-    results = analysis.analysis_results(project)
-    shown = {key: value for key, value in results.items() if key not in ("names", "earlier_names")}
-    assert widget.results == {**shown, "group_chart": analysis.GROUP_CHART}
-    assert len(results["syllables"]) > analysis.GROUP_CHART
-    assert (widget.labeler, widget.decision, widget.names) == (True, {}, {})
-    # each syllable's crowd movie that `moseq2 analyze` rendered can be watched
-    assert widget.movies == [s for s in results["syllables"] if analysis.crowd_movie(project, s) is not None]
-    assert widget.movies[:3] == [0, 1, 2]
-    # the fingerprints and the dendrogram, as the numbers saved beside their figures
-    assert widget.figures == {key: analysis.figure_data(project, key) for key in ("fingerprints", "dendrogram")}
-    assert widget.figures["fingerprints"]["rows"] and widget.figures["dendrogram"]["leaves"]
+    settings = analysis.view_settings(project)
+    assert widget.views == analysis.views(analysis.view_inputs(project), settings)
+    assert [group["name"] for group in widget.views["groups"]] == ["amph", "saline"]
+    assert len(widget.views["comparison"]["rows"]) == 47
+    assert widget.values == to_gui(settings, VIEW_SETTINGS)
+    # with no test chosen there is no post-hoc test or correction to choose
+    assert settings.test == "none"
+    assert list(widget.controls) == ["point_estimate", "spread", "show_recordings", "test", "measure", "transitions",
+                                     "grouping_cut"]
+    # the fingerprints, as the numbers saved beside their figure
+    assert widget.figures == {"fingerprints": analysis.figure_data(project, "fingerprints")}
+    assert widget.figures["fingerprints"]["rows"]
+    assert widget.exportable is True
     assert widget.run["state"] == "idle"
     assert widget.phase == "analysis"
     # nothing ran and nothing was written
@@ -206,22 +211,23 @@ def test_analyze_runs_in_the_background_and_the_rows_follow(analyzed, project, i
     assert {part["key"]: part["state"] for part in widget.parts} == {
         key: "none" if key in ("fingerprints", "usage") else "current" for key in analysis.PARTS}
     assert widget.status["state"] == "stale"
-    # out of date, the dashboard shows what is saved; a figure shows only while its part is up to date
-    assert widget.results and sorted(widget.figures) == ["dendrogram"]
+    # out of date, the comparisons show what is saved; a figure shows only while its part is up to date
+    assert widget.views["comparison"]["rows"] and widget.figures == {}
 
     widget.start()
 
     # the button returns at once: the analysis runs in the background
     assert widget.run["state"] == "running"
     keys = list(analysis.PARTS)
+    assert keys.index("fingerprints") == 3 and keys[-2:] == ["usage", "views"]
     _until(lambda: _items(widget).get("fingerprints") == "running")
-    assert _items(widget) == {**dict.fromkeys(keys[:2], "done"), "fingerprints": "running",
-                              **dict.fromkeys(keys[3:], "waiting")}
+    assert _items(widget) == {**dict.fromkeys(keys[:3], "done"), "fingerprints": "running",
+                              **dict.fromkeys(keys[4:], "waiting")}
     gates["fingerprints"].set()
     _until(lambda: _items(widget).get("usage") == "running")
-    assert _items(widget) == {**dict.fromkeys(keys[:-2], "done"), "usage": "running", "crowd_movies": "waiting"}
+    assert _items(widget) == {**dict.fromkeys(keys[:-2], "done"), "usage": "running", "views": "waiting"}
     # the fingerprints are up to date, so their figure shows
-    assert sorted(widget.figures) == ["dendrogram", "fingerprints"]
+    assert sorted(widget.figures) == ["fingerprints"]
     gates["usage"].set()
     run = widget.wait(60)
 
@@ -234,142 +240,96 @@ def test_analyze_runs_in_the_background_and_the_rows_follow(analyzed, project, i
                      for key, title in analysis.PARTS.items()]
 
 
-def test_watch_appears_per_syllable_as_its_movie_is_ready(analyzed, project, in_folder, fit_up_to_date, monkeypatch,
-                                                        gates):
-    from moseq2_common import report
-
-    made = sorted((analyzed.folder / "crowd_movies").glob("syllable_sorted-id-*.mp4"))
-    assert len(made) > 2
-    movies = _folder(project) / "crowd_movies"
-
-    def render(part, ctx):
-        """Render as ``moseq2_viz.io.video.write_crowd_movies`` does, most used first, the bar advanced as each
-        movie is written; the first waits for the test, and the second is half written before it waits."""
-        with report.progress("Rendering crowd movies", len(made), unit="syllable") as bar:
-            for i, movie in enumerate(made):
-                report.checkpoint()
-                target = movies / movie.name
-                target.unlink(missing_ok=True)
-                if i == 1:
-                    target.write_bytes(movie.read_bytes()[:movie.stat().st_size // 2])
-                if i < 2:
-                    assert gates[i].wait(60)
-                    report.checkpoint()
-                shutil.copyfile(movie, target)
-                bar.advance()
-        _put_back(analyzed, part, ctx)
-
-    _forget(project, "crowd_movies")
-    _stand_in(monkeypatch, {"crowd_movies": render})
-    widget = _open(project, in_folder)
-    from moseq2_app.notebook.analysis import _whole
-
-    sent = []
-    monkeypatch.setattr(widget, "send", lambda content, buffers=None: sent.append((content, buffers)))
-
-    widget.start()
-
-    _until(lambda: widget.run["items"]["crowd_movies"].get("total") == len(made))
-    assert widget.run["items"]["crowd_movies"]["state"] == "running"
-    # the movies of the earlier render are gone, so there is nothing to watch until a movie is done
-    assert widget.movies == []
-    gates[0].set()
-    _until(lambda: widget.movies == [0])
-    assert widget.run["items"]["crowd_movies"]["done"] == 1
-    widget._on_msg(widget, {"action": "movie", "syllable": 0}, [])
-    widget._on_msg(widget, {"action": "movie", "syllable": 1}, [])
-    assert sent == [({"movie": 0}, [made[0].read_bytes()]), ({"movie": 1, "missing": True}, None)]
-
-    # stopped while the second movie is half written: that movie is not offered
-    _until(lambda: (movies / made[1].name).is_file(), what="the second movie")
-    widget.stop()
-    gates[1].set()
-    run = widget.wait(60)
-    assert run["state"] == "stopped", widget.problem
-    assert run["items"]["crowd_movies"]["state"] == "stopped"
-    assert (_whole(movies / made[1].name), _whole(made[1])) == (False, True)
-    assert widget.movies == [0]
-
-    # rendered again to the end, every movie can be watched
-    widget.start()
-    run = widget.wait(60)
-    assert run["state"] == "finished", widget.problem
-    assert widget.movies == list(range(min(len(made), len(widget.results["syllables"]))))
-    assert widget.status["state"] == "current", widget.status
-
-
-def test_names_are_saved_as_typed_with_their_record(project, in_folder, fit_up_to_date):
-    from moseq2_common.records import sidecar_path
+def test_a_view_setting_chosen_is_saved_drawn_at_once_and_written_a_moment_later(project, in_folder,
+                                                                                fit_up_to_date, monkeypatch):
+    page = importlib.import_module("moseq2_app.notebook.analysis")
     from moseq2_viz import project as analysis
-    from moseq2_viz.labels import labelled_in
 
-    names = _folder(project) / analysis.NAMES_FILE
-    # a note the 1.x labeler saved beside a syllable stays as it is
-    write_yaml({3: {"label": "", "desc": "turns left", "crowd_movie_path": "crowd_movies/three.mp4"}}, str(names))
+    monkeypatch.setattr(page, "WRITE_AFTER", 0.05)
+    tests_file = Path(project.folder) / "exports" / "analyze" / "group_tests.csv"
     widget = _open(project, in_folder)
-    assert widget.labeler is True
+    assert pd.read_csv(tests_file, encoding="utf-8-sig").empty
 
-    widget._on_msg(widget, {"action": "name", "syllable": 0, "name": "rear"}, [])
-    widget._on_msg(widget, {"action": "name", "syllable": 3, "name": " groom "}, [])
+    widget._on_msg(widget, {"action": "view", "key": "test", "value": "parametric"}, [])
 
-    assert widget.names == {"0": "rear", "3": "groom"}
-    assert read_yaml(str(names)) == {
-        0: {"label": "rear"},
-        3: {"label": "groom", "desc": "turns left", "crowd_movie_path": "crowd_movies/three.mp4"}}
-    # the record beside the names names the model whose syllables they name
-    assert sidecar_path(names).is_file()
-    assert len(labelled_in(names)) == 1
-    assert analysis._names_fit(names, analysis.model_file(project), project)
-    assert analysis.analysis_results(project)["names"] == {0: "rear", 3: "groom"}
-    assert _open(project, in_folder).names == {"0": "rear", "3": "groom"}
+    assert read_yaml(str(project.config_file))["analysis"]["test"] == "parametric"
+    assert widget.values["test"] == "parametric"
+    assert widget.views["test_name"] == "Welch's t-test"
+    assert all(len(row["tests"]) == 1 for row in widget.views["comparison"]["rows"])
+    # a test chosen: the correction can be chosen; with two groups there is no post-hoc test
+    assert "correction" in widget.controls and "post_hoc" not in widget.controls
+    assert [c["label"] for c in widget.controls["test"]["choices"]][1:] == [
+        "Welch's t-test (parametric)", "Mann-Whitney U (nonparametric)"]
+    # the views went out of date with the setting, and are written again a moment later
+    _until(lambda: not pd.read_csv(tests_file, encoding="utf-8-sig").empty, what="the exports")
+    _until(lambda: widget._timer is not None and not widget._timer.is_alive(), what="the writing")
+    assert widget.problem == {}
+    assert analysis.status_by_part(project).parts["views"] == "current"
+    assert {part["key"]: part["state"] for part in widget.parts}["views"] == "current"
+    assert set(pd.read_csv(tests_file, encoding="utf-8-sig")["test"]) == {"Welch's t-test"}
 
-    # an emptied box clears the name
-    widget._on_msg(widget, {"action": "name", "syllable": 0, "name": ""}, [])
-    assert widget.names == {"3": "groom"}
-    assert read_yaml(str(names))[0] == {"label": ""}
-    # a syllable the table doesn't list is not named
-    widget._on_msg(widget, {"action": "name", "syllable": 999, "name": "walk"}, [])
-    assert 999 not in read_yaml(str(names))
+    # the median chosen while the spread is the standard error: the spread becomes the interquartile range
+    widget._on_msg(widget, {"action": "view", "key": "point_estimate", "value": "median"}, [])
+    saved = read_yaml(str(project.config_file))["analysis"]
+    assert (saved["point_estimate"], saved["spread"]) == ("median", "iqr")
+    assert (widget.values["point_estimate"], widget.values["spread"]) == ("median", "iqr")
+    assert "sem" not in [c["value"] for c in widget.controls["spread"]["choices"]]
+
+    # the same choice again, or a key that is no view setting, saves nothing
+    before = project.config_file.read_bytes()
+    widget._on_msg(widget, {"action": "view", "key": "spread", "value": "iqr"}, [])
+    widget._on_msg(widget, {"action": "view", "key": "exclude", "value": ["x"]}, [])
+    assert project.config_file.read_bytes() == before
+    _until(lambda: not widget._timer.is_alive(), what="the writing")
     assert widget.problem == {}
 
 
-def test_names_from_an_earlier_fit_ask_before_clearing(project, in_folder, fit_up_to_date):
-    from moseq2_common.records import read_record, sidecar_path, write_sidecar
-    from moseq2_viz import project as analysis
-    from moseq2_viz.labels import SYLLABLE_LABELS_STEP, save_record
+def test_only_choices_that_go_together_are_offered():
+    from moseq2_app.notebook.analysis import TEST_LABELS, controls, fitting
+    from moseq2_viz.options import AnalysisOptions
 
-    names = _folder(project) / analysis.NAMES_FILE
-    write_yaml({0: {"label": "rear"}, 1: {"label": "groom"}}, str(names))
-    save_record(names, SYLLABLE_LABELS_STEP, [analysis.model_file(project)], project=project)
-    # the names were given to an earlier fit of the model, which ended on 1 November
-    record = read_record(names)
-    record["inputs"][0]["run"] = {"step": "fit-model", "started": "2026-11-01T09:00:00",
-                                  "ended": "2026-11-01T10:00:00"}
-    write_sidecar(names, record)
+    chosen = AnalysisOptions(test="parametric", correction="holm")
+
+    # one group: nothing to test
+    assert {"test", "post_hoc", "correction"} & set(controls(chosen, 1)) == set()
+    # two groups: the tests named for two, the correction, no post-hoc test
+    two = controls(chosen, 2)
+    assert "post_hoc" not in two and "correction" in two
+    assert {c["value"]: c["label"] for c in two["test"]["choices"]}["parametric"] == TEST_LABELS[True]["parametric"]
+    # more: the post-hoc tests that follow the test chosen
+    three = controls(chosen, 3)
+    labels = {c["value"]: c["label"] for c in three["test"]["choices"]}
+    assert labels["nonparametric"] == "Kruskal-Wallis (nonparametric)"
+    assert [c["value"] for c in three["post_hoc"]["choices"]] == ["none", "welch", "tukey"]
+    nonparametric = AnalysisOptions(test="nonparametric")
+    assert [c["value"] for c in controls(nonparametric, 3)["post_hoc"]["choices"]] == ["none", "dunn"]
+    # no test, no post-hoc test or correction
+    assert {"post_hoc", "correction"} & set(controls(AnalysisOptions(test="none"), 3)) == set()
+    # the standard error goes with the mean only
+    assert "sem" in [c["value"] for c in controls(chosen, 2)["spread"]["choices"]]
+    median = AnalysisOptions(point_estimate="median", spread="iqr")
+    assert "sem" not in [c["value"] for c in controls(median, 2)["spread"]["choices"]]
+
+    # choices that don't go together become ones that do
+    assert fitting(AnalysisOptions(point_estimate="median", spread="sem"), 2).spread == "iqr"
+    assert fitting(AnalysisOptions(test="nonparametric", post_hoc="tukey"), 3).post_hoc == "none"
+    assert fitting(AnalysisOptions(test="parametric", post_hoc="tukey"), 3).post_hoc == "tukey"
+    kept = AnalysisOptions(test="parametric", post_hoc="welch")
+    assert fitting(kept, 3) is kept
+
+
+def test_with_one_group_every_recording_is_summarized_and_there_is_nothing_to_test(project, in_folder,
+                                                                                 fit_up_to_date):
+    data = read_yaml(str(project.config_file))
+    data["groups"] = {key: "saline" for key in data["groups"]}
+    data["analysis"] = {**dict(data.get("analysis") or {}), "test": "parametric"}
+    write_config(data, str(project.config_file))
 
     widget = _open(project, in_folder)
-    from moseq2_app.notebook.analysis import CLEAR, EARLIER_TITLE, NOT_NOW
 
-    assert widget.decision == {
-        "title": EARLIER_TITLE,
-        "text": "2 syllables have names you gave them for the model fitted on 2026-11-01 at 10:00 am. The model was "
-                "fitted again since then, so each number may now be a different movement.",
-        "choices": [{"action": "clear_names", "label": CLEAR}, {"action": "not_now", "label": NOT_NOW}]}
-    assert (widget.labeler, widget.names) == (False, {})
-    assert widget.results["syllables"]
-    # no name box shows, so nothing is saved over the old names
-    widget._on_msg(widget, {"action": "name", "syllable": 0, "name": "walk"}, [])
-    assert read_yaml(str(names))[0] == {"label": "rear"}
-
-    widget._on_msg(widget, {"action": "not_now"}, [])
-    assert (widget.decision, widget.labeler) == ({}, False)
-    assert names.is_file()
-    # opened again, it asks again
-    assert _open(project, in_folder).decision["title"] == EARLIER_TITLE
-
-    widget._on_msg(widget, {"action": "clear_names"}, [])
-    assert (names.exists(), sidecar_path(names).exists()) == (False, False)
-    assert (widget.decision, widget.labeler, widget.names) == ({}, True, {})
+    assert widget.views["groups"] == [{"name": "saline", "n": 20}]
+    assert all(row["tests"] == [] for row in widget.views["comparison"]["rows"])
+    assert {"test", "post_hoc", "correction"} & set(widget.controls) == set()
     assert widget.problem == {}
 
 
@@ -386,7 +346,7 @@ def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_the
     from moseq2_viz import project as analysis
 
     ran = []  # the analysis' work, once nothing stops it
-    monkeypatch.setattr(analysis, "_analyze", lambda project: ran.append(project.folder))
+    monkeypatch.setattr(analysis, "_analyze", lambda project, typed: ran.append(project.folder))
     # the bundle's model was fitted before records: Fit model is not up to date
     assert status.step_status(project, "fit-model").state not in ("current", "running")
     label = status.gui_labels(project)
@@ -400,7 +360,7 @@ def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_the
     assert widget.status == {"state": "stale", "text": judged.text, "blocked": False, "behind": found.note}
     # what was computed before shows, each part as up to date as its own record says
     assert {part["state"] for part in widget.parts} == {"current"}
-    assert widget.results["syllables"] and widget.movies and sorted(widget.figures) == ["dendrogram", "fingerprints"]
+    assert widget.views["comparison"]["rows"] and sorted(widget.figures) == ["fingerprints"]
     widget.start()
     widget.wait(60)
     assert widget.status["question"] == {"title": found.note, "text": found.means}
@@ -442,8 +402,7 @@ def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_the
     widget.refresh()
     assert widget.status == {"state": "blocked", "text": "Waiting for Fit model, which hasn't been run yet. Run it "
                                                          "first.", "blocked": True}
-    assert (widget.parts, widget.results, widget.movies, widget.figures, widget.decision, widget.labeler) == (
-        [], {}, [], {}, {}, False)
+    assert (widget.parts, widget.views, widget.controls, widget.figures) == ([], {}, {}, {})
     widget.start()
     widget.wait(60)
     # nothing starts or asks
@@ -453,17 +412,18 @@ def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_the
     _hold_up_to_date(monkeypatch)
     widget.refresh()
     assert widget.status["state"] == "current"
-    assert widget.results["syllables"]
+    assert widget.views["comparison"]["rows"]
 
 
 def test_nothing_printed_reaches_the_cell(analyzed, project, in_folder, fit_up_to_date, monkeypatch):
     import IPython.display
 
-    import moseq2_viz.labels
+    page = importlib.import_module("moseq2_app.notebook.analysis")
     from moseq2_viz import project as analysis
 
     shown = []
     monkeypatch.setattr(IPython.display, "display", lambda *objects, **kwargs: shown.append(objects))
+    monkeypatch.setattr(page, "WRITE_AFTER", 0.05)
     cell_out, cell_err = io.StringIO(), io.StringIO()
     monkeypatch.setattr(sys, "stdout", cell_out)
     monkeypatch.setattr(sys, "stderr", cell_err)
@@ -482,18 +442,18 @@ def test_nothing_printed_reaches_the_cell(analyzed, project, in_folder, fit_up_t
 
     _forget(project, "usage")
     _stand_in(monkeypatch, {"usage": usage})
-    # reading the project, the run, and saving a name each print
-    monkeypatch.setattr(analysis, "analysis_results", noisy(analysis.analysis_results))
-    monkeypatch.setattr(moseq2_viz.labels, "save_record", noisy(moseq2_viz.labels.save_record))
+    # reading the project, the run, and writing the views after a choice each print
+    monkeypatch.setattr(analysis, "view_inputs", noisy(analysis.view_inputs))
+    monkeypatch.setattr(analysis, "write_views", noisy(analysis.write_views))
 
     widget = _open(project, in_folder)
     widget._on_msg(widget, {"action": "start", "settings": {}}, [])
     run = widget.wait(60)
     assert run["state"] == "finished", widget.problem
     monkeypatch.setattr(widget, "send", lambda *args, **kwargs: None)
-    for content in ({"action": "name", "syllable": 0, "name": "rear"}, {"action": "movie", "syllable": 0},
-                    {"action": "not_now"}, {"action": "clear_names"}):
+    for content in ({"action": "view", "key": "test", "value": "parametric"}, {"action": "export"}):
         widget._on_msg(widget, content, [])
+    _until(lambda: widget._timer is not None and not widget._timer.is_alive(), what="the writing")
 
     assert widget.problem == {}
     assert (cell_out.getvalue(), cell_err.getvalue(), shown) == ("", "", [])
@@ -504,25 +464,22 @@ def test_every_chart_shown_is_saved(project, in_folder, fit_up_to_date):
 
     plots = _folder(project) / analysis.PLOTS
     widget = _open(project, in_folder)
-    results = widget.results
 
-    # the page draws the syllables (saved as the usage plot), how the groups differ with two groups or more, the
-    # transitions, and the fingerprints and the dendrogram from the numbers saved beside their figures
-    drawn = ["usage", "share_of_frames", "transition_grids", *sorted(widget.figures)]
-    assert len(results["groups"]) > 1 and results["transition_syllables"]
-    assert sorted(widget.figures) == ["dendrogram", "fingerprints"]
-    for key in drawn:
-        stem = plots / analysis.FIGURES[key]
+    # the page draws the group comparisons, saved as their figures with their numbers in exports/analyze, and the
+    # fingerprints from the numbers saved beside their figure
+    assert len(widget.views["groups"]) > 1
+    for view in ("comparison", "summary", "transitions"):
+        stem = plots / analysis.VIEW_FIGURES[view]
         for suffix in (".png", ".pdf", ".yaml"):
-            assert stem.with_name(f"{stem.name}{suffix}").is_file(), (key, suffix)
-    for key, data in widget.figures.items():
-        stem = plots / analysis.FIGURES[key]
-        assert data == json.loads(stem.with_name(f"{stem.name}.json").read_text(encoding="utf-8"))
-    # each chart covers what its saved figure covers
-    assert results["group_chart"] == analysis.GROUP_CHART
-    assert results["transition_syllables"] == list(range(analysis.TRANSITION_CHART))
+            assert stem.with_name(f"{stem.name}{suffix}").is_file(), (view, suffix)
+    exports = Path(project.folder) / "exports" / "analyze"
+    assert {path.stem for path in exports.glob("*.csv")} == set(analysis.EXPORTS) - {"syllable_groups",
+                                                                                     "coassignment"}
+    assert sorted(widget.figures) == ["fingerprints"]
+    stem = plots / analysis.FIGURES["fingerprints"]
+    assert widget.figures["fingerprints"] == json.loads(stem.with_name(f"{stem.name}.json").read_text(encoding="utf-8"))
 
     # a figure out of date is not shown
-    _forget(project, "dendrogram")
+    _forget(project, "fingerprints")
     widget.refresh()
-    assert sorted(widget.figures) == ["fingerprints"]
+    assert widget.figures == {}

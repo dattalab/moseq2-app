@@ -1,23 +1,26 @@
 """Analysis in a project: ``moseq2_viz.project.analyze``, which ``moseq2 analyze`` runs.
 
 For the project's current model and the groups in ``config.yaml``, a run writes
-into the model's analysis folder (``models/model/`` for ``models/model.p``) what
-the 1.x Analysis notebook computed: ``moseq_df`` and ``stats_df`` (``.parquet``
-and ``.csv``), each group's transition matrix and syllable counts (``.csv``), a
-crowd movie of each syllable (``crowd_movies/``), and figures in ``plots/``
-(``.png``, ``.pdf``): the fingerprints and the syllable dendrogram, each with
-the numbers it draws beside it (``.json``), the transition matrices, the share of frames by group, the transition grids, the scalar
-summary, the group and per-recording position heatmaps, the transition graph and
-the usage plot. Each part keeps a record of what it was made from, and a run
-computes again only the parts whose record is out of date with the model, the
-extractions, the groups or the settings, saying which it skipped. Every
-recording in one group is a warning, and the group comparison is left out; a
-project with no model stops, saying to fit one first (W47).
+into the model's analysis folder (``models/model/`` for ``models/model.p``):
+``moseq_df`` and ``stats_df`` (``.parquet`` and ``.csv``), each recording's
+measures of each syllable, each group's transition matrix and syllable counts
+(``.csv``), and figures in ``plots/`` (``.png``, ``.pdf``): the fingerprints,
+with the numbers they draw beside them (``.json``), the transition matrices, the
+scalar summary, the group and per-recording position heatmaps, the transition
+graph and the usage plot, then the group comparisons' figures, with the numbers
+behind them in ``exports/analyze/``. Each part keeps a record of what it was
+made from, and a run computes again only the parts whose record is out of date
+with the model, the extractions, the groups, the syllable names or the settings,
+saying which it skipped. Every recording in one group is a warning, and the
+comparisons summarize all of them; a project with no model stops, saying to fit
+one first (W47).
 
 A copy of the analysis bundle's project is analyzed once, by ``moseq2 analyze``
 (``conftest.analyzed``). A test that changes a project works on a light copy of
 it (``analysis_projects.light_copy``), with the parts' work replaced by a
-recorder where what is checked is which parts a run decides to compute.
+recorder where what is checked is which parts a run decides to compute. The
+file layer's crowd movies (``steps.make_crowd_movies``) are rendered from the
+same project.
 """
 
 from __future__ import annotations
@@ -32,7 +35,6 @@ import pytest
 from analysis_projects import analysis_files, light_copy, only_parts
 from moseq2_common.yaml import read_yaml, write_config
 from reporting import CollectingReporter
-from video import index_is_at_the_front, probe
 
 def _own(project) -> list[str]:
     """Analysis's own reasons for being out of date (``moseq2_common.up_to_date``), leaving out those of the steps
@@ -45,29 +47,27 @@ def _own(project) -> list[str]:
 #: Each part's record, in the analysis folder.
 RECORDS = {
     "statistics": "moseq_df.yaml",
+    "measures": "syllable_measures.yaml",
     "transition_matrices": "plots/transition_matrices.yaml",
     "fingerprints": "plots/moseq_fingerprint.yaml",
-    "dendrogram": "plots/syllable_dendrogram.yaml",
-    "share_of_frames": "plots/share_of_frames.yaml",
-    "transition_grids": "plots/transitions_most_used.yaml",
     "scalar_summary": "plots/scalars_summary.yaml",
     "group_heatmaps": "plots/group_heat_map.yaml",
     "recording_heatmaps": "plots/session_heat_map.yaml",
     "transition_graph": "plots/transitions.yaml",
     "usage": "plots/syll_stat.yaml",
-    "crowd_movies": "crowd_movies.yaml",
+    "views": "plots/group_comparison.yaml",
 }
 
-#: The figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record.
-FIGURES = ("transition_matrices", "moseq_fingerprint", "syllable_dendrogram", "share_of_frames",
-           "transitions_most_used", "scalars_summary", "group_heat_map", "session_heat_map", "transitions",
-           "syll_stat")
+#: The figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record. The bundle's model was fitted before
+#: Fit model grouped syllables by how alike they move, so the syllables that move alike are not drawn.
+FIGURES = ("transition_matrices", "moseq_fingerprint", "scalars_summary", "group_heat_map", "session_heat_map",
+           "transitions", "syll_stat", "group_comparison", "behavioral_summary", "transitions_by_group")
 #: The figures the notebook's page draws itself, each with the numbers it draws beside it (``.json``).
-DRAWN = ("moseq_fingerprint", "syllable_dendrogram")
+DRAWN = ("moseq_fingerprint",)
 
-#: The parts that compare groups; the dendrogram and the crowd movies (not separated by group) don't.
-BY_GROUP = ("statistics", "transition_matrices", "fingerprints", "share_of_frames", "transition_grids",
-            "scalar_summary", "group_heatmaps", "recording_heatmaps", "transition_graph", "usage")
+#: The parts that compare groups; each recording's measures (not separated by group) don't.
+BY_GROUP = ("statistics", "transition_matrices", "fingerprints", "scalar_summary", "group_heatmaps",
+            "recording_heatmaps", "transition_graph", "usage", "views")
 
 MOVIE = re.compile(r"syllable_sorted-id-(?P<sorted>\d+)_\(usage\)_original-id-(?P<original>\d+)\.mp4")
 
@@ -105,9 +105,10 @@ def test_analyze_writes_every_table_and_figure_with_a_record(analyzed):
         assert record["step"] == "analyze", name
         assert record["notes"]["part"] == part, name
         assert record["notes"]["syllables"] == 47, name
-
-    movies = sorted(int(MOVIE.fullmatch(p.name)["sorted"]) for p in (folder / "crowd_movies").glob("*.mp4"))
-    assert movies == list(range(47))
+    for name in ("syllable_measures.csv", "recording_measures.csv", "recording_transitions.csv"):
+        assert (folder / name).is_file(), name
+    assert not list((folder / "plots").glob("syllables_that_move_alike.*"))
+    assert not (folder / "crowd_movies").exists()
 
 
 def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
@@ -123,7 +124,7 @@ def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
     for title in PARTS.values():
         assert SKIPPED.format(title=title) in reporter.statuses, title
     assert reporter.statuses[-1].startswith("Analyzed 20 recordings in 2 groups (47 syllables) in ")
-    assert reporter.statuses[-1].endswith(f"0 results written, 12 already up to date. They are in {folder}.")
+    assert reporter.statuses[-1].endswith(f"0 results written, 10 already up to date. They are in {folder}.")
     assert {name: (folder / name).stat().st_mtime_ns for name in RECORDS.values()} == records
     assert _own(analyzed.project) == []
 
@@ -144,8 +145,7 @@ def test_changing_groups_redoes_only_what_compares_groups(analyzed, tmp_path, mo
     assert ran == list(BY_GROUP)
     changed = [line for line in reporter.statuses if "in a different group now" in line]
     assert len(changed) == 1 and f"{moved} (amph then, saline now)" in changed[0], reporter.statuses
-    assert "Up to date, so not computed again: the syllable dendrogram." in reporter.statuses
-    assert "Up to date, so not computed again: the crowd movies." in reporter.statuses
+    assert "Up to date, so not computed again: each recording's measures of each syllable." in reporter.statuses
     # the copy's records name the original's files; the original's are left as they were
     for group in ("amph", "saline"):
         assert (analyzed.folder / f"{group}_bigram_transition_matrix.csv").is_file(), group
@@ -191,7 +191,7 @@ def test_the_analysis_covers_the_syllables_that_occur_most(analysis_project_1_6)
     from moseq2_common.project import Project
     from moseq2_common.syllables import occurrences, original_numbers, usage_order
     from moseq2_viz.model.util import get_num_syllables_for_coverage, parse_model_results
-    from moseq2_viz.project import analysis_results, covering, model_file
+    from moseq2_viz.project import _context, covering, model_file
 
     project = Project.at(analysis_project_1_6)
     stored = joblib.load(model_file(project))
@@ -206,10 +206,7 @@ def test_the_analysis_covers_the_syllables_that_occur_most(analysis_project_1_6)
     assert n == 47 == get_num_syllables_for_coverage(labels, n_explained=99)
     assert counts[:n].sum() / counts.sum() >= 0.99 > counts[:n - 1].sum() / counts.sum()
 
-    results = analysis_results(project)
-    assert results["syllables"] == list(range(n))
-    assert results["original"] == original_numbers(model)[:n]
-    np.testing.assert_allclose(results["occurrences"], counts[:n] / counts.sum())
+    assert _context(project, quiet=True).syllables == n
 
 
 class _Watching(CollectingReporter):
@@ -257,19 +254,8 @@ def test_crowd_movies_render_most_used_first_one_at_a_time(analysis_project_1_6,
     assert originals == {i: ordering[i] for i in range(3)}
 
 
-def test_crowd_movies_play_in_a_browser(analyzed):
-    """Every crowd movie is H.264 in yuv420p, even-sized, with its index ahead of its frames."""
-    movies = sorted((analyzed.folder / "crowd_movies").glob("*.mp4"))
-    assert movies
-    for movie in movies:
-        codec, pixels, width, height = probe(movie, ("codec_name", "pix_fmt", "width", "height"))
-        assert (codec, pixels) == ("h264", "yuv420p"), movie
-        assert width % 2 == 0 and height % 2 == 0, (movie, width, height)
-        assert index_is_at_the_front(movie), movie
-
-
 def test_one_group_is_a_warning(analysis_project_1_6, tmp_path, monkeypatch):
-    """Every recording in one group: the run says so, leaves out the share of frames by group, and goes on."""
+    """Every recording in one group: the run says so and goes on, every part computed."""
     from moseq2_viz.project import ONE_GROUP, ONE_GROUP_FIX, PARTS, analyze
 
     project = light_copy(analysis_project_1_6, tmp_path / "project")
@@ -281,8 +267,7 @@ def test_one_group_is_a_warning(analysis_project_1_6, tmp_path, monkeypatch):
 
     assert reporter.warnings == [f"{ONE_GROUP.format(group='saline')} To fix it: {ONE_GROUP_FIX}"]
     assert run.groups == ["saline"]
-    assert ran == [key for key in PARTS if key != "share_of_frames"]
-    assert not list((Path(project.folder) / "models" / "model" / "plots").glob("share_of_frames.*"))
+    assert ran == list(PARTS)
 
 
 def test_no_model_says_to_fit_first(tmp_path):

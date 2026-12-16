@@ -1,3 +1,13 @@
+analysis:
+  correction: bh
+  grouping_cut: 0.9
+  measure: share_of_frames
+  point_estimate: mean
+  post_hoc: none
+  show_recordings: false
+  spread: sem
+  test: none
+  transitions: row
 animals: c57
 camera_type: auto
 computing:
@@ -36,35 +46,6 @@ computing:
     partition: short
     prefix: ''
     wall_time: '6:00:00'
-crowd_movies:
-  cmap: jet
-  count: usage
-  frame_path: frames
-  gaussfilter_space:
-  - 0
-  - 0
-  legacy_jitter_fix: false
-  max_dur: 60
-  max_examples: 20
-  max_height: 120
-  max_syllable: null
-  medfilter_space:
-  - 0
-  min_dur: 4
-  min_height: 10
-  n_explained: 99
-  pad: 10
-  processes: null
-  raw_size:
-  - 512
-  - 424
-  scale: 1
-  seed: 0
-  select_median_duration_instances: false
-  separate_by: default
-  session_names: []
-  sort: true
-  specific_syllable: null
 exclude: []
 extract:
   angle_hampel_sig: 3

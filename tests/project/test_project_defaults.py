@@ -75,7 +75,7 @@ def project(tmp_path):
     root = tmp_path / "project"
     (root / SESSION).parent.mkdir(parents=True)
     (root / SESSION).write_bytes(b"\0")
-    write_yaml({"camera_type": "auto", "extract": {}, "pca": {}, "model": {}, "crowd_movies": {}},
+    write_yaml({"camera_type": "auto", "extract": {}, "pca": {}, "model": {}, "analysis": {}},
                str(root / "config.yaml"))
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
                                        "uuid": "u1"}},

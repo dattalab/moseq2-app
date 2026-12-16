@@ -267,6 +267,8 @@ def table_contents(path, root):
 
 
 def test_analyze(projects, seeded):
+    import pandas as pd
+
     from moseq2_common.project import Project
     from moseq2_viz.project import analyze
 
@@ -274,7 +276,10 @@ def test_analyze(projects, seeded):
     for table in ("moseq_df", "stats_df"):
         same(*[table_contents(projects[f] / "models" / "model" / f"{table}.parquet", projects[f])
                for f in FRONT_ENDS], table)
-    for output in ("models/model/moseq_df.parquet", "models/model/plots/syllable_dendrogram",
-                   "models/model/crowd_movies"):
+    for output in ("models/model/moseq_df.parquet", "models/model/syllable_measures.csv",
+                   "models/model/plots/group_comparison"):
         same_record(projects, output)
+    for table in ("group_summary", "recording_measures"):
+        same(*[pd.read_csv(projects[f] / "exports" / "analyze" / f"{table}.csv").to_dict("list") for f in FRONT_ENDS],
+             f"exports/analyze/{table}.csv")
     bookkeeping(projects)

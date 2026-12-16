@@ -106,9 +106,9 @@ def test_saving_groups_leaves_the_rest_of_config_yaml_as_it_was(project):
     """Every other setting keeps its value, its place and its line, the left-out list included; no other file of
     the project changes."""
     from moseq2_common.options import read_config, save_settings
-    from moseq2_viz.options import CrowdMovieOptions
+    from moseq2_viz.options import AnalysisOptions
 
-    save_settings(project, CrowdMovieOptions, {"max_examples": 7, "separate_by": "groups"})
+    save_settings(project, AnalysisOptions, {"measure": "bouts", "test": "parametric"})
     text, data = project.config_file.read_text(), read_config(project.config_file)
     others = {path: path.read_bytes() for path in Path(project.folder).rglob("*")
               if path.is_file() and path != project.config_file}
@@ -121,7 +121,7 @@ def test_saving_groups_leaves_the_rest_of_config_yaml_as_it_was(project):
     assert list(after) == list(data)
     assert {name: value for name, value in after.items() if name != "groups"} == {
         name: value for name, value in data.items() if name != "groups"}
-    assert after["exclude"] == [LEFT_OUT] and after["crowd_movies"]["max_examples"] == 7
+    assert after["exclude"] == [LEFT_OUT] and after["analysis"]["test"] == "parametric"
     assert _without_groups(project.config_file.read_text()) == _without_groups(text)
     assert {path: path.read_bytes() for path in others} == others
     assert sorted(path for path in Path(project.folder).rglob("*") if path.is_file()) == sorted(

@@ -122,7 +122,7 @@ def test_analysis_with_such_groups_is_up_to_date_once_run(analysis_project_1_6, 
     write_config(config, str(project.config_file))
     real = analysis._parts
     monkeypatch.setattr(analysis, "_parts",
-                        lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key == "transition_matrices"])
+                        lambda ctx: [part for part in real(ctx) if part.key == "transition_matrices"])
 
     run = analysis.analyze(project, even_if_out_of_date=True)
 
