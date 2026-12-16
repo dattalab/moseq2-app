@@ -23,8 +23,11 @@ How the cluster behaves is set by the environment of the call:
 
 Otherwise a submitted job starts at once: a local process in a session of its
 own runs the ``--wrap`` command with ``/bin/sh``, its output written to the
-``-o`` file and ``SLURM_JOB_ID`` in its environment, and records ``COMPLETED``
-or ``FAILED`` by its exit status when it ends.
+``-o`` file, and records ``COMPLETED`` or ``FAILED`` by its exit status when it
+ends. Its environment is the submitting shell's with the job's own allocation in
+place of that shell's ``SLURM_`` variables: ``SLURM_JOB_ID``,
+``SLURM_CPUS_ON_NODE`` from ``-c`` and ``SLURM_MEM_PER_NODE`` from ``--mem``, as
+SLURM sets them, so a job sizes itself the same whatever shell runs the tests.
 """
 
 from __future__ import annotations

@@ -37,7 +37,6 @@ def test_a_background_steps_output_stays_out_of_other_cells(capsys):
         for _ in tqdm(range(3), desc="a library's bar"):
             pass
         report.current().status("the step's status")
-        # last: pytest's live logging swaps the test's capture streams back in while it writes a record
         logging.getLogger("moseq2.extract").warning("logged by the step")
         return "done"
 
@@ -71,6 +70,27 @@ def test_an_error_in_the_background_comes_back_in_the_outcome():
     (outcome,) = finished
     assert isinstance(outcome.error, KeyError)
     assert outcome.details == "before the error\n"
+
+
+def test_a_command_keeps_what_it_writes_after_a_library_logs_a_record():
+    """A command run under click's CliRunner, as the command tests run every command, holds everything it writes
+    after a library logs a record before the step starts (jax logs one when it is first imported, so the first
+    command of a test session to import it meets this). The suite keeps log records to show with a failing test
+    rather than printing them live, which would put pytest's own stream back in ``sys.stderr`` mid-command."""
+    import click
+    from click.testing import CliRunner
+
+    from moseq2_app.cli import run_step
+
+    @click.command()
+    def command():
+        logging.getLogger("a.library").warning("a library's record")
+        run_step(lambda reporter: reporter.status("the step's status"))
+
+    result = CliRunner().invoke(command)
+
+    assert result.exit_code == 0, result.output
+    assert "the step's status" in result.output
 
 
 def test_outside_a_run_everything_passes_through(capsys):

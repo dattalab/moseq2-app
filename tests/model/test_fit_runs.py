@@ -6,7 +6,7 @@ keeps running when the notebook that started it is closed. ``fit_run`` finds it
 again from the project's files, and ``stop`` ends it; a fit that stops writes
 nothing, so the model from before is kept. On a SLURM cluster
 (``computing.fit-model.cluster_type: slurm``) a fit is one job, asking for the
-cores, memory, time and GPUs of the ``computing.fit-model`` block; running Fit
+cores, memory and time of the ``computing.fit-model`` block; running Fit
 model again while it is queued or running says where it stands (W35) instead
 of submitting another. A fit whose parameters stop being numbers stops at that
 round (W39).

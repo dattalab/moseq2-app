@@ -3,8 +3,8 @@
 Every step GUI (``moseq2_app.notebook._widget.StepWidget``) says whether its
 step has exports (``exportable``, read again with the project), and answers the
 Export button's ``{"action": "export", "id": ...}`` with the step's exports
-zipped, in pieces, each a message carrying its bytes. No step draws the button
-yet; a test step stands in for one.
+zipped, in pieces, each a message carrying its bytes. A test step stands in
+for the steps that draw the button, so these tests hold for each of them.
 """
 
 from __future__ import annotations
