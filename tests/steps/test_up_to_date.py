@@ -252,8 +252,8 @@ def _analysis_written(monkeypatch) -> None:
         Path(part.record).write_text(record_text(record.finish({"files": [str(path) for path in part.outputs]})))
 
     real = analysis._parts
-    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [
-        dataclasses.replace(part, run=lambda record, part=part: write(part, record)) for part in real(ctx, crowd)])
+    monkeypatch.setattr(analysis, "_parts", lambda ctx: [
+        dataclasses.replace(part, run=lambda record, part=part: write(part, record)) for part in real(ctx)])
 
 
 def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, monkeypatch):
@@ -763,17 +763,17 @@ def test_fit_model_run_again_puts_every_part_of_analysis_out_of_date(analysis_co
     assert parts == dict.fromkeys(PARTS, "stale")
 
 
-def test_an_analysis_setting_changed_puts_only_its_part_out_of_date(analysis_copy):
+def test_a_view_setting_changed_puts_only_the_views_out_of_date(analysis_copy):
+    """The view settings say how the groups are compared, never what the parts compute."""
     from moseq2_common.options import save_settings
-    from moseq2_viz.options import CrowdMovieOptions
-    from moseq2_viz.project import PARTS, _crowd_options
+    from moseq2_viz.options import AnalysisOptions
+    from moseq2_viz.project import PARTS, view_settings
 
-    before = _crowd_options(analysis_copy).max_examples
-    save_settings(analysis_copy, CrowdMovieOptions, {"max_examples": before + 1})
+    assert view_settings(analysis_copy).test == "none"
+    save_settings(analysis_copy, AnalysisOptions, {"test": "parametric"})
     judged, own, parts = _analysis(analysis_copy)
-    assert own == [f"Analysis's settings changed since the analysis ran: `crowd_movies.max_examples` {before} → "
-                   f"{before + 1}"]
-    assert parts == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
+    assert own == ["Analysis's settings changed since the analysis ran: `analysis.test` none → parametric"]
+    assert parts == {key: "stale" if key == "views" else "current" for key in PARTS}
 
 
 def test_a_recording_left_out_puts_every_part_of_analysis_out_of_date(analysis_copy):
@@ -799,18 +799,19 @@ def test_a_group_changed_puts_the_parts_that_compare_groups_out_of_date(analysis
     set_groups(analysis_copy, {**groups, key: other})
     judged, own, parts = _analysis(analysis_copy)
     assert own == [f"groups changed since the analysis ran: {key} {groups[key]} → {other}"]
-    assert parts == {part: "current" if part in ("dendrogram", "crowd_movies") else "stale" for part in PARTS}
+    assert parts == {part: "current" if part == "measures" else "stale" for part in PARTS}
 
 
-def test_new_syllable_names_put_only_the_dendrogram_out_of_date(analysis_copy):
-    from moseq2_app.notebook.analysis import _save_name
+def test_new_syllable_names_put_only_the_views_out_of_date(analysis_copy):
+    """Names given in the Name syllables step label the views' figures and exports, and nothing else."""
+    from analysis_projects import name_syllables
     from moseq2_viz.project import PARTS
 
-    assert _save_name(analysis_copy, 0, "rear")
+    name_syllables(analysis_copy, {0: "rear"})
     judged, own, parts = _analysis(analysis_copy)
     assert len(own) == 1 and re.fullmatch(_pattern("the syllable names changed since the analysis ran") +
                                           rf"( \({T}\))?", own[0])
-    assert parts == {key: "stale" if key == "dendrogram" else "current" for key in PARTS}
+    assert parts == {key: "stale" if key == "views" else "current" for key in PARTS}
 
 
 def test_analysis_asks_while_fit_model_runs_and_waits_while_it_has_never_run(analysis_copy):
@@ -831,13 +832,4 @@ def test_analysis_asks_while_fit_model_runs_and_waits_while_it_has_never_run(ana
     assert (judged.state, judged.waiting, judged.earlier, parts) == (
         "blocked", "Waiting for Fit model, which hasn't been run yet. Run it first.", None, {})
 
-
-def test_a_setting_that_says_how_crowd_movies_are_rendered_changes_nothing(analysis_copy):
-    from moseq2_common.options import save_settings
-    from moseq2_viz.options import CrowdMovieOptions
-    from moseq2_viz.project import PARTS
-
-    save_settings(analysis_copy, CrowdMovieOptions, {"processes": 3})
-    judged, own, parts = _analysis(analysis_copy)
-    assert (own, parts) == ([], dict.fromkeys(PARTS, "current"))
 

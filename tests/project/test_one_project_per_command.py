@@ -36,7 +36,7 @@ SESSION = "cohort/mouse_1/depth.avi"
 SESSION_FOLDER = "aggregate_results/cohort_mouse_1"
 
 #: Values no class default has, set in the project's config.yaml.
-CROWD_MAX_EXAMPLES = 7
+ANALYSIS_MEASURE = "bouts"
 MODEL_NUM_ITER = 7
 MODEL_VAR_NAME = "scores_in_project"
 PCA_CHUNK_SIZE = 777
@@ -74,7 +74,7 @@ def project(tmp_path):
         "extract": {},
         "pca": {"chunk_size": PCA_CHUNK_SIZE},
         "model": {"num_iter": MODEL_NUM_ITER, "var_name": MODEL_VAR_NAME},
-        "crowd_movies": {"max_examples": CROWD_MAX_EXAMPLES},
+        "analysis": {"measure": ANALYSIS_MEASURE},
         "groups": {SESSION: "saline"},
     }, str(root / "config.yaml"))
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": SESSION_FOLDER, "uuid": "u1"}},

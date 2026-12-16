@@ -1,18 +1,19 @@
-// Step 9, Analysis: what is computed (a row for each part, the crowd movies with a bar while they render),
-// then the dashboard: the syllables (name each one, watch its crowd movie once it is ready), how the groups
-// differ, how syllables follow each other in each group, the recordings' fingerprints and the syllables as a
-// tree, each drawn from the numbers the analysis saved beside its figure. While Fit model hasn't been run the
-// step waits, saying so, and shows nothing else; while it is out of date or running, the step shows what it
-// computed before and its button asks first whether to go ahead. State from Python:
-// `status`, `parts`, `run`, `lines`, `problem`, `results`, `names`, `labeler`, `decision`, `movies` and
-// `figures`. The page sends `start`, `stop`, `go_ahead`, `cancel`, `name` (as a name is typed), `movie` (the
-// movie's bytes come back), `clear_names` and `not_now`.
+// Step 10, Analysis: what is computed (a row for each part), then how the groups compare, every syllable labelled
+// with its name from the Name syllables step: the comparison settings with the Export button, how the groups
+// differ syllable by syllable in the measure chosen, the behavioral summary, each group's transitions in the order
+// of the communities, and the syllables that move alike. Every mark gives its numbers on hover. While Fit model
+// hasn't been run the step waits, saying so, and shows nothing else; while it is out of date or running, the step
+// shows what it computed before and its button asks first whether to go ahead. State from Python: `status`,
+// `parts`, `run`, `lines`, `problem`, `views` (moseq2_viz.project.views), `controls`, `values`, `figures` and
+// `exportable`. The page sends `start`, `stop`, `go_ahead`, `cancel`, `export` and `view` (`key`, `value`: a view
+// setting chosen), and draws the views again as Python sends them back.
 
-// Each group's colour in "How the groups differ" and the fingerprints, in order (the prototype's two first),
-// cycled past six; the saved figures use the same (moseq2_viz.steps.GROUP_COLORS).
-const GROUP_COLORS = ["#3987e5", "#d95926", "#2aa654", "#9b5fd0", "#00a0ce", "#c69214"];
+// Each group's colour, in the groups' order; the seventh group takes the first colour again with another marker,
+// and so on. The saved figures use the same (moseq2_viz.steps.GROUP_COLORS, moseq2_viz.analysis_figures.MARKERS).
+const GROUP_COLORS = ["#3987e5", "#d95926", "#199e70", "#d14fbd", "#b08a00", "#6c5bd6"];
+const MARKS = ["circle", "square", "diamond", "triangle", "down", "plus"];
 
-// The page's navy as red, green and blue, for the fingerprints' cells (--m2-navy).
+// The page's navy as red, green and blue, for the heat maps' cells (--m2-navy).
 const NAVY_RGB = [82, 121, 193];
 
 // The spinner of a part being computed: a full ring that shows on a light or a dark page, the phase's colour
@@ -20,42 +21,58 @@ const NAVY_RGB = [82, 121, 193];
 const SPINNER = "width: 16px; height: 16px; flex: 0 0 16px; box-sizing: border-box; border-width: 2.5px; "
   + "border-color: var(--m2-rule-strong); border-top-color: var(--m2-phase)";
 
-// How long, in milliseconds, after the last key a name is saved.
-const SAVE_AFTER = 600;
-
 // What each part's row says, by its state: as last read (`current`, `stale`, `none`) or in a run.
 const PART_TEXT = { current: "up to date", done: "up to date", stale: "out of date", none: "not computed yet",
   waiting: "waiting", running: "computing", stopped: "stopped", failed: "not finished" };
 
-const FIGURE_SECTIONS = [
-  { key: "fingerprints", title: "Behavioral summary", draw: (d) => fingerprintChart(d),
-    lead: "One row per recording, grouped: how each measure of the mouse's movement was spread, beside how often it used each syllable." },
-  { key: "dendrogram", title: "Syllables that move alike", draw: (d) => treeChart(d),
-    lead: "Syllables joined lower down the tree move more alike." },
-];
+const RUN_LABELS = { first: "Analyze", again: "Compute again", stale: "Compute again",
+  note: "Every result is also saved as tables and figures in the model's folder." };
+
+// The comparison settings, in the order the page shows them.
+const COMPARISON = ["point_estimate", "spread", "show_recordings", "test", "post_hoc", "correction"];
+
+// What the leads call each choice (Claude's drafts, for John).
+const POINT_NAMES = { mean: "mean", median: "median" };
+const SPREAD_NAMES = { sem: "standard error of the mean", iqr: "interquartile range",
+  tukey: "1.5 times the interquartile range (Tukey's whiskers)", middle_95: "middle 95% of the recordings" };
+const CORRECTION_NAMES = { bh: "Benjamini-Hochberg", holm: "Holm", none: "no correction" };
+const POST_HOC_NAMES = { welch: "Welch's t-test", tukey: "Tukey's HSD", dunn: "Dunn's test" };
 
 // What the fingerprints' colours mean (Claude's draft; the saved figure says the same,
 // moseq2_viz.steps.FINGERPRINT_CAPTION).
 const FINGERPRINT_CAPTION = "A stronger blue is more often, for that recording (each row is scaled on its own).";
 
-// The Syllables table's columns with a name box, wide enough that no heading wraps.
-const LABELER_COLUMNS = "grid-template-columns: 70px 1fr 90px 120px 110px";
-
-// The Syllables table's lead: how its rows are ordered, and what Usage is (Claude's draft, for John).
-const USAGE_LEAD = "The most used first. Usage is how often a syllable occurs, as a share of all the syllables performed.";
-
-const RUN_LABELS = { first: "Analyze", again: "Compute again", stale: "Compute again",
-  note: "Every result is also saved as tables and figures in the model's folder." };
-
-function section(title, lead, ...body) {
-  // each section after the syllables sits in its own container, so it draws the rule above itself
-  return h("div", { class: "m2-section", style: "border-top: 1px solid var(--m2-rule)" },
-    h("div", { class: "m2-section-title" }, title),
-    lead ? h("div", { class: "m2-section-lead" }, lead) : null, body);
-}
+// ---- numbers as the page says them
 
 function recordings(n) {
   return `${n} recording${n === 1 ? "" : "s"}`;
+}
+
+// A value with about three significant figures, no rounding noise; a dash for none.
+function fmt(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  const a = Math.abs(v);
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(2);
+  if (a === 0) return "0";
+  return String(Number(v.toPrecision(2)));
+}
+
+// A value with its unit: "3.2% of frames", "0.41 s".
+function withUnit(v, unit) {
+  if (!unit) return fmt(v);
+  return unit.startsWith("%") ? `${fmt(v)}${unit}` : `${fmt(v)} ${unit}`;
+}
+
+function pText(p) {
+  if (p === null || p === undefined) return "not tested";
+  if (p < 0.001) return p.toExponential(1);
+  return p.toFixed(3);
+}
+
+function percent(v) {
+  return `${fmt(100 * v)}%`;
 }
 
 // A round step for an axis: 1, 2, 2.5 or 5 times a power of ten, dividing `span` into at most `most` steps
@@ -67,13 +84,16 @@ function niceStep(span, most) {
   return 10 * power;
 }
 
-// An axis from 0: its ticks at round values, the last at or above `max`.
-function niceScale(max, most) {
-  const step = niceStep(max, most);
-  const n = Math.max(1, Math.ceil(max / step - 1e-9));
+// An axis over `low` to `high` (each widened to take in 0): its round ticks, the first at or below and the last at
+// or above.
+function niceRange(low, high, most) {
+  const lo = Math.min(0, low), hi = Math.max(0, high);
+  const step = niceStep(hi - lo || 1, most);
+  const first = Math.floor(lo / step + 1e-9) * step;
+  const last = Math.max(Math.ceil(hi / step - 1e-9) * step, first + step);
   const ticks = [];
-  for (let i = 0; i <= n; i += 1) ticks.push(Number((i * step).toFixed(10)));
-  return { ticks, top: ticks[ticks.length - 1] };
+  for (let v = first; v <= last + step / 2; v += step) ticks.push(Number(v.toFixed(10)));
+  return { ticks, low: ticks[0], high: ticks[ticks.length - 1] };
 }
 
 // The round values between `low` and `high`, about `most` of them.
@@ -85,19 +105,138 @@ function innerTicks(low, high, most) {
   return ticks;
 }
 
-// A number as an axis says it: no trailing zeros, no rounding noise.
 function tickText(v) {
   return String(Number(v.toFixed(6)));
-}
-
-function percentText(v) {
-  return `${tickText(v * 100)}%`;
 }
 
 // `text` cut to `most` characters.
 function cut(text, most) {
   return text.length <= most ? text : `${text.slice(0, most - 1)}…`;
 }
+
+// A syllable as the page names it: its number, then its name when it has one.
+function syllableText(s, names) {
+  const name = names[String(s)];
+  return name ? `${s} ${name}` : String(s);
+}
+
+// ---- marks
+
+const colorOf = (i) => GROUP_COLORS[i % GROUP_COLORS.length];
+const markOf = (i) => MARKS[Math.floor(i / GROUP_COLORS.length) % MARKS.length];
+
+const SHAPES = {
+  diamond: [[0, -1.3], [1.3, 0], [0, 1.3], [-1.3, 0]],
+  triangle: [[0, -1.3], [1.2, 1], [-1.2, 1]],
+  down: [[0, 1.3], [1.2, -1], [-1.2, -1]],
+  plus: [[-0.4, -1.2], [0.4, -1.2], [0.4, -0.4], [1.2, -0.4], [1.2, 0.4], [0.4, 0.4], [0.4, 1.2], [-0.4, 1.2],
+    [-0.4, 0.4], [-1.2, 0.4], [-1.2, -0.4], [-0.4, -0.4]],
+};
+
+// The `i`-th group's marker at (x, y), radius `r`, in its colour with a ring of the page's surface.
+function marker(svg, i, x, y, r) {
+  const style = `fill: ${colorOf(i)}`;
+  const kind = markOf(i);
+  if (kind === "circle") return svgNode(svg, "circle", { cx: x, cy: y, r, class: "m2-mark-dot", style });
+  if (kind === "square") {
+    return svgNode(svg, "rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r, class: "m2-mark-dot", style });
+  }
+  return svgNode(svg, "polygon", { points: SHAPES[kind].map(([a, b]) => `${x + a * r},${y + b * r}`).join(" "),
+    class: "m2-mark-dot", style });
+}
+
+// A group's key in a legend or a tooltip: its marker in its colour.
+function groupKey(i) {
+  const svg = svgNode(null, "svg", { viewBox: "0 0 12 12", width: 12, height: 12, "aria-hidden": "true",
+    style: "vertical-align: -1px; margin-right: 6px" });
+  marker(svg, i, 6, 6, 4.5);
+  return svg;
+}
+
+function groupLegend(groups, extra) {
+  return h("div", { class: "m2-legend" },
+    groups.map((g, i) => h("span", {}, groupKey(i), `${g.name} (${recordings(g.n)})`)),
+    extra ? h("span", {}, extra) : null);
+}
+
+// The pointer's place in an SVG's own units.
+function svgPoint(svg, event, W, H) {
+  const box = svg.getBoundingClientRect();
+  return [((event.clientX - box.left) * W) / (box.width || W), ((event.clientY - box.top) * H) / (box.height || H)];
+}
+
+// A matrix's cells as an image: a pixel per cell, the page's navy as strong as the value over `top`.
+function matrixImage(values, top) {
+  const n = values.length, m = n ? values[0].length : 0;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(m, 1);
+  canvas.height = Math.max(n, 1);
+  const context = canvas.getContext("2d");
+  const pixels = context.createImageData(canvas.width, canvas.height);
+  for (let r = 0; r < n; r += 1) {
+    for (let c = 0; c < m; c += 1) {
+      const v = values[r][c] === null ? 0 : values[r][c] / (top || 1);
+      pixels.data.set([...NAVY_RGB, Math.round(255 * Math.max(0, Math.min(1, v)))], 4 * (r * canvas.width + c));
+    }
+  }
+  context.putImageData(pixels, 0, 0);
+  return canvas.toDataURL();
+}
+
+// The runs of one value in `labels`, each as [first, length].
+function runs(labels) {
+  const found = [];
+  labels.forEach((label, i) => {
+    const last = found[found.length - 1];
+    if (last && labels[last[0]] === label) last[1] += 1;
+    else found.push([i, 1]);
+  });
+  return found;
+}
+
+// A square heat map of `values` (rows and columns in `order`), `size` pixels a side, a square outlined along the
+// diagonal around each run in `outline` (`skip` is a run left without one), the syllables named along the left and
+// the top; `tip(i, j)` gives the tooltip of the cell under the pointer.
+function heatMap({ values, order, top, size, outline, skip, label, tip, onTip, onLeave }) {
+  const n = order.length;
+  const pad = n > 30 ? 26 : 30;
+  const W = pad + size + 4;
+  const cell = size / Math.max(n, 1);
+  const svg = svgRoot(W, W, label);
+  svg.setAttribute("style", `width: ${W}px; max-width: 100%; height: auto`);
+  svgNode(svg, "rect", { x: pad, y: pad, width: size, height: size, style: "fill: var(--m2-wash)" });
+  svgNode(svg, "image", { x: pad, y: pad, width: size, height: size, preserveAspectRatio: "none",
+    href: matrixImage(values, top), style: "image-rendering: pixelated" });
+  for (const [first, length] of runs(outline)) {
+    if (length < 2 || outline[first] === skip) continue;
+    svgNode(svg, "rect", { x: pad + first * cell, y: pad + first * cell, width: length * cell, height: length * cell,
+      class: "m2-outline" });
+  }
+  const every = Math.max(1, Math.ceil(n / 24));
+  order.forEach((s, i) => {
+    if (i % every) return;
+    svgNode(svg, "text", { x: pad - 4, y: pad + (i + 0.5) * cell + 3.5, class: "m2-tick", "text-anchor": "end" }, String(s));
+    svgNode(svg, "text", { x: pad + (i + 0.5) * cell, y: pad - 6, class: "m2-tick", "text-anchor": "middle" }, String(s));
+  });
+  const hit = svgNode(svg, "rect", { x: pad, y: pad, width: size, height: size, class: "m2-hit" });
+  hit.addEventListener("pointermove", (event) => {
+    const [x, y] = svgPoint(svg, event, W, W);
+    const i = Math.floor((y - pad) / cell), j = Math.floor((x - pad) / cell);
+    if (i < 0 || j < 0 || i >= n || j >= n) { onLeave(); return; }
+    const [rows, heading] = tip(i, j);
+    onTip(event, rows, heading);
+  });
+  hit.addEventListener("pointerleave", onLeave);
+  return svg;
+}
+
+// A colour scale from none to `top`, for the heat maps.
+function scaleLegend(top, words) {
+  return h("div", { class: "m2-legend" }, h("span", {}, "0", h("span", { class: "m2-scale", "aria-hidden": "true" }), top),
+    words ? h("span", {}, words) : null);
+}
+
+// ---- "Computed"
 
 // A part's mark: a tick when up to date, a spinner while computed, "!" when out of date or cut short, and an
 // empty ring when not computed yet.
@@ -113,14 +252,10 @@ function partSymbol(state) {
 
 function partRow(part, item) {
   const state = item ? item.state : part.state;
-  const counting = part.key === "crowd_movies" && state === "running" && item.total;
-  const percent = counting ? Math.min(100, Math.round((100 * (item.done || 0)) / item.total)) : 0;
   return h("div", { class: "m2-job", style: "grid-template-columns: 20px 330px 1fr" },
     partSymbol(state),
     h("span", { class: "m2-job-name", style: "white-space: nowrap; overflow: hidden; text-overflow: ellipsis" }, part.name),
-    h("span", { class: "m2-check-meta" }, counting ? `rendering, ${item.done || 0} of ${item.total}` : PART_TEXT[state] || ""),
-    counting ? h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0,
-      "aria-valuemax": 100, "aria-label": part.name }, h("span", { style: `width: ${percent}%` })) : null);
+    h("span", { class: "m2-check-meta" }, PART_TEXT[state] || ""));
 }
 
 // "Computed": the step's status, or, while it runs, how many parts are done; then each part's row.
@@ -147,58 +282,190 @@ function runWarnings(run, lines) {
   return h("div", { class: "m2-warnings", style: "padding: 0 18px" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
 }
 
-// The share of frames of the `k` most used syllables in each group: bars side by side, a whisker for the
-// standard error.
-function groupBars(r, k) {
-  const W = 640, H = 210, L = 40, R = 8, T = 12, B = 30;
-  const g = r.groups;
-  const shown = r.syllables.slice(0, k);
-  const color = (j) => GROUP_COLORS[j % GROUP_COLORS.length];
-  const max = Math.max(...g.flatMap((x) => shown.map((_, i) => r.usage[x].mean[i] + r.usage[x].sem[i]))) || 1;
-  const { ticks, top } = niceScale(max, 5);
-  const slot = (W - L - R) / shown.length;
-  const bw = (slot - 6) / g.length;
-  const y = (v) => T + (1 - v / top) * (H - T - B);
-  const svg = svgRoot(W, H, "Share of frames for each syllable, by group");
-  for (const v of ticks) {
-    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "m2-grid" });
-    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, percentText(v));
-  }
-  shown.forEach((s, i) => {
-    g.forEach((grp, j) => {
-      const m = r.usage[grp].mean[i], e = r.usage[grp].sem[i];
-      const x0 = L + i * slot + 3 + j * bw;
-      const rect = svgNode(svg, "rect", { x: x0, y: y(m), width: Math.max(bw - 1, 1), height: H - B - y(m), rx: 2,
-        style: `fill: ${color(j)}` });
-      svgNode(rect, "title", {}, `Syllable ${s}, ${grp}: ${(m * 100).toFixed(1)}% of frames`);
-      svgNode(svg, "line", { x1: x0 + bw / 2, x2: x0 + bw / 2, y1: y(m + e), y2: y(Math.max(m - e, 0)), class: "m2-whisker" });
-    });
-    svgNode(svg, "text", { x: L + i * slot + slot / 2, y: H - 12, class: "m2-tick", "text-anchor": "middle" }, String(s));
+// ---- the tests behind the asterisks
+
+// The test whose asterisks mark a syllable or measure: the comparison of two groups, or the test across all.
+const mainTest = (tests) => (tests && tests.length ? tests[0] : null);
+
+// The pairs a post-hoc test compared, with more than two groups.
+const pairTests = (tests) => (tests || []).filter((t) => t.group_a && t.comparison !== "all groups" && tests.length > 1);
+
+// A test's lines in a tooltip: its p-value corrected and its asterisks, then the test and its own p-value.
+function testRows(tests) {
+  return (tests || []).map((t) => {
+    if (t.p === null) return { value: "not tested", name: `${t.comparison}: ${t.note || t.test}` };
+    const raw = t.p_within !== null && t.p_within !== undefined && t.p_within !== t.p
+      ? `p ${pText(t.p)}, ${pText(t.p_within)} over the pairs` : `p ${pText(t.p)}`;
+    return { value: `${pText(t.p_corrected)}${t.stars ? ` ${t.stars}` : ""}`,
+      name: `${t.comparison}: ${t.test} (${raw})` };
   });
-  return h("div", {}, svg, h("div", { class: "m2-legend" },
-    g.map((grp, j) => h("span", {}, h("span", { class: "m2-swatch", style: `background: ${color(j)}` }),
-      `${grp} (${recordings(r.usage[grp].n)})`)),
-    h("span", {}, "Bars: share of frames; lines: standard error. Syllables are numbered along the bottom.")));
 }
 
-// How often one syllable follows another, in one group: a stronger blue is more often.
-function transitionGrid(r, grp) {
-  const M = r.transitions[grp];
-  const S = r.transition_syllables;
-  const n = S.length, c = 24, pad = 26;
-  const svg = svgRoot(pad + n * c + 4, pad + n * c + 4, `How often one syllable follows another in ${grp}`);
-  svg.setAttribute("class", "m2-chart m2-heat");
-  const max = Math.max(...M.flat()) || 1;
-  S.forEach((s, i) => {
-    svgNode(svg, "text", { x: pad - 4, y: pad + i * c + c / 2 + 4, class: "m2-tick", "text-anchor": "end" }, String(s));
-    svgNode(svg, "text", { x: pad + i * c + c / 2, y: pad - 6, class: "m2-tick", "text-anchor": "middle" }, String(s));
-    S.forEach((t, j) => {
-      const rect = svgNode(svg, "rect", { x: pad + j * c, y: pad + i * c, width: c - 2, height: c - 2, rx: 2,
-        class: "m2-heat-cell", style: `fill-opacity: ${0.06 + 0.94 * (M[i][j] / max)}` });
-      svgNode(rect, "title", {}, `${s} then ${t}: ${(M[i][j] * 100).toFixed(0)}% of the time`);
+// ---- "How the groups differ"
+
+// The comparison of the measure chosen, a row per syllable: a bar per group to its point estimate, a line for its
+// spread, each recording a marker when they are shown, the asterisks at the row's right with a bracket for each
+// pair a post-hoc test found different. Returns the axis (drawn above the rows' scroll box) and the rows.
+function comparisonChart(v, tips) {
+  const rows = v.comparison.rows, groups = v.groups, names = v.names, unit = v.comparison.unit;
+  const k = Math.max(groups.length, 1);
+  const show = !!v.settings.show_recordings;
+  const pairsShown = k > 2;
+  const W = 760, L = 190, R = pairsShown ? 110 : 46, lane = k > 3 ? 7 : 9, rowH = k * lane + 10, AX = 34;
+  const seen = [];
+  for (const row of rows) {
+    for (const g of row.groups) {
+      for (const value of [g.point, g.low, g.high]) if (value !== null) seen.push(value);
+      if (show) for (const [, value] of g.values) seen.push(value);
+    }
+  }
+  const scale = niceRange(seen.length ? Math.min(...seen) : 0, seen.length ? Math.max(...seen) : 1, 6);
+  const x = (value) => L + ((value - scale.low) / (scale.high - scale.low)) * (W - L - R);
+  const axis = svgRoot(W, AX, `${v.comparison.name} (${unit})`);
+  axis.setAttribute("class", "m2-chart m2-wide");
+  svgNode(axis, "text", { x: L, y: 12, class: "m2-tick", "text-anchor": "start" }, `${v.comparison.name} (${unit})`);
+  for (const t of scale.ticks) {
+    svgNode(axis, "text", { x: x(t), y: AX - 6, class: "m2-tick", "text-anchor": "middle" }, tickText(t));
+  }
+  const H = rows.length * rowH + 4;
+  const svg = svgRoot(W, H, `${v.comparison.name} of each syllable, by group`);
+  svg.setAttribute("class", "m2-chart m2-wide");
+  for (const t of scale.ticks) svgNode(svg, "line", { x1: x(t), x2: x(t), y1: 0, y2: H, class: "m2-grid" });
+  svgNode(svg, "line", { x1: x(0), x2: x(0), y1: 0, y2: H, class: "m2-zero" });
+  const groupNames = groups.map((g) => g.name);
+  rows.forEach((row, r) => {
+    const top = r * rowH + 2;
+    const back = svgNode(svg, "rect", { x: 0, y: top, width: W, height: rowH, style: "fill: transparent" });
+    const label = svgNode(svg, "text", { x: L - 10, y: top + rowH / 2 + 4, class: "m2-tick", "text-anchor": "end",
+      style: "fill: var(--m2-ink)" });
+    svgNode(label, "tspan", { "font-weight": 700 }, String(row.syllable));
+    if (names[String(row.syllable)]) svgNode(label, "tspan", {}, ` ${cut(names[String(row.syllable)], 24)}`);
+    const centre = (j) => top + 5 + j * lane + lane / 2;
+    const dots = [];
+    row.groups.forEach((g, j) => {
+      const cy = centre(j);
+      if (g.point !== null) {
+        svgNode(svg, "rect", { x: Math.min(x(0), x(g.point)), y: cy - (lane - 2) / 2, width: Math.max(Math.abs(x(g.point) - x(0)), 1),
+          height: lane - 2, rx: 1.5, style: `fill: ${colorOf(j)}` });
+      }
+      if (g.low !== null && g.high !== null) {
+        svgNode(svg, "line", { x1: x(g.low), x2: x(g.high), y1: cy, y2: cy, class: "m2-spread" });
+      }
+      if (show) {
+        g.values.forEach(([recording, value], m) => {
+          const dy = g.values.length > 1 ? ((m % 3) - 1) * Math.min(2.2, lane / 4) : 0;
+          marker(svg, j, x(value), cy + dy, 2.6);
+          dots.push({ x: x(value), y: cy + dy, recording, value, j });
+        });
+      }
     });
+    const main = mainTest(row.tests);
+    if (main && main.stars) {
+      svgNode(svg, "text", { x: W - R + 8, y: top + rowH / 2 + 4, class: "m2-stars" }, main.stars);
+    }
+    if (pairsShown) {
+      pairTests(row.tests).filter((t) => t.stars).forEach((t, p) => {
+        const a = groupNames.indexOf(t.group_a), b = groupNames.indexOf(t.group_b);
+        const bx = W - R + 36 + p * 22;
+        svgNode(svg, "path", { d: `M${bx} ${centre(a)}h4V${centre(b)}h-4`, class: "m2-bracket" });
+        svgNode(svg, "text", { x: bx + 6, y: (centre(a) + centre(b)) / 2 + 3, class: "m2-stars", style: "font-size: 9px" }, t.stars);
+      });
+    }
+    const hit = svgNode(svg, "rect", { x: 0, y: top, width: W, height: rowH, class: "m2-hit" });
+    hit.addEventListener("pointerenter", () => { back.style.fill = "var(--m2-navy-tint)"; });
+    hit.addEventListener("pointermove", (event) => {
+      const [px, py] = svgPoint(svg, event, W, H);
+      const near = dots.filter((d) => Math.abs(d.x - px) < 6 && Math.abs(d.y - py) < 6)
+        .sort((d, e) => Math.abs(d.x - px) - Math.abs(e.x - px))[0];
+      const heading = [h("b", {}, `Syllable ${syllableText(row.syllable, names)}`)];
+      if (near) {
+        tips.show(event, [{ color: colorOf(near.j), value: withUnit(near.value, unit), name: `${near.recording} (${groupNames[near.j]})` }], heading);
+        return;
+      }
+      tips.show(event, [
+        ...row.groups.map((g, j) => ({ color: colorOf(j), value: withUnit(g.point, unit),
+          name: `${g.group}: ${g.low === null ? "" : `${fmt(g.low)} to ${fmt(g.high)}, `}${recordings(g.n)}` })),
+        ...testRows(row.tests),
+      ], heading);
+    });
+    hit.addEventListener("pointerleave", () => { back.style.fill = "transparent"; tips.hide(); });
   });
-  return h("figure", { class: "m2-heat-fig" }, svg, h("figcaption", {}, grp));
+  return { axis, svg };
+}
+
+// ---- "Behavioral summary"
+
+// One recording-wide measure: a bar per group to its point estimate, a line for its spread, each recording a marker
+// when they are shown, the asterisks over the bars (a bracket for each pair a post-hoc test found different).
+function summaryPanel(panel, v, tips) {
+  const groups = v.groups, k = Math.max(groups.length, 1), show = !!v.settings.show_recordings;
+  const W = 240, H = 160, L = 44, R = 6, B = 8;
+  const names = groups.map((g) => g.name);
+  const span = (t) => Math.abs(names.indexOf(t.group_b) - names.indexOf(t.group_a));
+  // the widest bracket on top, so a narrower one never sits over a wider one
+  const pairs = pairTests(panel.tests).filter((t) => t.stars).sort((d, e) => span(e) - span(d));
+  const main = mainTest(panel.tests);
+  const T = 18 + 14 * Math.max(pairs.length, main && main.stars ? 1 : 0);
+  const seen = [];
+  for (const g of panel.groups) {
+    for (const value of [g.point, g.low, g.high]) if (value !== null) seen.push(value);
+    if (show) for (const [, value] of g.values) seen.push(value);
+  }
+  const scale = niceRange(seen.length ? Math.min(...seen) : 0, seen.length ? Math.max(...seen) : 1, 4);
+  const y = (value) => T + (1 - (value - scale.low) / (scale.high - scale.low)) * (H - T - B);
+  const slot = (W - L - R) / k;
+  const cx = (j) => L + (j + 0.5) * slot;
+  const svg = svgRoot(W, H, `${panel.name} by group`);
+  svg.setAttribute("style", "width: 100%; max-width: 280px; height: auto");
+  for (const t of scale.ticks) {
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(t), y2: y(t), class: "m2-grid" });
+    svgNode(svg, "text", { x: L - 6, y: y(t) + 4, class: "m2-tick", "text-anchor": "end" }, tickText(t));
+  }
+  svgNode(svg, "line", { x1: L, x2: W - R, y1: y(0), y2: y(0), class: "m2-zero" });
+  const bw = Math.min(28, slot * 0.6);
+  panel.groups.forEach((g, j) => {
+    if (g.point !== null) {
+      svgNode(svg, "rect", { x: cx(j) - bw / 2, y: Math.min(y(0), y(g.point)), width: bw,
+        height: Math.max(Math.abs(y(g.point) - y(0)), 1), rx: 2, style: `fill: ${colorOf(j)}` });
+    }
+    if (g.low !== null && g.high !== null) {
+      svgNode(svg, "line", { x1: cx(j), x2: cx(j), y1: y(g.low), y2: y(g.high), class: "m2-spread" });
+    }
+    if (show) {
+      g.values.forEach(([, value], m) => {
+        const dx = g.values.length > 1 ? ((m % 5) - 2) * Math.min(3, bw / 8) : 0;
+        marker(svg, j, cx(j) + dx, y(value), 2.6);
+      });
+    }
+  });
+  if (main && main.stars && !pairs.length) {
+    svgNode(svg, "text", { x: (cx(0) + cx(k - 1)) / 2, y: 14, class: "m2-stars", "text-anchor": "middle" }, main.stars);
+  }
+  pairs.forEach((t, p) => {
+    const a = names.indexOf(t.group_a), b = names.indexOf(t.group_b);
+    const by = 16 + 14 * p;
+    svgNode(svg, "path", { d: `M${cx(a)} ${by + 4}v-3H${cx(b)}v3`, class: "m2-bracket" });
+    svgNode(svg, "text", { x: (cx(a) + cx(b)) / 2, y: by - 1.5, class: "m2-stars", "text-anchor": "middle",
+      style: "font-size: 9px" }, t.stars);
+  });
+  panel.groups.forEach((g, j) => {
+    const hit = svgNode(svg, "rect", { x: cx(j) - slot / 2, y: 0, width: slot, height: H, class: "m2-hit" });
+    hit.addEventListener("pointermove", (event) => {
+      const [, py] = svgPoint(svg, event, W, H);
+      const near = show ? g.values.filter(([, value]) => Math.abs(y(value) - py) < 5)
+        .sort((d, e) => Math.abs(y(d[1]) - py) - Math.abs(y(e[1]) - py))[0] : null;
+      const heading = [h("b", {}, panel.name)];
+      if (near) {
+        tips.show(event, [{ color: colorOf(j), value: withUnit(near[1], panel.unit), name: `${near[0]} (${g.group})` }], heading);
+        return;
+      }
+      tips.show(event, [{ color: colorOf(j), value: withUnit(g.point, panel.unit),
+        name: `${g.group}: ${g.low === null ? "" : `${fmt(g.low)} to ${fmt(g.high)}, `}${recordings(g.n)}` },
+      ...testRows(panel.tests)], heading);
+    });
+    hit.addEventListener("pointerleave", tips.hide);
+  });
+  return h("div", {}, h("div", { class: "m2-small-title" }, `${panel.name} (${panel.unit})`), svg);
 }
 
 // One run of rows in one group, for each group in turn: {group, first, count}.
@@ -212,27 +479,9 @@ function groupBlocks(rows) {
   return blocks;
 }
 
-// One panel's cells for one group's rows, as an image: a pixel per cell, the page's navy as strong as the value.
-function heatImage(values, first, count) {
-  const columns = values[0] ? values[0].length : 0;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(columns, 1);
-  canvas.height = Math.max(count, 1);
-  const context = canvas.getContext("2d");
-  const pixels = context.createImageData(canvas.width, canvas.height);
-  for (let r = 0; r < count; r += 1) {
-    for (let c = 0; c < columns; c += 1) {
-      const at = 4 * (r * canvas.width + c);
-      pixels.data.set([...NAVY_RGB, Math.round(255 * Math.max(0, Math.min(1, values[first + r][c])))], at);
-    }
-  }
-  context.putImageData(pixels, 0, 0);
-  return canvas.toDataURL();
-}
-
 // The fingerprints (moseq2_viz.steps.fingerprint_data): a heat map per measure, a row per recording, the groups
 // apart and named on the left in their colours, a stronger blue where the recording spends more of its time.
-function fingerprintChart(d) {
+function fingerprintChart(d, groupOrder, tips) {
   const rows = d.rows, panels = d.panels, groups = d.groups;
   const W = 780, L = 118, GAP = 10, T = 22, AXIS = 38, BETWEEN = 4;
   const rowH = Math.max(3, Math.min(16, 240 / Math.max(rows.length, 1)));
@@ -241,97 +490,187 @@ function fingerprintChart(d) {
   const plotH = rows.length * rowH + (blocks.length - 1) * BETWEEN;
   const H = T + plotH + AXIS;
   const pw = (W - L - GAP * (panels.length - 1)) / panels.length;
-  const color = (g) => GROUP_COLORS[Math.max(groups.indexOf(g), 0) % GROUP_COLORS.length];
+  const index = (g) => Math.max(groupOrder.indexOf(g), 0);
   const svg = svgRoot(W, H, "Each recording's fingerprint: how each measure of its movement was spread, and how often it used each syllable");
-  svg.setAttribute("style", "max-width: 100%");
+  svg.setAttribute("class", "m2-chart m2-wide");
   panels.forEach((panel, k) => {
     const px = L + k * (pw + GAP);
     svgNode(svg, "text", { x: px + pw / 2, y: T - 8, class: "m2-chart-label", "text-anchor": "middle" }, panel.title);
     blocks.forEach((block, b) => {
       svgNode(svg, "rect", { x: px, y: top(b), width: pw, height: block.count * rowH, style: "fill: var(--m2-wash)" });
       svgNode(svg, "image", { x: px, y: top(b), width: pw, height: block.count * rowH, preserveAspectRatio: "none",
-        href: heatImage(panel.values, block.first, block.count), style: "image-rendering: pixelated" });
+        href: matrixImage(panel.values.slice(block.first, block.first + block.count), 1), style: "image-rendering: pixelated" });
     });
     const base = T + plotH;
     const columns = panel.values[0] ? panel.values[0].length : 0;
     let ticks = [];
     if (panel.range) {
       const [low, high] = panel.range;
-      ticks = innerTicks(low, high, 4).map((v) => [px + ((v - low) / (high - low)) * pw, tickText(v)]);
+      ticks = innerTicks(low, high, 4).map((value) => [px + ((value - low) / (high - low)) * pw, tickText(value)]);
     } else if (panel.syllables && panel.syllables.length) {
       const s = panel.syllables;
       const step = Math.max(1, Math.ceil(niceStep(Math.max(s[s.length - 1] - s[0], 1), 4)));
-      ticks = s.map((v, i) => [v, i]).filter(([v]) => v % step === 0)
-        .map(([v, i]) => [px + ((i + 0.5) / Math.max(columns, 1)) * pw, String(v)]);
+      ticks = s.map((value, i) => [value, i]).filter(([value]) => value % step === 0)
+        .map(([value, i]) => [px + ((i + 0.5) / Math.max(columns, 1)) * pw, String(value)]);
     }
     // a measure's ticks right at a panel's edge would run into the next panel; each syllable's sits on its column
-    for (const [x, text] of ticks.filter(([x]) => !panel.range || (x >= px + 4 && x <= px + pw - 4))) {
-      svgNode(svg, "line", { x1: x, x2: x, y1: base, y2: base + 4, class: "m2-grid" });
-      svgNode(svg, "text", { x, y: base + 15, class: "m2-tick", "text-anchor": "middle" }, text);
+    for (const [tx, text] of ticks.filter(([tx]) => !panel.range || (tx >= px + 4 && tx <= px + pw - 4))) {
+      svgNode(svg, "line", { x1: tx, x2: tx, y1: base, y2: base + 4, class: "m2-grid" });
+      svgNode(svg, "text", { x: tx, y: base + 15, class: "m2-tick", "text-anchor": "middle" }, text);
     }
     svgNode(svg, "text", { x: px + pw / 2, y: base + 31, class: "m2-tick", "text-anchor": "middle" }, panel.axis);
   });
   blocks.forEach((block, b) => {
     const mid = top(b) + (block.count * rowH) / 2;
-    svgNode(svg, "rect", { x: L - 8, y: top(b), width: 3, height: block.count * rowH, rx: 1, style: `fill: ${color(block.group)}` });
-    const label = svgNode(svg, "text", { x: L - 14, y: mid + 4, class: "m2-chart-label", "text-anchor": "end" }, cut(block.group, 14));
-    svgNode(label, "title", {}, block.group);
+    svgNode(svg, "rect", { x: L - 8, y: top(b), width: 3, height: block.count * rowH, rx: 1, style: `fill: ${colorOf(index(block.group))}` });
+    svgNode(svg, "text", { x: L - 14, y: mid + 4, class: "m2-chart-label", "text-anchor": "end" }, cut(block.group, 14));
   });
   rows.forEach((row, i) => {
     const b = blocks.findIndex((block) => i >= block.first && i < block.first + block.count);
-    const hit = svgNode(svg, "rect", { x: L, y: top(b) + (i - blocks[b].first) * rowH, width: W - L, height: rowH,
-      style: "fill: transparent" });
-    svgNode(hit, "title", {}, `${row.recording} (${row.group})`);
+    const hit = svgNode(svg, "rect", { x: L, y: top(b) + (i - blocks[b].first) * rowH, width: W - L, height: rowH, class: "m2-hit" });
+    hit.addEventListener("pointermove", (event) => tips.show(event, [{ color: colorOf(index(row.group)), value: row.recording, name: row.group }]));
+    hit.addEventListener("pointerleave", tips.hide);
   });
   const counts = Object.fromEntries(groups.map((g) => [g, rows.filter((row) => row.group === g).length]));
   return h("div", {}, svg, h("div", { class: "m2-legend" },
-    groups.map((g) => h("span", {}, h("span", { class: "m2-swatch", style: `background: ${color(g)}` }),
-      `${g} (${recordings(counts[g])})`)),
+    groups.map((g) => h("span", {}, groupKey(index(g)), `${g} (${recordings(counts[g])})`)),
     h("span", {}, FINGERPRINT_CAPTION)));
 }
 
-// A leaf of the tree: the syllable's number, then its name when it has one.
-function leafText(s, names) {
-  const name = names[String(s)];
-  return name ? `${s} ${name}` : String(s);
+// ---- "Transitions"
+
+// Each group's transitions, the syllables in the communities' order, the same for every group, each community
+// outlined, one colour scale for all of them.
+function transitionMaps(t, v, tips) {
+  const order = t.order, groups = Object.keys(t.groups), names = v.names;
+  const size = groups.length === 1 ? 440 : 330;
+  let top = 0;
+  for (const g of groups) for (const line of t.groups[g].shares) for (const value of line) top = Math.max(top, value || 0);
+  top = top || 1;
+  const what = t.how === "row" ? (a) => `of what follows syllable ${a}` : () => "of all this group's transitions";
+  const maps = groups.map((g) => h("figure", { class: "m2-heat-fig", style: "text-align: left" },
+    h("div", { class: "m2-heat-name" }, groupKey(v.groups.findIndex((x) => x.name === g)), g),
+    heatMap({ values: t.groups[g].shares, order, top, size, outline: t.community, skip: null,
+      label: `How often each syllable follows each other in ${g}`,
+      tip: (i, j) => {
+        const count = Math.round(t.groups[g].counts[i][j] || 0);
+        return [[
+          { value: percent(t.groups[g].shares[i][j] || 0), name: what(order[i]) },
+          { value: String(count), name: `time${count === 1 ? "" : "s"}` },
+        ], [h("b", {}, `${syllableText(order[i], names)} → ${syllableText(order[j], names)}`),
+          h("span", { class: "m2-tip-name" }, ` · ${g}`)]];
+      },
+      onTip: tips.show, onLeave: tips.hide })));
+  return h("div", {}, h("div", { class: "m2-heat-wrap" }, maps),
+    scaleLegend(percent(top), t.how === "row" ? "Each row adds up to 100%." : "Each group's cells add up to 100%."));
 }
 
-// The syllables as a tree (moseq2_viz.steps.tree_data): joined lower down when they move more alike, each leaf a
-// syllable, side by side while the numbers fit and turned upright otherwise.
-function treeChart(d) {
-  const leaves = d.leaves, names = d.names || {};
-  const n = Math.max(leaves.length, 1);
-  const W = 780, L = 44, R = 8, T = 10, PH = 200;
+// ---- "Syllables that move alike"
+
+// The tree of how often the syllables were placed together, with the cut that makes the groups, over the matrix of
+// how often each pair was, the groups outlined.
+function alikeCharts(a, v, tips) {
+  const leaves = a.leaves, n = Math.max(leaves.length, 1), names = v.names;
+  const W = 760, L = 48, R = 8, T = 12, PH = 170;
   const slot = (W - L - R) / n;
-  const labels = leaves.map((s) => leafText(s, names));
-  const upright = !Object.keys(names).length && slot >= 18;
-  const longest = Math.min(22, Math.max(1, ...labels.map((text) => text.length)));
-  const B = upright ? 26 : longest * 6.4 + 16;
-  const H = T + PH + B;
-  const { ticks, top } = niceScale(d.height || 1, 4);
-  const x = (v) => L + (v / (10 * n)) * (W - L - R);  // leaf i at 10 i + 5, as scipy places it
-  const y = (v) => T + (1 - v / top) * PH;
-  const svg = svgRoot(W, H, "The syllables as a tree, joined lower down when they move more alike");
-  svg.setAttribute("style", "max-width: 100%");
-  for (const v of ticks) {
-    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "m2-grid" });
-    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, tickText(v));
+  const upright = slot >= 16;
+  const B = upright ? 22 : 30;
+  const H = T + PH + B + 12;
+  const heights = a.links.flatMap(([, ys]) => ys);
+  const scale = niceRange(0, Math.max(1e-9, ...heights, 1 - a.cut), 4);
+  const x = (value) => L + (value / (10 * n)) * (W - L - R);  // leaf i at 10 i + 5, as scipy places it
+  const y = (value) => T + (1 - value / scale.high) * PH;
+  const svg = svgRoot(W, H, "The syllables as a tree, joined lower down when they were placed together more often");
+  svg.setAttribute("class", "m2-chart m2-wide");
+  for (const t of scale.ticks) {
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(t), y2: y(t), class: "m2-grid" });
+    svgNode(svg, "text", { x: L - 6, y: y(t) + 4, class: "m2-tick", "text-anchor": "end" }, `${Math.round(100 * t)}%`);
   }
-  svgNode(svg, "text", { x: 12, y: T + PH / 2, class: "m2-tick", "text-anchor": "middle",
-    transform: `rotate(-90 12 ${T + PH / 2})` }, "Distance");
-  for (const [xs, ys] of d.links) {
-    svgNode(svg, "polyline", { points: xs.map((v, k) => `${x(v)},${y(ys[k])}`).join(" "), class: "m2-line",
+  svgNode(svg, "text", { x: 11, y: T + PH / 2, class: "m2-tick", "text-anchor": "middle",
+    transform: `rotate(-90 11 ${T + PH / 2})` }, "Share of runs apart");
+  for (const [xs, ys] of a.links) {
+    svgNode(svg, "polyline", { points: xs.map((value, k) => `${x(value)},${y(ys[k])}`).join(" "), class: "m2-line",
       style: "stroke-width: 1.5" });
   }
-  labels.forEach((text, i) => {
-    const cx = L + (i + 0.5) * slot, base = T + PH;
-    const label = upright
-      ? svgNode(svg, "text", { x: cx, y: base + 16, class: "m2-tick", "text-anchor": "middle" }, text)
-      : svgNode(svg, "text", { x: cx + 4, y: base + 8, class: "m2-tick", "text-anchor": "end",
-        transform: `rotate(-90 ${cx + 4} ${base + 8})` }, cut(text, 22));
-    svgNode(label, "title", {}, names[String(leaves[i])] ? `Syllable ${text}` : `Syllable ${leaves[i]}`);
+  const cutY = y(1 - a.cut);
+  svgNode(svg, "line", { x1: L, x2: W - R, y1: cutY, y2: cutY, class: "m2-cut" });
+  svgNode(svg, "text", { x: W - R, y: cutY - 5, class: "m2-tick", "text-anchor": "end", style: "fill: var(--m2-ink)" },
+    `Cut: together in at least ${Math.round(100 * a.cut)}% of runs`);
+  const base = T + PH;
+  const byName = Object.fromEntries(a.groups.map((g) => [g.name, g.syllables]));
+  leaves.forEach((s, i) => {
+    const cx = L + (i + 0.5) * slot;
+    if (upright) svgNode(svg, "text", { x: cx, y: base + 14, class: "m2-tick", "text-anchor": "middle" }, String(s));
+    else {
+      svgNode(svg, "text", { x: cx + 3, y: base + 6, class: "m2-tick", "text-anchor": "end", style: "font-size: 9px",
+        transform: `rotate(-90 ${cx + 3} ${base + 6})` }, String(s));
+    }
   });
-  return svg;
+  for (const [first, length] of runs(a.group_of)) {
+    if (length < 2 || a.group_of[first] === "ungrouped") continue;
+    const x1 = L + first * slot + 2, x2 = L + (first + length) * slot - 2;
+    svgNode(svg, "path", { d: `M${x1} ${base + B}v4H${x2}v-4`, class: "m2-bracket", style: "stroke: var(--m2-ink)" });
+  }
+  leaves.forEach((s, i) => {
+    const hit = svgNode(svg, "rect", { x: L + i * slot, y: T, width: slot, height: H - T, class: "m2-hit" });
+    hit.addEventListener("pointermove", (event) => {
+      const group = a.group_of[i];
+      const members = (byName[group] || [s]).filter((m) => m !== s);
+      tips.show(event, [{ value: group === "ungrouped" ? "in no group" : group,
+        name: members.length ? `with ${members.map((m) => syllableText(m, names)).join(", ")}` : "on its own" }],
+      [h("b", {}, `Syllable ${syllableText(s, names)}`)]);
+    });
+    hit.addEventListener("pointerleave", tips.hide);
+  });
+  const matrix = heatMap({ values: a.together, order: leaves, top: 1, size: Math.min(460, Math.max(240, 12 * n)),
+    outline: a.group_of, skip: "ungrouped", label: "How often each pair of syllables was placed together",
+    tip: (i, j) => [[
+      { value: percent(a.together[i][j] || 0), name: "of runs placed together" },
+      { value: fmt(a.similarity[i][j]), name: "similarity of how they move" },
+    ], [h("b", {}, `${syllableText(leaves[i], names)} and ${syllableText(leaves[j], names)}`)]],
+    onTip: tips.show, onLeave: tips.hide });
+  const grouped = a.groups.filter((g) => g.syllables.length > 1);
+  return h("div", {}, svg,
+    h("div", { class: "m2-group-list" }, grouped.length
+      ? grouped.map((g) => h("div", {}, h("b", {}, `${g.name}: `), g.syllables.map((s) => syllableText(s, names)).join(", ")))
+      : "At this cut every syllable is on its own."),
+    matrix,
+    scaleLegend("100%", "How often each pair was placed together; each group is outlined."),
+    a.left_out && a.left_out.length
+      ? h("div", { class: "m2-section-lead" }, `Left out of the groups, with no bout long enough to compare: ${a.left_out.join(", ")}.`)
+      : null);
+}
+
+// ---- the page's sections
+
+function section(title, lead, ...body) {
+  return h("div", { class: "m2-section", style: "border-top: 1px solid var(--m2-rule)" },
+    h("div", { class: "m2-section-title" }, title),
+    lead ? h("div", { class: "m2-section-lead" }, lead) : null, body);
+}
+
+// A control from the view settings, its name above it.
+function tool(field, value, onChange) {
+  return h("div", { class: "m2-tool" }, h("span", { class: "m2-tool-label" }, field.label), control(field, value, onChange));
+}
+
+// What the asterisks mean, from the settings drawn; `across` says whether the p-values are corrected over the
+// syllables too (the group comparison) or not across the measures (the behavioral summary).
+function starsLead(v, across) {
+  const s = v.settings, k = v.groups.length;
+  if (k < 2 || s.test === "none") return "";
+  const by = s.correction === "none" ? "" : CORRECTION_NAMES[s.correction];
+  const over = across && by ? `, corrected with ${by} over the syllables` : across ? ", uncorrected" : "";
+  const parts = [`${v.test_name}${over}${across ? "" : ", not corrected across the measures"}`];
+  if (k > 2 && s.post_hoc !== "none") {
+    if (s.post_hoc === "tukey") {
+      parts.push(`each pair by Tukey's HSD, which corrects for the pairs itself${across && by ? `, then with ${by} over the syllables` : ""}`);
+    } else {
+      const pairs = by ? `, corrected with ${by} over the pairs${across ? " and over the syllables" : ""}` : "";
+      parts.push(`each pair by ${POST_HOC_NAMES[s.post_hoc]}${pairs}`);
+    }
+  }
+  return ` Asterisks: ${parts.join("; ")}. * below 0.05, ** below 0.01, *** below 0.001.`;
 }
 
 // Running: where, that it runs inside the notebook, and Stop. Otherwise the run footer.
@@ -349,111 +688,38 @@ function analysisFooter(status, parts, run, onStart, onStop, onAnswer) {
 }
 
 function render({ model, el }) {
-  const root = h("div", { class: `m2 phase-${model.get("phase") || "analysis"}` });
-  // Each part of the page repaints on its own, so a name being typed and a movie playing carry on through a run.
-  const head = h("div", {}), table = h("div", {}), charts = h("div", {}), figures = h("div", {}), foot = h("div", {});
-  root.append(head, table, charts, figures, foot);
+  const root = h("div", { class: `m2 m2-analysis phase-${model.get("phase") || "analysis"}` });
+  const tip = h("div", { class: "m2-tip", role: "status", hidden: true });
+  // Each part of the page repaints on its own, so a run going on leaves the charts alone.
+  const head = h("div", {}), results = h("div", {}), foot = h("div", {});
+  root.append(head, results, foot, tip);
   el.append(root);
+  const keepRows = scrollKeeper();
 
-  const boxes = new Map();     // each syllable's name box, kept across repaints so typing carries on
-  const pending = new Map();   // each name typed and not yet saved, by syllable: its timer
-  const cells = new Map();     // each syllable's crowd movie cell in the table
-  const slots = new Map();     // each syllable's place for its movie, under its row
-  const clips = new Map();     // each movie asked for, as a URL to play; "" when there is none to watch
-  const videos = new Map();    // each movie's <video>, kept across repaints so playback carries on
-  const watching = new Set();
-  let scroll = 0;              // the syllables list's scroll position, kept across repaints
-  let lastRun = model.get("run").state;
+  // ---- the tooltip: values lead, names follow
+  const tips = {
+    show(event, rows, heading) {
+      tip.replaceChildren(...[
+        heading ? h("div", { class: "m2-tip-head" }, heading) : null,
+        ...rows.map((r) => h("div", { class: "m2-tip-row" },
+          r.color ? h("span", { class: "m2-tip-key", style: `border-top-color: ${r.color}` }) : null,
+          h("span", { class: "m2-tip-value" }, r.value),
+          h("span", { class: "m2-tip-name" }, r.name))),
+      ].filter(Boolean));
+      tip.hidden = false;
+      const box = root.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const width = tip.offsetWidth || 200;
+      tip.style.left = `${Math.max(4, Math.min(x + 14, box.width - width - 4))}px`;
+      tip.style.top = `${y + 16}px`;
+    },
+    hide() { tip.hidden = true; },
+  };
 
-  const focused = () => (el.getRootNode().activeElement || document.activeElement);
+  const choose = (key) => (value) => model.send({ action: "view", key, value });
 
-  function forget(s) {
-    if (clips.get(s)) URL.revokeObjectURL(clips.get(s));
-    clips.delete(s);
-    videos.delete(s);
-    watching.delete(s);
-  }
-
-  // ---- names
-  function save(s) {
-    clearTimeout(pending.get(s));
-    pending.delete(s);
-    const box = boxes.get(s);
-    if (box) model.send({ action: "name", syllable: s, name: box.value.trim() });
-  }
-
-  function later(s) {
-    clearTimeout(pending.get(s));
-    pending.set(s, setTimeout(() => save(s), SAVE_AFTER));
-  }
-
-  function nameBox(s) {
-    let box = boxes.get(s);
-    if (!box) {
-      box = h("input", { class: "m2-input m2-text", type: "text", placeholder: "name it", "aria-label": `Name of syllable ${s}`,
-        oninput: () => later(s), onchange: () => save(s) });
-      boxes.set(s, box);
-    }
-    return box;
-  }
-
-  // A saved name reaches each box not being typed in.
-  function fillNames() {
-    const names = model.get("names");
-    const active = focused();
-    for (const [s, box] of boxes) if (!pending.has(s) && box !== active) box.value = names[String(s)] || "";
-  }
-
-  // ---- crowd movies
-  function rendering() {
-    const run = model.get("run");
-    const item = (run.items || {}).crowd_movies;
-    return run.state === "running" && !!item && (item.state === "waiting" || item.state === "running");
-  }
-
-  function movieOf(s) {
-    const url = clips.get(s);
-    if (url === "") return h("span", { class: "m2-note warn" }, "This crowd movie can't be found; Compute again renders it again.");
-    if (!videos.has(s)) {
-      const v = h("video", { class: "m2-video", src: url, controls: true, autoplay: true, loop: true, playsinline: true,
-        style: "width: 320px", "aria-label": `Crowd movie of syllable ${s}` });
-      v.muted = true;
-      videos.set(s, v);
-    }
-    return videos.get(s);
-  }
-
-  function paintMovie(s) {
-    const cell = cells.get(s), slot = slots.get(s);
-    if (!cell) return;
-    const ready = model.get("movies").includes(s);
-    const shown = ready && watching.has(s);
-    cell.replaceChildren(ready
-      ? h("button", { class: "m2-button quiet", type: "button", "aria-expanded": shown ? "true" : "false",
-        onclick: () => watch(s) }, shown ? "Hide" : "Watch")
-      : h("span", { class: "m2-check-meta" }, rendering() ? "rendering…" : "not rendered"));
-    const there = shown && clips.has(s);
-    slot.replaceChildren(...(there ? [movieOf(s)] : []));
-    slot.style.display = there ? "" : "none";
-  }
-
-  function paintMovies() {
-    for (const s of cells.keys()) paintMovie(s);
-  }
-
-  function watch(s) {
-    if (watching.has(s)) {
-      watching.delete(s);
-    } else {
-      watching.add(s);
-      if (!clips.has(s)) model.send({ action: "movie", syllable: s });
-    }
-    paintMovie(s);
-  }
-
-  // ---- the parts of the page
   function paintHead() {
-    root.className = `m2 phase-${model.get("phase") || "analysis"}`;
+    root.className = `m2 m2-analysis phase-${model.get("phase") || "analysis"}`;
     const status = model.get("status");
     const run = model.get("run");
     head.replaceChildren(...[
@@ -463,87 +729,89 @@ function render({ model, el }) {
     ].filter(Boolean));
   }
 
-  function paintTable() {
-    const r = model.get("results");
-    cells.clear();
-    slots.clear();
-    if (!r.syllables || !r.syllables.length) {
-      table.replaceChildren();
-      return;
-    }
-    const active = focused();
-    const typing = [...boxes.values()].includes(active) ? [active, active.selectionStart, active.selectionEnd] : null;
-    const labeler = model.get("labeler");
-    const columns = labeler ? LABELER_COLUMNS : "grid-template-columns: 70px 110px 120px 1fr";
-    const headings = labeler ? ["Syllable", "Name", "Usage", "Median length", "Crowd movie"]
-      : ["Syllable", "Usage", "Median length", "Crowd movie"];
-    const rows = r.syllables.map((s, i) => {
-      const cell = h("span", {});
-      const slot = h("div", { style: "grid-column: 1 / -1; display: none" });
-      cells.set(s, cell);
-      slots.set(s, slot);
-      return h("div", { class: "m2-syll-row", style: columns },
-        h("span", { class: "m2-syll-num" }, String(s)),
-        labeler ? nameBox(s) : null,
-        h("span", {}, `${(r.occurrences[i] * 100).toFixed(1)}%`),
-        h("span", {}, `${r.durations[i].toFixed(2)} s`),
-        cell, slot);
-    });
-    const plan = h("div", { class: "m2-plan", onscroll: (e) => { scroll = e.target.scrollTop; } },
-      h("div", { class: "m2-syll-row m2-plan-head", style: columns },
-        headings.map((t) => h("span", { class: "m2-sort", style: "white-space: nowrap" }, t))),
-      rows);
-    const decision = model.get("decision");
-    table.replaceChildren(h("div", { class: "m2-section" },
-      h("div", { class: "m2-section-title" }, "Syllables"),
-      decision && decision.title ? h("div", { class: "m2-detail warn", role: "alert", style: "margin: 0 0 12px 0" },
-        h("div", { class: "m2-detail-title" }, decision.title),
-        h("div", {}, decision.text),
-        h("div", { class: "m2-buttons", style: "margin-top: 10px" }, decision.choices.map((c, i) => h("button", {
-          class: i === 0 ? "m2-button primary" : "m2-button", type: "button",
-          onclick: () => model.send({ action: c.action }) }, c.label)))) : null,
-      h("div", { class: "m2-section-lead" }, labeler
-        ? `${USAGE_LEAD} Name each one as you watch its crowd movie; names are saved as you type.`
-        : USAGE_LEAD),
-      plan));
-    plan.scrollTop = scroll;
-    fillNames();
-    paintMovies();
-    if (typing && typing[0].isConnected) {
-      typing[0].focus({ preventScroll: true });
-      typing[0].setSelectionRange(typing[1], typing[2]);
-    }
+  function settingsSection(v, controls, values) {
+    const k = v.groups.length;
+    return h("div", { class: "m2-section", style: "border-top: 1px solid var(--m2-rule)" },
+      h("div", { class: "m2-section-head" }, h("div", { class: "m2-section-title" }, "How to compare"), exportButton(model)),
+      h("div", { class: "m2-section-lead" }, k > 1
+        ? "Every chart below follows these choices, each saved to the project as you make it. Only choices that go together are offered."
+        : "Every recording is in one group, so there is nothing to test: the charts summarize all the recordings together."),
+      h("div", { class: "m2-tools" }, COMPARISON.filter((key) => controls[key])
+        .map((key) => tool(controls[key], values[key], choose(key)))));
   }
 
-  function paintCharts() {
-    const r = model.get("results");
-    if (!r.syllables || !r.syllables.length) {
-      charts.replaceChildren();
-      return;
-    }
-    const k = Math.min(r.group_chart || r.syllables.length, r.syllables.length);
-    const t = r.transition_syllables.length;
-    charts.replaceChildren(...[
-      r.groups.length > 1 ? section("How the groups differ",
-        `How much of the time each group spends in each syllable, for the ${k} most used.`, groupBars(r, k)) : null,
-      t ? section("Transitions",
-        `How often each syllable (row) is followed by each other syllable (column), for the ${t} most used; a stronger blue is more often.`,
-        h("div", { class: "m2-heat-row" }, r.groups.map((g) => transitionGrid(r, g)))) : null,
-    ].filter(Boolean));
+  function comparisonSection(v, controls, values) {
+    const k = v.groups.length, s = v.settings;
+    const chart = comparisonChart(v, tips);
+    const box = h("div", { style: "max-height: 620px; overflow-y: auto" }, chart.svg);
+    keepRows(box);
+    const lead = `${k > 1 ? "Each group's" : "The recordings'"} ${v.comparison.name.toLowerCase()} in each syllable: a bar to the `
+      + `${POINT_NAMES[s.point_estimate]}, a line for the ${SPREAD_NAMES[s.spread]}`
+      + `${s.show_recordings ? ", a marker for each recording" : ""}.${starsLead(v, true)} Hover a row for its numbers.`;
+    return section(k > 1 ? "How the groups differ" : "Each syllable", lead,
+      controls.measure ? h("div", { class: "m2-tools" }, tool(controls.measure, values.measure, choose("measure"))) : null,
+      groupLegend(v.groups), chart.axis, box);
   }
 
-  function paintFigures() {
-    const shown = model.get("figures");
-    figures.replaceChildren(...FIGURE_SECTIONS.filter((f) => shown[f.key]).map((f) => {
-      let drawn = null;
+  function summarySection(v, figures) {
+    const s = v.settings;
+    const lead = `Each recording's measures over all its labelled frames: a bar to ${v.groups.length > 1 ? "each group's" : "the recordings'"} ${POINT_NAMES[s.point_estimate]}, `
+      + `a line for the ${SPREAD_NAMES[s.spread]}.${starsLead(v, false)}`;
+    let fingerprints = null;
+    if (figures.fingerprints) {
       try {
-        drawn = f.draw(shown[f.key]);
+        fingerprints = fingerprintChart(figures.fingerprints, v.groups.map((g) => g.name), tips);
       } catch (error) {
         // Claude's draft
-        drawn = h("span", { class: "m2-note warn" }, `This chart couldn't be drawn here (${error.message}). Its figure is saved in the plots folder of the model's folder.`);
+        fingerprints = h("span", { class: "m2-note warn" }, `The fingerprints couldn't be drawn here (${error.message}). Their figure is saved in the plots folder of the model's folder.`);
       }
-      return section(f.title, f.lead, drawn);
-    }));
+    }
+    return section("Behavioral summary", lead, groupLegend(v.groups),
+      h("div", { class: "m2-small-grid" }, v.summary.map((panel) => summaryPanel(panel, v, tips))),
+      fingerprints ? h("div", { class: "m2-small-title", style: "margin-top: 18px" }, "Each recording's fingerprint") : null,
+      fingerprints ? h("div", { class: "m2-section-lead" }, "One row per recording, grouped: how each measure of the mouse's movement was spread, beside how often it used each syllable.") : null,
+      fingerprints);
+  }
+
+  function transitionSection(v, controls, values) {
+    const t = v.transitions;
+    const lead = v.notes.transitions || (v.groups.length > 1
+      ? "How often each syllable (row) is followed by each other syllable (column), in each group. The syllables are in the order of the communities Fit model found among the transitions of all the recordings, the same order for every group, and each community is outlined. Hover a cell for its numbers."
+      : "How often each syllable (row) is followed by each other syllable (column), over all the recordings. The syllables are in the order of the communities Fit model found among those transitions, and each community is outlined. Hover a cell for its numbers.");
+    return section("Transitions", lead,
+      controls.transitions ? h("div", { class: "m2-tools" }, tool(controls.transitions, values.transitions, choose("transitions"))) : null,
+      t.order.length ? transitionMaps(t, v, tips) : null);
+  }
+
+  function alikeSection(v, controls, values) {
+    if (!v.alike) return section("Syllables that move alike", v.notes.alike || "");
+    return section("Syllables that move alike",
+      "Fit model grouped the syllables over and over by how alike they move. Syllables placed in one group in at least the share of runs set here are grouped together: lower it to merge more of them, raise it to split them. Hover the tree or the matrix for each syllable's group and each pair's numbers.",
+      controls.grouping_cut ? h("div", { class: "m2-tools" }, tool(controls.grouping_cut, values.grouping_cut, choose("grouping_cut"))) : null,
+      alikeCharts(v.alike, v, tips));
+  }
+
+  function paintResults() {
+    const v = model.get("views");
+    tips.hide();
+    if (!v || !v.groups || !v.groups.length) {
+      results.replaceChildren();
+      return;
+    }
+    const controls = model.get("controls"), values = model.get("values"), figures = model.get("figures");
+    const parts = [];
+    for (const [name, draw] of [["settings", () => settingsSection(v, controls, values)],
+      ["comparison", () => comparisonSection(v, controls, values)], ["summary", () => summarySection(v, figures)],
+      ["transitions", () => transitionSection(v, controls, values)], ["alike", () => alikeSection(v, controls, values)]]) {
+      try {
+        parts.push(draw());
+      } catch (error) {
+        // Claude's draft
+        parts.push(h("div", { class: "m2-section" }, h("span", { class: "m2-note warn" },
+          `This part of the page couldn't be drawn (${name}: ${error.message}). Its figure and numbers are saved in the model's folder and in exports/analyze/.`)));
+      }
+    }
+    results.replaceChildren(...parts);
   }
 
   function paintFoot() {
@@ -557,54 +825,13 @@ function render({ model, el }) {
       (action) => model.send({ action })));
   }
 
-  function onRun() {
-    const state = model.get("run").state;
-    // a run renders the movies again: those asked for before are let go
-    if (state === "running" && lastRun !== "running") for (const s of [...clips.keys()]) forget(s);
-    lastRun = state;
-    paintHead();
-    paintFoot();
-    paintMovies();
-  }
-
-  function onMovies() {
-    const ready = model.get("movies");
-    for (const s of [...clips.keys()]) if (!ready.includes(s)) forget(s);
-    paintMovies();
-  }
-
-  function onMessage(msg, buffers) {
-    if (!msg || msg.movie === undefined) return;
-    const s = msg.movie;
-    if (clips.get(s)) URL.revokeObjectURL(clips.get(s));
-    videos.delete(s);
-    clips.set(s, !msg.missing && buffers && buffers.length
-      ? URL.createObjectURL(new Blob([buffers[0]], { type: "video/mp4" })) : "");
-    paintMovie(s);
-  }
-
-  model.on("msg:custom", onMessage);
-  for (const name of ["status", "parts", "lines", "problem", "phase"]) model.on(`change:${name}`, paintHead);
-  model.on("change:status", paintFoot);
-  model.on("change:parts", paintFoot);
-  model.on("change:run", onRun);
-  model.on("change:results", () => { paintTable(); paintCharts(); });
-  model.on("change:labeler", paintTable);
-  model.on("change:decision", paintTable);
-  model.on("change:names", fillNames);
-  model.on("change:movies", onMovies);
-  model.on("change:figures", paintFigures);
+  for (const name of ["status", "parts", "lines", "problem", "phase", "run"]) model.on(`change:${name}`, paintHead);
+  for (const name of ["status", "parts", "run"]) model.on(`change:${name}`, paintFoot);
+  for (const name of ["views", "controls", "values", "figures", "exportable"]) model.on(`change:${name}`, paintResults);
   paintHead();
-  paintTable();
-  paintCharts();
-  paintFigures();
+  paintResults();
   paintFoot();
-  return () => {
-    model.off("msg:custom", onMessage);
-    for (const s of [...pending.keys()]) save(s);
-    for (const s of [...clips.keys()]) forget(s);
-    root.remove();
-  };
+  return () => root.remove();
 }
 
 export default { render };

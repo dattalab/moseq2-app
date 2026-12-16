@@ -75,6 +75,7 @@ def fitted(tmp_path_factory):
     """A synthetic project fitted with the syllables' results after the fit, and what the fit reported."""
     project = model_project(tmp_path_factory.mktemp("syllable_results") / "project")
     reporter = CollectingReporter()
+    np.random.seed(0)  # the sampler's seed comes from numpy's global generator: the same fit whatever ran before
     _fit(project, reporter)
     return project, reporter
 

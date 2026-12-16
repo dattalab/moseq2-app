@@ -7,7 +7,7 @@ is no MoSeq2 1.5.0 project; Setup (``moseq2 setup``, the notebook's Setup step,
 call them.
 
 ``config.yaml`` holds ``camera_type`` and ``animals`` at its top level and one
-section per stage (``extract``, ``pca``, ``model``, ``crowd_movies``), each
+section per stage (``extract``, ``pca``, ``model``, ``analysis``), each
 holding every setting of its stage's steps at its default (``stages``,
 ``defaults``), with the camera's preset values (``CAMERA_PRESETS``) in place of
 the defaults they replace; then ``computing``, with a block for each installed
@@ -57,7 +57,7 @@ _STAGES = {
     "extract": ("moseq2_extract.options", "EXTRACT_STAGE"),
     "pca": ("moseq2_pca.options", "PCA_STAGE"),
     "model": ("moseq2_model.options", "MODEL_STAGE"),
-    "crowd_movies": ("moseq2_viz.options", "CROWD_MOVIE_STAGE"),
+    "analysis": ("moseq2_viz.options", "ANALYSIS_STAGE"),
 }
 
 

@@ -158,9 +158,9 @@ def test_analysis_takes_the_new_recordings_in(added):
 
     _apply(added)
 
-    read, original, _, groups = _load_model(model_file(added))
-    assert sorted(read) == sorted([*FITTED_UUIDS, *NEW_UUIDS])
-    assert original == joblib.load(model_file(added))["renumbered"]["original"]
+    loaded = _load_model(model_file(added))
+    assert sorted(loaded.labels) == sorted([*FITTED_UUIDS, *NEW_UUIDS])
+    assert loaded.ordering == joblib.load(model_file(added))["renumbered"]["original"]
     assert [key for key in _context(added, quiet=True).keys] == [*(key for key, *_ in SESSIONS),
                                                                  *(key for key, *_ in NEW)]
     parsed = parse_model_results(str(model_file(added)), map_uuid_to_keys=True)
@@ -259,9 +259,9 @@ def test_each_recording_is_labelled_with_its_groups_transitions(tmp_path, monkey
     ours = _labels(project)
     for uuid, theirs in zip(NEW_UUIDS, joblib.load(by_hand)["labels"]):
         np.testing.assert_array_equal(ours[uuid], theirs)
-    read, original, _, groups = _load_model(model_file(project))
-    assert original == fitted["renumbered"]["original"]
-    assert groups["uuid-ant"] == "A" and groups["uuid-bee"] == "B"
+    loaded = _load_model(model_file(project))
+    assert loaded.ordering == fitted["renumbered"]["original"]
+    assert loaded.fitted_groups["uuid-ant"] == "A" and loaded.fitted_groups["uuid-bee"] == "B"
 
 
 # ------------------------------------------------------------------------------- refusals

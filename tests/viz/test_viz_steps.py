@@ -4,7 +4,9 @@
 ``moseq2_viz.project.analyze``, which hands each part's files, the recordings'
 groups and its options object to its step in ``moseq2_viz.steps``, and writes
 the figures into the model's analysis folder's ``plots/``. The file layer takes
-files and a groups mapping, never a project.
+files and a groups mapping, never a project. Its crowd movies
+(``make_crowd_movies``) are the file layer's alone: Fit model renders each
+syllable's crowd movie in a project.
 """
 
 from __future__ import annotations
@@ -19,7 +21,6 @@ from analysis_projects import light_copy
 #: The steps ``analyze`` calls with an options object, that object's class in ``moseq2_viz.options`` and the
 #: figure the step draws, in ``plots/``.
 STEPS = {
-    "make_crowd_movies": ("CrowdMovieOptions", None),
     "plot_scalar_summary": ("ScalarSummaryOptions", "scalars"),
     "plot_group_position_heatmaps": ("HeatmapOptions", "group_heat_map"),
     "plot_verbose_position_heatmaps": ("HeatmapOptions", "session_heat_map"),
@@ -28,7 +29,7 @@ STEPS = {
 }
 
 #: Every step of the file layer.
-FILE_LAYER = ("make_df", "transition_matrices", "fingerprints", "dendrogram", *STEPS)
+FILE_LAYER = ("make_df", "transition_matrices", "fingerprints", "make_crowd_movies", *STEPS)
 
 
 @pytest.fixture(scope="module")
@@ -79,7 +80,7 @@ def test_the_file_layer_takes_files_not_a_project():
     for name in FILE_LAYER:
         parameters = inspect.signature(getattr(steps, name)).parameters
         assert not {"project", "project_file", "index", "index_file", "sessions"} & set(parameters), name
-        if name not in ("fingerprints", "dendrogram"):  # the two that compare no groups
+        if name != "fingerprints":  # the one that compares no groups
             assert "groups" in parameters, name
     assert list(inspect.signature(steps.make_df).parameters) == ["model_file", "extractions", "scores_file",
                                                                  "output_folder", "groups", "record"]

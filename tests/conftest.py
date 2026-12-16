@@ -52,8 +52,8 @@ def analysis_project(tmp_path_factory, analysis_bundle):
     rather than four recordings and nothing else. The 1.5.0 extraction and
     modeling notebook produced it, so the suite reads it rather than
     building it. Eighty seconds of mouse yields syllables that are noise, and
-    the dendrogram, the transition matrix and the group comparisons are only
-    worth testing against syllables that are not.
+    the transition matrix and the group comparisons are only worth testing
+    against syllables that are not.
 
     The bundle is a project 1.5.0 made; ``project_1_6_from_bundle`` lays the
     copy out as a 1.6 project, whose ``moseq2-project.yaml`` holds every path
@@ -100,8 +100,8 @@ def analysis(analysis_project):
     The project's model (``moseq2_viz.project.model_file``), as the extraction
     and modeling notebook left it, and its analysis folder beside it, named
     after it (``moseq2_viz.project.analysis_folder``). Everything the analysis
-    produces belongs to that model: the figures, the crowd movies, the syllable
-    names and the tables, all inside its analysis folder.
+    produces belongs to that model: the figures, the syllable names and the
+    tables, all inside its analysis folder.
     """
     from analysis_projects import ModelAnalysis
     from moseq2_common.project import Project
@@ -135,10 +135,11 @@ def analyzed(tmp_path_factory, analysis_project_1_6):
     Run in the project folder, as a person types it, with
     ``--even-if-out-of-date`` since the bundle's model is out of date
     (``analysis_project_1_6``), the command writes the
-    syllable statistics, the transition matrices, the figures and a crowd
-    movie of each syllable into the model's analysis folder, each with its
-    record. The copy (``analysis_projects.light_copy``) keeps what it wrote
-    apart from what the 1.x notebook cells write into ``analysis_project``.
+    syllable statistics, each recording's measures, the transition matrices,
+    the figures and the group comparisons into the model's analysis folder,
+    each with its record, and the group comparisons' exports. The copy
+    (``analysis_projects.light_copy``) keeps what it wrote apart from what the
+    1.x notebook cells write into ``analysis_project``.
     Returns the project, its model, its analysis folder and the command's
     result.
     """
@@ -210,8 +211,7 @@ def stats_df(made_df):
     Collapses the frame-by-frame table into the unit every later cell
     works in. How much each session used each syllable, how long its bouts
     lasted, and what the mouse's scalars looked like while it was doing
-    it. The dendrogram, the fingerprint, the hypothesis tests and the
-    transition graphs all read this.
+    it. The fingerprint and the transition graphs read this.
     """
     import pandas as pd
 
@@ -224,8 +224,8 @@ def covered(analysis):
     syllables occur in the model's labels (``moseq2_viz.project.covering``), as the Analysis step counts them.
 
     A model fitted with a hundred states uses some of them for a handful of
-    frames. The transition matrices and the dendrogram take this as their
-    ``max_syllables``, so they cover the syllables worth looking at.
+    frames. The transition matrices take this as their ``max_syllables``, so
+    they cover the syllables worth looking at.
     """
     from moseq2_viz.model.util import parse_model_results
     from moseq2_viz.project import covering

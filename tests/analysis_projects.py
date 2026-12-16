@@ -3,9 +3,8 @@
 ``light_copy`` copies a project folder, linking every file of a megabyte or more
 to the original instead of copying it: the extractions, the PC scores, the model
 and the large analysis tables. Analysis only reads those, or replaces one whole
-(each output is written under a temporary name and moved into place, and the
-crowd movies are deleted before they are rendered again), so a link stands in for
-a copy at no cost and the original stays as it was. Records find their inputs by
+(each output is written under a temporary name and moved into place), so a link
+stands in for a copy at no cost and the original stays as it was. Records find their inputs by
 their path in the project, so a copy's outputs are up to date as the original's
 were.
 
@@ -16,6 +15,11 @@ by uuid.
 ``only_parts`` makes ``moseq2_viz.project.analyze`` run only the parts named,
 each with its step replaced by a recorder, so a test of what a run decides costs
 nothing to compute.
+
+``name_syllables`` names syllables as the Name syllables step saves them
+(``moseq2_viz.labels.save_syllable_names``): in the analysis folder's names file
+(``moseq2_viz.project.NAMES_FILE``), with the record that names the model they
+were given for.
 """
 
 from __future__ import annotations
@@ -94,9 +98,18 @@ def only_parts(monkeypatch, keys=None) -> list[str]:
     ran = []
     real = analysis._parts
 
-    def parts(ctx, crowd):
+    def parts(ctx):
         return [dataclasses.replace(part, run=lambda record, key=part.key: ran.append(key))
-                for part in real(ctx, crowd) if keys is None or part.key in keys]
+                for part in real(ctx) if keys is None or part.key in keys]
 
     monkeypatch.setattr(analysis, "_parts", parts)
     return ran
+
+
+def name_syllables(project: Project, names: dict[int, str]) -> Path:
+    """Save ``names`` (by syllable; an empty name clears one) as the Name syllables step saves them
+    (``moseq2_viz.labels.save_syllable_names``); the names file."""
+    from moseq2_viz.labels import names_file, save_syllable_names
+
+    save_syllable_names(project, names)
+    return names_file(project)

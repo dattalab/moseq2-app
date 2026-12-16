@@ -4,10 +4,11 @@ Each part of the analysis keeps a record of what it was made from
 (``moseq2_viz.project``), which the judgement of whether each step's output is
 up to date compares (``moseq2_common.up_to_date``). Fitting the model again or extracting a recording
 again puts every part out of date (the fingerprints, drawn from the syllable
-statistics, record what those are made from too); changing the crowd-movie settings puts the crowd movies out of date, and
-renaming syllables the dendrogram, whose leaves carry the names. A crowd movie
-deleted by hand puts the crowd movies out of date, so the next run renders them
-again. Each test works on a light copy (``analysis_projects.light_copy``) of the
+statistics, and the views, drawn from each recording's measures, record what
+those are made from too); changing a view setting puts only the views out of
+date, and so does naming syllables, since the views' figures and exports carry
+the names. A view's figure deleted by hand puts the views out of date, so the
+next run draws them again. Each test works on a light copy (``analysis_projects.light_copy``) of the
 project ``moseq2 analyze`` ran in (``conftest.analyzed``), where every part is up
 to date, and a run's parts are recorders (``analysis_projects.only_parts``) unless
 the test needs what a part writes. The model there was fitted by 1.5.0, before
@@ -71,7 +72,7 @@ def _real_parts_only(monkeypatch, keys):
     from moseq2_viz import project as analysis
 
     real = analysis._parts
-    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [part for part in real(ctx, crowd) if part.key in keys])
+    monkeypatch.setattr(analysis, "_parts", lambda ctx: [part for part in real(ctx) if part.key in keys])
 
 
 def test_every_part_is_up_to_date_to_begin_with(project):
@@ -118,63 +119,58 @@ def test_extracting_a_recording_again_puts_every_part_out_of_date(project, monke
     assert ran == list(PARTS)
 
 
-def test_changing_a_crowd_movie_setting_puts_only_the_crowd_movies_out_of_date(project, monkeypatch):
-    """A setting that changes what the movies show puts them out of date; one that says only how they are rendered
-    (how many processes) does not."""
+def test_changing_a_view_setting_puts_only_the_views_out_of_date(project, monkeypatch):
+    """The view settings say how the groups are compared; no other part reads them."""
     from moseq2_common.options import save_settings
-    from moseq2_viz.options import CrowdMovieOptions
-    from moseq2_viz.project import PARTS, _crowd_options, analyze
+    from moseq2_viz.options import AnalysisOptions
+    from moseq2_viz.project import PARTS, analyze
 
-    save_settings(project, CrowdMovieOptions, {"processes": 3})
-    assert _own(project) == []
+    save_settings(project, AnalysisOptions, {"test": "parametric"})
 
-    before = _crowd_options(project).max_examples
-    save_settings(project, CrowdMovieOptions, {"max_examples": before + 1})
-
-    assert _own(project) == [f"Analysis's settings changed since the analysis ran: `crowd_movies.max_examples` "
-                             f"{before} → {before + 1}"]
-    assert _states(project) == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
+    assert _own(project) == ["Analysis's settings changed since the analysis ran: `analysis.test` none → parametric"]
+    assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
     analyze(project, even_if_out_of_date=True)
-    assert ran == ["crowd_movies"]
+    assert ran == ["views"]
 
 
-def test_naming_or_renaming_a_syllable_puts_only_the_dendrogram_out_of_date(project, monkeypatch):
-    """The dendrogram's leaves carry the syllable names; no other saved part does."""
-    from moseq2_app.notebook.analysis import _save_name
-    from moseq2_viz.project import PARTS, analyze, figure_data
+def test_naming_or_renaming_a_syllable_puts_only_the_views_out_of_date(project, monkeypatch):
+    """The views' figures and exports carry the syllable names; no other part does."""
+    import pandas as pd
+
+    from analysis_projects import name_syllables
+    from moseq2_common.exports import export_folder
+    from moseq2_viz.project import PARTS, analyze
 
     names_changed = r"the syllable names changed since the analysis ran( \({T}\))?"
-    assert _save_name(project, 0, "rear")
+    name_syllables(project, {0: "rear"})
     assert _own_matches(project, names_changed)
-    assert _states(project) == {key: "stale" if key == "dendrogram" else "current" for key in PARTS}
+    assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
 
     with monkeypatch.context() as patch:
-        _real_parts_only(patch, {"dendrogram"})
+        _real_parts_only(patch, {"views"})
         analyze(project, even_if_out_of_date=True)
     assert _own(project) == []
-    assert figure_data(project, "dendrogram")["names"] == {"0": "rear"}
+    order = pd.read_csv(export_folder(project, "analyze") / "transition_order.csv")
+    assert dict(zip(order["syllable"], order["name"].fillna("")))[0] == "rear"
 
-    assert _save_name(project, 0, "rear up")
+    name_syllables(project, {0: "rear up"})
     assert _own_matches(project, names_changed)
-    assert _states(project) == {key: "stale" if key == "dendrogram" else "current" for key in PARTS}
+    assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
     analyze(project, even_if_out_of_date=True)
-    assert ran == ["dendrogram"]
+    assert ran == ["views"]
 
 
-def test_a_crowd_movie_deleted_by_hand_is_rendered_again(project, monkeypatch):
-    """The crowd movies' record lists each movie; one gone puts the crowd movies out of date, as missing, and the
-    next run renders them again."""
-    from moseq2_viz.project import CROWD_MOVIES, PARTS, UNFINISHED, analysis_folder, analyze, crowd_movie
+def test_a_view_figure_deleted_by_hand_is_drawn_again(project, monkeypatch):
+    """The views' record lists their figures; one gone puts the views out of date, as unfinished, and the next run
+    draws them again."""
+    from moseq2_viz.project import PARTS, PLOTS, UNFINISHED, VIEW_FIGURES, analysis_folder, analyze
 
-    movie = crowd_movie(project, 3)
-    assert movie is not None and movie.parent == analysis_folder(project) / CROWD_MOVIES
-    movie.unlink()
+    (analysis_folder(project) / PLOTS / f"{VIEW_FIGURES['summary']}.png").unlink()
 
-    assert crowd_movie(project, 3) is None
     assert _own(project) == [UNFINISHED]
-    assert _states(project) == {key: "stale" if key == "crowd_movies" else "current" for key in PARTS}
+    assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
     run = analyze(project, even_if_out_of_date=True)
-    assert ran == ["crowd_movies"] and run.written == ["crowd_movies"]
+    assert ran == ["views"] and run.written == ["views"]

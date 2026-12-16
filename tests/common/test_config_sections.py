@@ -2,7 +2,7 @@
 
 A 1.6 ``config.yaml`` holds ``camera_type`` at its top level and the settings
 of each stage in a section of their own: ``extract``, ``pca``, ``model`` and
-``crowd_movies``, and ``computing`` holds where each step runs, in a block of its
+``analysis``, and ``computing`` holds where each step runs, in a block of its
 own (``extract``, ``train-pca``, ``scores-and-changepoints``). A name that means
 different things in two stages (``max_height``, ``chunk_size``) or a compute
 resource (``cluster_type``) has a value per stage or step, so setting it for

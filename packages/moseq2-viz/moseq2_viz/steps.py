@@ -30,11 +30,10 @@ labelled.
   form ``group_file_names`` gives), as 1.x wrote them, with a figure of the
   matrices titled with each group's name as typed.
 - ``fingerprints`` draws each recording's fingerprint from ``moseq_df`` and
-  ``stats_df``; ``dendrogram`` draws the syllables clustered by how alike their
-  movements are. Each saves the numbers it draws beside its figure
-  (``<figure>.json``: ``fingerprint_data``, ``tree_data``), which the notebook's
-  Analysis step draws in the page, and each figure is drawn at the page's width
-  in the page's colors.
+  ``stats_df``, and saves the numbers it draws beside its figure
+  (``<figure>.json``: ``fingerprint_data``), which the notebook's Analysis step
+  draws in the page; the figure is drawn at the page's width in the page's
+  colors.
 - ``make_crowd_movies`` renders a crowd movie of each syllable, most used first,
   each written and reported as it is done; ``NOT_COMPARED`` names the settings
   that say how they are rendered rather than what a movie shows.
@@ -86,10 +85,10 @@ from moseq2_viz.options import (CrowdMovieOptions, HeatmapOptions, ScalarSummary
 
 __all__ = ["CHANGEPOINTS_ADVICE", "FINGERPRINT", "FINGERPRINT_CAPTION", "FINGERPRINT_PANELS", "GROUP_COLORS",
            "MODEL_ADVICE", "SCORES_ADVICE", "STATISTICS", "TIMESTAMPS_LEFT_OUT", "TIMESTAMPS_LEFT_OUT_FIX",
-           "NOT_COMPARED", "CrowdMoviesResult", "FiguresResult", "MakeDfResult", "TransitionsResult", "dendrogram",
+           "NOT_COMPARED", "CrowdMoviesResult", "FiguresResult", "MakeDfResult", "TransitionsResult",
            "fingerprint_data", "fingerprints", "group_file_names", "make_crowd_movies", "make_df",
            "plot_group_position_heatmaps", "plot_scalar_summary", "plot_stats", "plot_transition_graph",
-           "plot_verbose_position_heatmaps", "recordings", "transition_matrices", "tree_data"]
+           "plot_verbose_position_heatmaps", "recordings", "transition_matrices"]
 
 #: What to do about each kind of file an analysis step reads, when it is unusable.
 MODEL_ADVICE = ("Fit the model again (`moseq2 fit-model`, or the notebook's Fit model step), or give the path of "
@@ -132,10 +131,12 @@ TIMESTAMPS_LEFT_OUT = ("{name} is left out of the syllable statistics: its extra
 TIMESTAMPS_LEFT_OUT_FIX = ("extract it again (the notebook's Extract step, or `moseq2 extract` with the recording "
                            "named), or leave it out in Setup; then run `moseq2 analyze` again.")
 
-#: The figures' colors, as the notebook's page draws them: its navy, for the heat maps and the tree; each group's
-#: color, in the groups' sorted order (``analysis.js``'s ``GROUP_COLORS``); text, and the heat maps' empty cells.
+#: The figures' colors, as the notebook's page draws them: its navy, for the heat maps; each group's color, in the
+#: groups' sorted order, a seventh group and on taking the colors again with another marker
+#: (``analysis.js``'s ``GROUP_COLORS``, checked with the dataviz skill's palette check on white and on Jupyter's
+#: dark #111111); text, and the heat maps' empty cells.
 NAVY = "#5279c1"
-GROUP_COLORS = ("#3987e5", "#d95926", "#2aa654", "#9b5fd0", "#00a0ce", "#c69214")
+GROUP_COLORS = ("#3987e5", "#d95926", "#199e70", "#d14fbd", "#b08a00", "#6c5bd6")
 INK, SOFT, WASH = "#1f1f1f", "#5f5f5f", "#eeeeee"
 #: How wide the figures are drawn, in inches at matplotlib's 100 dots per inch: the notebook page's 780 pixels.
 PAGE_WIDTH = 7.8
@@ -385,7 +386,7 @@ def transition_matrices(model_file: str | os.PathLike, extractions: Sequence[str
     return TransitionsResult(matrices=matrices, counts=counts, figure_files=figure_files)
 
 
-# ------------------------------------------------------------------------------- fingerprints and the dendrogram
+# ------------------------------------------------------------------------------- fingerprints
 
 
 def _natural(text: str) -> list:
@@ -413,8 +414,10 @@ def _tick_text(value: float) -> str:
     return f"{value:g}"
 
 
-def fingerprint_data(dataframe_file: str | os.PathLike, stats_file: str | os.PathLike) -> dict:
-    """The numbers the fingerprints draw, from ``moseq_df`` and ``stats_df`` (``make_df``'s ``.parquet`` files).
+def fingerprint_data(dataframe_file: str | os.PathLike, stats_file: str | os.PathLike, *,
+                     max_syllable: int | None = None) -> dict:
+    """The numbers the fingerprints draw, from ``moseq_df`` and ``stats_df`` (``make_df``'s ``.parquet`` files),
+    the syllables' panel over syllables 0 to ``max_syllable`` - 1 (every syllable when None).
 
     ``rows``: one per recording, ``{"group", "recording", "uuid"}``, by group (sorted) and then recording name;
     ``groups``: the groups, sorted; ``panels``: one per ``FINGERPRINT_PANELS`` entry, ``{"key", "title", "axis",
@@ -430,6 +433,10 @@ def fingerprint_data(dataframe_file: str | os.PathLike, stats_file: str | os.Pat
     summary, ranges = create_fingerprint_dataframe(moseq_df, pd.read_parquet(stats_file),
                                                    n_bins=FINGERPRINT["n_bins"], range_type=FINGERPRINT["range_type"])
     summary = summary.fillna(0.0)
+    if max_syllable is not None:
+        kept = [column for column in summary.columns
+                if column[0] != "MoSeq" or int(column[1]) < max_syllable]
+        summary = summary[kept]
     named = (moseq_df.groupby("uuid")["SessionName"].first().astype(str).to_dict()
              if "SessionName" in moseq_df.columns else {})
     keys = [(str(group), str(uuid)) for group, uuid in summary.index]
@@ -540,97 +547,16 @@ def _save_with_data(figure, stem: str | os.PathLike, record: Mapping, data: Mapp
 
 
 def fingerprints(dataframe_file: str | os.PathLike, stats_file: str | os.PathLike, output_stem: str | os.PathLike, *,
-                 record: Record | None = None) -> FiguresResult:
-    """Draw each recording's fingerprint, its scalars' distributions beside its syllable usage, grouped, from
-    ``moseq_df`` and ``stats_df`` (``make_df``'s ``.parquet`` files; ``fingerprint_data``, binned and scaled as
-    ``FINGERPRINT`` says), and save it at ``output_stem``, with the numbers it draws beside it (``.json``)."""
+                 max_syllable: int | None = None, record: Record | None = None) -> FiguresResult:
+    """Draw each recording's fingerprint, its scalars' distributions beside its usage of syllables 0 to
+    ``max_syllable`` - 1 (every syllable when None), grouped, from ``moseq_df`` and ``stats_df`` (``make_df``'s
+    ``.parquet`` files; ``fingerprint_data``, binned and scaled as ``FINGERPRINT`` says), and save it at
+    ``output_stem``, with the numbers it draws beside it (``.json``)."""
     advice = "Write it first: `moseq2 analyze` does, in a project, and make_df does on files named."
     check_inputs("Analysis", {dataframe_file: advice, stats_file: advice})
     record = _record(record, "fingerprints", FINGERPRINT, dataframe_file, stats_file)
-    data = fingerprint_data(dataframe_file, stats_file)
+    data = fingerprint_data(dataframe_file, stats_file, max_syllable=max_syllable)
     return _save_with_data(_fingerprint_figure(data), output_stem, record.finish({}), data)
-
-
-def _leaf(syllable: int, names: Mapping, most: int = 40) -> str:
-    """A leaf's label: the syllable's number, then its name when it has one, cut to ``most`` characters."""
-    name = names.get(str(syllable))
-    text = f"{syllable} {name}" if name else str(syllable)
-    return text if len(text) <= most else f"{text[:most - 1]}…"
-
-
-def tree_data(distances: np.ndarray, names: Mapping[int, str] | None = None) -> dict:
-    """The numbers the dendrogram draws, from the syllables' distances (a square matrix, syllable ``i`` in row
-    ``i``), joined by complete linkage.
-
-    ``leaves``: the syllables, left to right; ``names``: the name of each named one, by its number as text;
-    ``links``: each join as its four corners' ``x`` and ``y`` (``scipy.cluster.hierarchy.dendrogram``'s, with leaf
-    ``i`` at x = 10 i + 5 and y the distance); ``height``: the highest join."""
-    from scipy.cluster.hierarchy import dendrogram as drawn
-    from scipy.cluster.hierarchy import linkage
-    from scipy.spatial.distance import squareform
-
-    n = len(distances)
-    tree = linkage(squareform(np.asarray(distances, dtype=float), checks=False), "complete")
-    found = drawn(tree, no_plot=True, distance_sort=False, labels=list(range(n)))
-    named = {int(key): str(value) for key, value in (names or {}).items() if value}
-    return {"leaves": [int(leaf) for leaf in found["ivl"]],
-            "names": {str(key): value for key, value in sorted(named.items()) if key < n},
-            "links": [[[round(float(v), 6) for v in xs], [round(float(v), 6) for v in ys]]
-                      for xs, ys in zip(found["icoord"], found["dcoord"])],
-            "height": float(tree[:, 2].max()) if len(tree) else 0.0}
-
-
-def _tree_figure(data: Mapping):
-    """The dendrogram as the notebook's page draws it (``analysis.js``'s ``treeChart``): navy joins, a leaf per
-    syllable labelled with its number and name, side by side while the numbers fit and turned upright otherwise."""
-    from matplotlib.figure import Figure
-    from matplotlib.ticker import MultipleLocator
-
-    leaves, names = data["leaves"], data["names"]
-    n = max(len(leaves), 1)
-    labels = [_leaf(s, names) for s in leaves]
-    upright = not names and (PAGE_WIDTH - 0.6) * 100 / n >= 18
-    bottom = 0.45 if upright else 0.15 + 0.06 * max((len(text) for text in labels), default=1)
-    height = 2.6 + bottom
-    figure = Figure(figsize=(PAGE_WIDTH, height), dpi=100, facecolor="white")
-    axes = figure.add_axes([0.6 / PAGE_WIDTH, bottom / height, (PAGE_WIDTH - 0.7) / PAGE_WIDTH, 2.45 / height])
-    for xs, ys in data["links"]:
-        axes.plot(xs, ys, color=NAVY, linewidth=1.3, solid_capstyle="butt")
-    step = _nice_step(data["height"], 4)
-    axes.set_xlim(0, 10 * n)
-    axes.set_ylim(0, math.ceil(data["height"] / step - 1e-9) * step if data["height"] > 0 else 1)
-    axes.yaxis.set_major_locator(MultipleLocator(step))
-    axes.set_xticks([10 * i + 5 for i in range(len(leaves))], labels, fontsize=8, color=SOFT,
-                    rotation=0 if upright else 90)
-    axes.tick_params(axis="x", length=0, pad=4)
-    axes.tick_params(axis="y", labelsize=8, labelcolor=SOFT, color=SOFT, length=3)
-    axes.grid(axis="y", color=WASH, linewidth=1)
-    axes.set_axisbelow(True)
-    axes.set_ylabel("Distance", fontsize=8.5, color=SOFT)
-    for side in ("top", "right", "bottom"):
-        axes.spines[side].set_visible(False)
-    axes.spines["left"].set_color(SOFT)
-    return figure
-
-
-def dendrogram(model_file: str | os.PathLike, extractions: Sequence[str | os.PathLike], scores_file: str | os.PathLike,
-               output_stem: str | os.PathLike, *, max_syllable: int, names: Mapping[int, str] | None = None,
-               record: Record | None = None) -> FiguresResult:
-    """Draw the first ``max_syllable`` syllables as a tree, joined by how alike the movements their
-    autoregressive dynamics trace from the same starting point are (``ar[init]`` distance, complete linkage), and
-    save it at ``output_stem``, with the numbers it draws beside it (``.json``, ``tree_data``). Each leaf is its
-    syllable's number, then its name in ``names`` when it has one."""
-    from moseq2_viz.model.dist import get_behavioral_distance
-    from moseq2_viz.util import parse_index
-
-    _check(extractions, (model_file, MODEL_ADVICE), (scores_file, SCORES_ADVICE))
-    record = _record(record, "dendrogram", {"distance": "ar[init]", "linkage": "complete",
-                                            "max_syllable": max_syllable}, model_file, scores_file, *extractions)
-    _, index = parse_index(recordings(extractions, scores_file))
-    distances = get_behavioral_distance(index, str(model_file), max_syllable=max_syllable, distances="ar[init]",
-                                        sort_labels_by_usage=False)["ar[init]"]
-    data = tree_data(distances, names)
-    return _save_with_data(_tree_figure(data), output_stem, record.finish({}), data)
 
 
 # ------------------------------------------------------------------------------- crowd movies

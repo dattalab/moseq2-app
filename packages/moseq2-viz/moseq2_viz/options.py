@@ -3,10 +3,15 @@
 One class per step of the file layer (``moseq2_viz.steps``). Each field carries
 its default, its command-line flags, its click type and its help text.
 
-``CrowdMovieOptions`` reads ``config.yaml``'s ``crowd_movies`` section
-(``CROWD_MOVIE_STAGE``); ``moseq2 analyze`` takes its settings as options and saves
-them there. The other classes have no section: ``moseq2 analyze`` draws its
-figures at their defaults.
+``AnalysisOptions`` reads ``config.yaml``'s ``analysis`` section
+(``ANALYSIS_STAGE``): how Analysis compares the groups (the measure, the point
+and spread estimates, the test, the post-hoc test and the correction), how it
+shows the transitions, and where it cuts the groups of syllables that move
+alike. ``moseq2 analyze`` takes them as options and the notebook's Analysis
+step as controls, and both save them there. The other classes have no section:
+``CrowdMovieOptions`` is the file layer's crowd movies
+(``moseq2_viz.steps.make_crowd_movies``), and ``moseq2 analyze`` draws the
+figures of the rest at their defaults.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from dataclasses import dataclass
 
 import click
 
-from moseq2_common.options import Options, option
+from moseq2_common.options import Control, Options, option
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -44,13 +49,11 @@ def available_cpus() -> int:
 
 @dataclass(frozen=True, kw_only=True)
 class CrowdMovieOptions(SyllableCoverageOptions):
-    """The crowd movies: ``moseq2_viz.steps.make_crowd_movies``, which ``moseq2 analyze`` runs.
+    """The crowd movies of the file layer: ``moseq2_viz.steps.make_crowd_movies``.
 
     ``processes`` left as None becomes the number of CPUs available to the process
     (``available_cpus``).
     """
-
-    SECTION = "crowd_movies"
 
     max_examples: int = option(20, "--max-examples", "-m", type=int, help="number of examples to show")
     processes: int | None = option(
@@ -153,5 +156,108 @@ class StatsPlotOptions(SyllableCoverageOptions):
                                   help="Colors to plot groups with")
 
 
-#: The class of the crowd-movie step, whose fields config.yaml's ``crowd_movies`` section may set.
-CROWD_MOVIE_STAGE = (CrowdMovieOptions,)
+#: The per-syllable measures Analysis compares the groups by, as (column, name, unit): the columns of each
+#: recording's measures of each syllable (``moseq2_viz.project``), the bouts' first and then the measures the
+#: syllables' statistics hold (``moseq2_viz.syllable_results.MEASURES``). Shares are shown as percentages.
+SYLLABLE_MEASURES = (
+    ("share_of_frames", "Time spent", "% of frames"),
+    ("share_of_bouts", "Usage", "% of bouts"),
+    ("bouts", "Number of bouts", "bouts"),
+    ("bouts_per_minute", "Bouts per minute", "bouts/min"),
+    ("mean_bout_s", "Mean bout duration", "s"),
+    ("median_bout_s", "Median bout duration", "s"),
+    ("speed_mm_s", "Speed", "mm/s"),
+    ("speed_3d_mm_s", "Speed in 3D", "mm/s"),
+    ("angular_velocity_deg_s", "Angular velocity", "°/s"),
+    ("turning_speed_deg_s", "Turning speed", "°/s"),
+    ("height_mm", "Height", "mm"),
+    ("area_mm2", "Area", "mm²"),
+    ("length_mm", "Length", "mm"),
+    ("width_mm", "Width", "mm"),
+    ("distance_to_center_px", "Distance from the arena's center", "pixels"),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnalysisOptions(Options):
+    """How Analysis compares the groups and shows its views (``moseq2_viz.project``). None of them changes what
+    the analysis computes: they choose what its charts and exports show, so changing one puts only the views (the
+    group comparisons' figures and exports) out of date."""
+
+    SECTION = "analysis"
+
+    measure: str = option(
+        "share_of_frames", "--measure", type=click.Choice([key for key, _, _ in SYLLABLE_MEASURES]),
+        help="The per-syllable measure the groups are compared by: time spent (share_of_frames, the share of a "
+             "recording's frames in the syllable), usage (share_of_bouts), the number of bouts, bouts per minute, "
+             "the mean or median bout duration, or the mean over the syllable's frames of speed, speed in 3D, "
+             "angular velocity, turning speed, height, area, length, width or distance from the arena's center.",
+        control=Control("choice", "Measure", choices=tuple((key, f"{name} ({unit})")
+                                                           for key, name, unit in SYLLABLE_MEASURES),
+                        help="The per-syllable measure the chart compares the groups by."))
+    point_estimate: str = option(
+        "mean", "--point-estimate", type=click.Choice(["mean", "median"]),
+        help="Each group's value for a syllable or measure: the mean or the median of its recordings' values, "
+             "each recording counted once.",
+        control=Control("segmented", "Point estimate", choices=(("mean", "Mean"), ("median", "Median"))))
+    spread: str = option(
+        "sem", "--spread", type=click.Choice(["sem", "iqr", "tukey", "middle_95"]),
+        help="The line through each group's point: sem, the standard error of the mean, says how sure the mean is "
+             "(with the mean only); iqr, the 25th to 75th percentile of the recordings; tukey, from the quartiles "
+             "out to the farthest recording within 1.5 times the interquartile range of them; middle_95, the "
+             "2.5th to 97.5th percentile, close to the lowest and highest recording when there are few. The last "
+             "three say how spread out the recordings are.",
+        control=Control("choice", "Spread estimate", choices=(
+            ("sem", "Standard error of the mean: how sure the mean is"),
+            ("iqr", "Interquartile range: how spread out the recordings are"),
+            ("tukey", "1.5 times the IQR (Tukey's whiskers): how spread out"),
+            ("middle_95", "Middle 95% of the recordings: how spread out")),
+            help="The line through each group's point. The standard error goes with the mean."))
+    show_recordings: bool = option(
+        False, "--show-recordings/--no-show-recordings", is_flag=True,
+        help="Draw every recording's value as a dot beside its group's point.",
+        control=Control("toggle", "Show each recording"))
+    test: str = option(
+        "none", "--test", type=click.Choice(["none", "parametric", "nonparametric"]),
+        help="The significance test of each syllable or measure, whose result the asterisks mark: parametric is "
+             "Welch's t-test for two groups and one-way ANOVA for more; nonparametric is the Mann-Whitney U test "
+             "for two groups and Kruskal-Wallis for more; none draws no asterisks. No test resamples.",
+        control=Control("choice", "Significance test", choices=(
+            ("none", "None"), ("parametric", "Parametric"), ("nonparametric", "Nonparametric")),
+            help="Asterisks mark the syllables whose groups differ."))
+    post_hoc: str = option(
+        "none", "--post-hoc", type=click.Choice(["none", "welch", "tukey", "dunn"]),
+        help="With more than two groups, which pairs of groups differ, for each syllable or measure: welch "
+             "(pairwise Welch's t-tests) or tukey (Tukey's HSD) after the parametric test, dunn (Dunn's test) "
+             "after the nonparametric one, or none.",
+        control=Control("choice", "Post-hoc pairwise test", choices=(
+            ("none", "None"), ("welch", "Pairwise Welch's t-tests"), ("tukey", "Tukey's HSD"),
+            ("dunn", "Dunn's test")),
+            help="Which pairs of groups differ, after the test across all groups."))
+    correction: str = option(
+        "bh", "--correction", type=click.Choice(["bh", "holm", "none"]),
+        help="How the p-values are corrected for making many comparisons: across the syllables, and, with more "
+             "than two groups, across each syllable's pairs (Tukey's HSD needs no second correction). bh is "
+             "Benjamini-Hochberg, which holds the share of false positives among the differences found; holm "
+             "holds the chance of any false positive; none corrects nothing. The behavioral summary corrects "
+             "only across pairs, not across its measures.",
+        control=Control("choice", "Multiple comparisons correction", choices=(
+            ("bh", "Benjamini-Hochberg (false discovery rate)"), ("holm", "Holm (family-wise error)"),
+            ("none", "None"))))
+    transitions: str = option(
+        "row", "--transitions", type=click.Choice(["row", "all"]),
+        help="What each cell of a group's transitions shows: row, the share of the row syllable's next syllables "
+             "that are the column syllable; all, the share of all the group's transitions.",
+        control=Control("segmented", "Each cell shows", choices=(
+            ("row", "Share of the syllable's next syllables"), ("all", "Share of all transitions"))))
+    grouping_cut: float = option(
+        0.9, "--grouping-cut", type=float,
+        help="Where the syllables that move alike are cut into groups, from 0.5 to 1: syllables are grouped when "
+             "every pair of them was placed together in at least this share of the runs that compared them.",
+        control=Control("number", "Group syllables placed together in at least", minimum=50, maximum=100, step=1,
+                        unit="% of runs", slider=True, shown_as="percent",
+                        help="Lower puts more syllables together; higher keeps only the closest."))
+
+
+#: The classes whose fields config.yaml's ``analysis`` section may set.
+ANALYSIS_STAGE = (AnalysisOptions,)

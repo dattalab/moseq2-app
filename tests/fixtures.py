@@ -107,10 +107,9 @@ def project_1_6_from_bundle(bundle, dest):
     ``results.mp4``), as a 1.6 project holds them; 1.5.0's ``.yaml`` beside each
     is dropped, since a 1.6 extraction writes none (its ``.h5`` holds its
     uuid, its acquisition metadata and, from 1.6, its record). The
-    ``crowd_movies`` section is left empty: 1.5.0 made its crowd movies with
-    their own defaults and read none of them from ``config.yaml``, whose
-    ``gaussfilter_space`` and the like were PCA's. The index and progress file
-    are not copied; nothing in a 1.6 project reads them.
+    ``analysis`` section is left empty: 1.5.0's analysis read none of its
+    settings from ``config.yaml``. The index and progress file are not copied;
+    nothing in a 1.6 project reads them.
     """
     import shutil
 
@@ -130,7 +129,7 @@ def project_1_6_from_bundle(bundle, dest):
     for section, stage in (("extract", EXTRACT_STAGE), ("pca", PCA_STAGE), ("model", MODEL_STAGE)):
         names = {name for cls in stage for name in setting_fields(cls)} - {"camera_type"}
         config[section] = {key: value for key, value in flat.items() if key in names}
-    config["crowd_movies"] = {}
+    config["analysis"] = {}
 
     from moseq2_extract.recordings import session_folder_name
 

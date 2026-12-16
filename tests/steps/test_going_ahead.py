@@ -434,7 +434,7 @@ def analyzed_here(monkeypatch):
     from moseq2_viz import project as analysis
 
     ran = []
-    monkeypatch.setattr(analysis, "_analyze", lambda project: ran.append(project.folder))
+    monkeypatch.setattr(analysis, "_analyze", lambda project, typed: ran.append(project.folder))
     return ran
 
 
@@ -449,10 +449,10 @@ def test_analysis_asks_before_any_work_while_fit_model_is_out_of_date_or_running
     config = _config(analysis_project)
 
     with pytest.raises(EarlierOutOfDate) as asked:
-        analyze(analysis_project, settings={"max_examples": 3}, reporter=CollectingReporter())
+        analyze(analysis_project, settings={"test": "parametric"}, reporter=CollectingReporter())
 
     assert asked.value.found == found
-    # the crowd-movie setting typed is not saved
+    # the view setting typed is not saved
     assert (analyzed_here, _config(analysis_project)) == ([], config)
 
     reporter = CollectingReporter()

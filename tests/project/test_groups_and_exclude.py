@@ -120,8 +120,8 @@ def analyze_transitions(root, monkeypatch):
 
     stand_in_extractions(root)
     real = analysis._parts
-    monkeypatch.setattr(analysis, "_parts", lambda ctx, crowd: [part for part in real(ctx, crowd)
-                                                                if part.key == "transition_graph"])
+    monkeypatch.setattr(analysis, "_parts", lambda ctx: [part for part in real(ctx)
+                                                         if part.key == "transition_graph"])
     reporter = CollectingReporter()
 
     def run():

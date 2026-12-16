@@ -59,7 +59,7 @@ def assert_written_as_a_config(path, tmp_path):
     write_config(data, str(tmp_path / "rewritten.yaml"))
     assert path.read_bytes() == (tmp_path / "rewritten.yaml").read_bytes(), path
     text = path.read_text()
-    for section in ("extract", "pca", "model", "crowd_movies"):
+    for section in ("extract", "pca", "model", "analysis"):
         assert f"\n{section}:\n  " in text, section
 
 
