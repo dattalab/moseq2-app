@@ -170,8 +170,7 @@ __all__ = ["FIGURES", "FIT_CLASSES", "JOB_FILE", "JOB_LOG", "JOB_NAME", "LOCK_FI
 MODELS_FOLDER = "models"
 #: The project's model.
 MODEL_FILE = "models/model.p"
-#: The figures saved beside the model: how long syllables last, a few seconds of one recording's syllables, and
-#: how often each syllable is used.
+#: The figures saved beside the model: how long syllables last, and how often each syllable is used.
 FIGURES = ("syllable_lengths", "syllable_usage")
 #: The fit's job file, which every fit runs from.
 JOB_FILE = "models/fit-job.yaml"
