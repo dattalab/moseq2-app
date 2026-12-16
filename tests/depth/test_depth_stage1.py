@@ -23,7 +23,8 @@ from moseq2_extract.depth.grid import build_arena_grid
 from moseq2_extract.depth.heights import segmenter_heights, working_heights
 from moseq2_extract.depth.intrinsics import DepthUnitsError
 from moseq2_extract.depth.roi3d import exterior_pixels, with_min_seed_area
-from moseq2_extract.depth.stage1 import build_stage1, effective_background, use_floor_plane_background
+from moseq2_extract.depth.stage1 import (
+    build_stage1, effective_background, use_floor_plane_background, use_floor_plane_over_burn_in)
 
 SCENE = Scene()
 
@@ -270,6 +271,34 @@ def test_an_animal_burnt_into_the_background_gets_its_height_back_against_the_pl
     assert effective_background(burnt.background.depth_mm, burnt.arena, "quantile") is burnt.background.depth_mm
     with pytest.raises(ValueError):
         effective_background(burnt.background.depth_mm, burnt.arena, "median")
+
+
+def test_only_the_burnt_in_animal_gets_the_floor_plane_and_the_block_keeps_its_background():
+    still = Animal(CX, CY, angle=0.3)
+    samples = SCENE.samples(n=40, still_fraction=0.95)
+    burnt = build_stage1(samples, intrinsics(), "burnt")
+    bx, by, br, _ = SCENE.block
+    block = np.hypot(SCENE.rows - by, SCENE.cols - bx) < br - 2
+    body = still.heights(SCENE.rows, SCENE.cols)
+    assert burnt.burnt_in_patch[body > 20].all() and not burnt.burnt_in_patch[block].any()
+
+    patched = use_floor_plane_over_burn_in(burnt)
+    assert patched.background_mode == "plane_over_burn_in"
+    heights = segmenter_heights(SCENE.frame([still]), patched, 0.0).mm
+    assert np.median(heights[body > 35]) > 35.0
+    assert np.abs(heights[block]).max() < 6.0
+    outside = ~burnt.burnt_in_patch
+    np.testing.assert_array_equal(patched.effective_background_mm[outside], burnt.background.depth_mm[outside])
+    built = build_stage1(samples, intrinsics(), "burnt", background_mode="plane_over_burn_in")
+    np.testing.assert_array_equal(built.effective_background_mm, patched.effective_background_mm)
+
+
+def test_a_block_that_never_moves_and_an_animal_that_never_left_are_no_burnt_in_patch(stage1):
+    assert np.any(stage1.arena.static_object_mask) and not np.any(stage1.burnt_in_patch)
+    never_left = build_stage1(SCENE.samples(n=40, still_fraction=1.0), intrinsics(), "never left")
+    assert np.any(never_left.arena.static_object_mask) and not np.any(never_left.burnt_in_patch)
+    with pytest.raises(ValueError, match="needs the burnt-in patch"):
+        effective_background(stage1.background.depth_mm, stage1.arena, "plane_over_burn_in")
 
 
 def test_a_rearing_head_past_the_clear_wall_is_kept_with_its_height(stage1):

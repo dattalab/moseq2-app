@@ -183,6 +183,65 @@ def parity_frames():
     return scene, frames, walk
 
 
+#: Where ``tracking_frames`` puts its events, by frame.
+TRACKING_EVENTS = {"holes_alternate": (10, 12, 14), "holes_run": (30, 31, 32, 33), "tall_object": (45, 60),
+                   "dropped_frame": 50, "leap": 61, "gap": 70, "empty": (80, 85), "length": 120}
+
+
+def tracking_frames():
+    """``(scene, frames, timestamps_ms)``: a 120-frame walk at 30 frames a second that exercises tracking.
+
+    - Frames 0-44: the animal walks a circle 45 pixels round the centre while a flat 20 mm patch sits
+      still on the far side (the start must choose the animal); a 5 pixel hole in the animal's depth
+      on frames 10, 12 and 14 (filled from the neighbouring frames) and on 30 to 33 (filled from around).
+    - Frames 45-59: a small 140 mm object stands 40 pixels from the animal.
+    - Frame 50 comes 2 intervals after frame 49 (a dropped frame: no neighbours across it).
+    - Frame 61: the animal leaps 45 pixels (beyond the tracking gate).
+    - Frame 70 comes 0.8 s after frame 69 (a gap: the full-arena pass and a wide search).
+    - Frames 80-84: no animal; from 85 it walks again from elsewhere.
+    """
+    scene = Scene()
+    ev = TRACKING_EVENTS
+    hole_frames = set(ev["holes_alternate"]) | set(ev["holes_run"])
+    flat = Animal(CX - 70, CY + 45, angle=0.4, half_length=18, half_width=12, height=20)
+    tall = None
+    frames, times = [], []
+    t = 0.0
+    x, y, angle = CX + 45, CY, np.pi / 2
+    for k in range(ev["length"]):
+        if k == ev["dropped_frame"]:
+            t += 2000.0 / 30.0
+        elif k == ev["gap"]:
+            t += 800.0
+        elif k:
+            t += 1000.0 / 30.0
+        times.append(t)
+        if k < ev["leap"]:
+            a = 0.05 * k
+            x, y, angle = CX + 45 * np.cos(a), CY + 45 * np.sin(a), a + np.pi / 2
+        elif k == ev["leap"]:
+            x -= 45.0
+        elif k == ev["gap"]:
+            x, y = CX + 20, CY - 50
+        elif k == ev["empty"][1]:
+            x, y, angle = CX - 40, CY - 10, 0.0
+        else:
+            x += 1.5
+        animals = []
+        if not ev["empty"][0] <= k < ev["empty"][1]:
+            animals.append(Animal(x, y, angle=angle))
+        if k < 45:
+            animals.append(flat)
+        if ev["tall_object"][0] <= k < ev["tall_object"][1]:
+            tall = tall or Animal(x - 40, y + 25, half_length=12, half_width=8, height=140)
+            animals.append(tall)
+        frame = scene.frame(animals, rng=np.random.default_rng(100 + k))
+        if k in hole_frames:
+            frame[np.hypot(scene.rows - y, scene.cols - x) < 5] = 0
+        frames.append(frame)
+    return scene, np.stack(frames), np.array(times)
+
+
 def intrinsics():
     from moseq2_extract.depth.types import Intrinsics
 
