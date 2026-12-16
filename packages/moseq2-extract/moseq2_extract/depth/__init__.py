@@ -7,7 +7,8 @@ empty arena from the samples, ``geometry`` finds the floor plane and the arena, 
 together. Per frame, ``drift`` tracks the floor's slow depth drift and ``heights`` turns the depth
 frame into signed heights above the background. ``models`` holds the trained networks, whose fixed
 constants are in ``model_contract``; ``timestamps`` reads each frame's time. ``types`` holds the
-records the stages pass to one another.
+records the stages pass to one another. ``cable`` is the cabled track: the cable model, the animal's
+crop with the cable marked in it, and the repair of the body under the cable.
 
 Importing this package imports none of its modules, so it has no side effects.
 """
