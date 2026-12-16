@@ -53,7 +53,7 @@ function planRow(r, item) {
       : h("span", { class: "m2-chip new" }, `Extracting, ${percent(item)}%`);
   } else {
     const p = PLAN[r.plan] || PLAN.new;
-    const tip = r.plan === "in progress" ? r.reason : r.changed && r.changed.length > 1 ? r.changed.join(", ") : null;
+    const tip = r.plan === "in progress" ? r.reason : r.changed && r.changed.length > 1 ? r.changed.join("\n") : null;
     chip = h("span", { class: `m2-chip ${p.cls}`, title: tip },
       r.plan === "redo" ? `Redo: ${r.reason}` : p.label);
   }
@@ -150,7 +150,7 @@ function render({ model, el }) {
   function warnings(lines) {
     const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
     if (!seen.length) return null;
-    return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+    return h("div", { class: "m2-warnings" }, seen.map((t) => noteChip(t, true)));
   }
 
   function paint() {

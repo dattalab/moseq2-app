@@ -6,6 +6,7 @@ import tarfile
 import warnings
 import numpy as np
 from importlib.metadata import version
+from moseq2_common.errors import in_sentence
 from moseq2_common.records import StepInputError
 from moseq2_common.report import current
 from moseq2_common.timestamps import FRAME_RATE_PATH, rate_from_timestamps
@@ -64,17 +65,18 @@ class FrameRateError(StepInputError, ValueError):
     """A recording's frame rate cannot be told from its timestamps or its video."""
 
 
-def _no_timestamps_message(recording, looked_in, empty=None, where="next to it"):
-    """The error for a recording with no per-frame timestamps from any source."""
-    places = "\n".join(f"  {place}" for place in looked_in)
+def _no_timestamps_error(recording, looked_in, empty=None, where="next to it"):
+    """The error for a recording with no per-frame timestamps from any source: the places looked in last, one per
+    line, when there are more than two."""
+    looked_in = [str(place) for place in looked_in]
     found = f" ({empty} is empty)" if empty else ""
-    return (
-        f"No frame timestamps were found for {recording}{found}. Looked in:\n{places}\n"
+    return TimestampsError(
+        f"No frame timestamps were found for {recording}{found}, looking in "
+        f"{in_sentence(looked_in, below='the {n} places listed below')}. "
         "Without the time of each frame, the frames the camera dropped cannot be "
         "found, and every later step (PCA, changepoints, modeling) would assume "
         f"none were dropped. Put the recording's depth_ts.txt back {where}, as "
-        "the acquisition software wrote it, and run the extraction again."
-    )
+        "the acquisition software wrote it, and run the extraction again.", items=looked_in)
 
 
 def handle_extract_metadata(input_file, dirname, with_source=False):
@@ -153,7 +155,7 @@ def handle_extract_metadata(input_file, dirname, with_source=False):
             from_depth_file = True
 
     if timestamp_path is None and not from_depth_file:
-        raise TimestampsError(_no_timestamps_message(recording, looked_in, where=where))
+        raise _no_timestamps_error(recording, looked_in, where=where)
 
     if not from_depth_file:
         if tar is None:
@@ -166,9 +168,7 @@ def handle_extract_metadata(input_file, dirname, with_source=False):
         looked_in = looked_in + [source]
 
     if len(timestamps) == 0:
-        raise TimestampsError(
-            _no_timestamps_message(recording, looked_in, empty=source, where=where)
-        )
+        raise _no_timestamps_error(recording, looked_in, empty=source, where=where)
 
     acquisition_metadata = load_metadata(metadata_path)
 

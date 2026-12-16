@@ -216,9 +216,9 @@ def test_the_extract_gui_names_the_recordings_that_keep_their_own_value(project,
     save(arena_tool(project), OTHER, mouse_height=(10, 100), tracking_model_flag=True)
     hint, notes = _notes(extract())
     assert notes["max_height"] == (
-        "2 recordings keep their own value, set in the Arena tool, so this setting doesn't change them: "
-        "saline_example_0 (90 mm), saline_example_1 (100 mm). To have one follow this setting, give it the same "
-        "value in the Arena tool and save.", False)
+        "saline_example_0 (90 mm) and saline_example_1 (100 mm) keep their own value, set in the Arena tool, so "
+        "this setting doesn't change them. To have one follow this setting, give it the same value in the Arena "
+        "tool and save.", False)
     assert notes["use_tracking_model"][0].startswith("saline_example_1 keeps its own value, on, set in the Arena tool")
 
 

@@ -90,9 +90,9 @@ import h5py
 
 from moseq2_common.bookkeeping import Session, load, relative_path, resolve_path, update
 from moseq2_common.computing import available_cores, gigabytes, hours
-from moseq2_common.errors import ExpectedError, StepStopped
+from moseq2_common.errors import INLINE_UP_TO, ExpectedError, StepStopped, in_sentence, listed_last, with_list
 from moseq2_common.options import arena_fields, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields, setting_named
+    setting_fields, setting_named, unknown_names
 from moseq2_common.project import Project, check_not_old, lock_holder, read_exclude, session_key, settings_files, \
     step_lock
 from moseq2_common.reading import once
@@ -100,7 +100,7 @@ from moseq2_common.records import start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting, working_on
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
-from moseq2_common.up_to_date import Judged, Output, Reason, Setting, Step, Walk, named, walk_for
+from moseq2_common.up_to_date import CHANGES_BELOW, Judged, Output, Reason, Setting, Step, Walk, named, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
 from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
@@ -504,15 +504,16 @@ def _grouped(walk: Walk, key: str, states: Mapping, outputs: Sequence[Output]) -
     reasons = []
     for (kind, detail), keys in found.items():
         one = len(keys) == 1
-        names = named([walk.label(name) for name in keys], len(included))
+        names, listed = named([walk.label(name) for name in keys], len(included))
+        changes = detail.split("\n") if detail else []
         words = {"names": names, "was": "was" if one else "were", "isnt": "isn't" if one else "aren't",
-                 "it": "it" if one else "they", "changes": detail}
+                 "it": "it" if one else "they", "changes": in_sentence(changes, below=CHANGES_BELOW)}
         template = {"added": NEW_REASON, "no record": NO_RECORD_REASON, "recording changed": RECORDING_REASON,
                     "detection": DETECTION_REASON, "settings": SETTINGS_REASON}.get(kind)
         if template is None:
             continue
         reasons.append(Reason(kind, ("extract", kind, detail, tuple(keys)), template.format(**words), "extract",
-                              detail=detail))
+                              detail=detail, lists=(listed, tuple(listed_last(changes)))))
     return reasons
 
 
@@ -601,14 +602,17 @@ def _key(project: Project, name: str | os.PathLike) -> str:
 
 
 def redo_line(planned: PlannedRecording) -> str:
-    """What the command line says about a recording the run extracts again."""
+    """What the command line says about a recording the run extracts again: more than two settings that changed
+    are listed last, one per line (``moseq2_common.errors.with_list``)."""
     if planned.reason == NO_RECORD:
         return (f"{planned.key}: extracted again, because nothing records how its extraction was made (an older "
                 "MoSeq2, `moseq2 standalone` or a hand copy made it).")
-    reason = planned.reason
-    if len(planned.changed) > 1:
-        reason += f" ({', '.join(planned.changed)})"
-    return f"{planned.key}: extracted again, because {reason}."
+    reason, changed = planned.reason, list(planned.changed)
+    if len(changed) > INLINE_UP_TO and reason == f"{len(changed)} settings changed":
+        reason = f"the {len(changed)} settings listed below changed"
+    elif len(changed) > 1:
+        reason += f" ({in_sentence(changed, below='the {n} settings listed below')})"
+    return with_list(f"{planned.key}: extracted again, because {reason}.", changed)
 
 
 # ------------------------------------------------------------------------------- the run
@@ -660,7 +664,7 @@ def save_extract_settings(project: Project, settings: Mapping, recordings: Seque
         if mine:
             save_settings(project, cls, mine)
     if remaining:
-        raise TypeError(f"Extraction has no setting {', '.join(map(repr, sorted(remaining)))}.")
+        raise unknown_names("Extraction", sorted(remaining))
 
 
 def _yaml_values(values: Mapping) -> dict:
@@ -1373,8 +1377,8 @@ def recording_keys(project: Project, names: Sequence[str]) -> list[str]:
     for name in names:
         key = str(name) if str(name) in known else _key(project, name)
         if key not in known:
-            raise ExpectedError(f"{name} is not a recording in this project. Its recordings are: "
-                                f"{', '.join(known) or 'none'}.")
+            raise ExpectedError(f"{name} is not a recording in this project. Its recordings are "
+                                f"{in_sentence(known) or 'none'}.", items=known)
         keys.append(key)
     return keys
 

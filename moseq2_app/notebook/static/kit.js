@@ -31,8 +31,7 @@ function row(field, control) {
       h("div", { class: "m2-row-label" }, field.label),
       field.help ? h("div", { class: "m2-row-help" }, field.help) : null,
       field.link ? h("div", { class: "m2-row-help" }, docLink(field.link)) : null),
-    h("div", {}, control, field.note
-      ? h("div", {}, h("span", { class: field.note_warn ? "m2-note warn" : "m2-note" }, field.note)) : null));
+    h("div", {}, control, field.note ? h("div", {}, noteChip(field.note, field.note_warn)) : null));
 }
 
 // One choice from a list: a dropdown, with an optional hint underneath. The browser holds an option's
@@ -46,7 +45,7 @@ function choiceControl(field, value, onChange) {
   const chosen = field.choices.find(isCurrent);
   const warn = chosen && chosen.warning;
   const hint = warn || field.hint;
-  return h("div", {}, select, hint ? h("div", {}, h("span", { class: warn ? "m2-note warn" : "m2-note" }, hint)) : null);
+  return h("div", {}, select, hint ? h("div", {}, noteChip(hint, warn)) : null);
 }
 
 // Items to include or leave out: a filterable checklist, ticked means included.
@@ -131,7 +130,7 @@ function numberControl(field, value, onChange) {
     step: field.step || 1, "aria-label": field.label, onchange: (e) => set(e.target.value) }) : null;
   return h("div", {},
     h("div", { class: "m2-number-row" }, slider, box, field.unit ? h("span", { class: "m2-unit" }, field.unit) : null),
-    field.hint ? h("div", {}, h("span", { class: "m2-note" }, field.hint)) : null);
+    field.hint ? h("div", {}, noteChip(field.hint)) : null);
 }
 
 // Free text, saved when the person leaves the box.
@@ -194,9 +193,10 @@ function statusStrip(checks, onRecheck) {
     const s = STATUS[c.status] || STATUS.warning;
     return h("div", { class: `m2-detail ${s.cls}` },
       h("div", { class: "m2-detail-title" }, c.title),
-      h("div", {}, c.explanation),
+      c.explanation ? h("div", {}, c.explanation) : null,
       c.fix ? h("div", { class: "m2-detail-fix" }, h("b", {}, "To fix it: "), c.fix) : null,
-      c.help ? h("div", { class: "m2-detail-fix" }, docLink(c.help, "For complete setup instructions, see "), ".") : null);
+      c.help ? h("div", { class: "m2-detail-fix" }, docLink(c.help, "For complete setup instructions, see "), ".") : null,
+      listBox(c.items || []));
   });
   return h("div", {},
     h("div", { class: "m2-status" },
@@ -213,13 +213,56 @@ function footer({ changes, savedAt, onRevert, onSave, title }) {
   const text = dirty
     ? h("div", { class: "m2-footer-text" },
         h("div", { class: "m2-footer-title" }, title || (changes.length === 1 ? "1 unsaved change" : `${changes.length} unsaved changes`)),
-        h("ul", {}, changes.map((c) => h("li", {}, c))))
+        h("ul", {}, changes.map((c) => h("li", {}, ...messageParts(c)))))
     : h("div", { class: "m2-footer-text m2-saved" },
         savedAt ? [h("b", {}, "✓ "), `Saved ${savedAt}.`] : "No unsaved changes.");
   return h("div", { class: dirty ? "m2-footer dirty" : "m2-footer" }, text,
     h("div", { class: "m2-buttons" },
       h("button", { class: "m2-button", type: "button", disabled: !dirty, onclick: onRevert }, "Revert"),
       h("button", { class: "m2-button primary", type: "button", disabled: !dirty, onclick: onSave }, "Save")));
+}
+
+// ---- A list in a message goes last, one item per line (Python's `moseq2_common.errors`).
+
+// Up to this many things a message names in its sentence; more go last, one per line (`INLINE_UP_TO`).
+const INLINE_UP_TO = 2;
+
+// How a sentence names `items`: "a", "a and b", or `below` with {n} filled in ("the 3 listed below").
+function inSentence(items, below = "the {n} listed below") {
+  const names = items.map(String);
+  return names.length > INLINE_UP_TO ? below.replace("{n}", names.length) : names.join(" and ");
+}
+
+// A message as one text, as Python's `with_list` writes it: `text`, then more than two `items`, one per
+// line, each set off by two spaces.
+function withList(text, items) {
+  return items.length > INLINE_UP_TO ? [text, ...items.map((item) => `  ${item}`)].join("\n") : text;
+}
+
+// A list's items in a box, one per line (scrolling past a few); an item set off by two spaces sits under the
+// heading line above it ("First list:", when a message names several lists).
+function listBox(items) {
+  return items.length ? h("div", { class: "m2-detail-list" }, items.map((item) => item.startsWith("  ")
+    ? h("div", { class: "m2-list-under" }, item.slice(2)) : h("div", {}, item))) : null;
+}
+
+// A message's text and the list it ends with, from one text as Python writes it (`with_list`): its lines that
+// start with two spaces are the list, in a box (`listBox`); the rest is the text, which keeps its line breaks.
+// Both, for the caller to place: the text first, the box (null without a list) under it.
+function messageParts(text) {
+  const lines = String(text ?? "").split("\n");
+  const head = lines.filter((line) => !line.startsWith("  ")).join("\n");
+  return [head, listBox(lines.filter((line) => line.startsWith("  ")).map((line) => line.slice(2)))];
+}
+
+// A message as one block: its text, then its list in a box (`messageParts`).
+function messageBlock(text) {
+  return h("div", { class: "m2-message" }, ...messageParts(text));
+}
+
+// A short note under a control or in a step's warnings, an amber one when `warn`, its list in a box.
+function noteChip(text, warn = false) {
+  return h("div", { class: warn ? "m2-note warn" : "m2-note" }, messageBlock(text));
 }
 
 // A problem: what happened, the fix, and a help page, then the list its message refers to (`items`),
@@ -234,7 +277,7 @@ function problemPanel(problem, extraClass = "") {
     problem.text ? h("div", { class: "m2-detail-text" }, problem.text) : null,
     problem.fix ? h("div", { class: "m2-detail-fix" }, h("b", {}, "To fix it: "), problem.fix) : null,
     problem.help ? h("div", { class: "m2-detail-fix" }, docLink(problem.help)) : null,
-    items.length ? h("div", { class: "m2-detail-list" }, items.map((item) => h("div", {}, item))) : null,
+    listBox(items),
     bug && problem.details ? h("details", { class: "m2-fold m2-bug" },
       h("summary", {}, "Details for a bug report"),
       h("pre", { class: "m2-pre" }, problem.details)) : null);

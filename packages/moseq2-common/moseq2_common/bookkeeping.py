@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from os.path import abspath, dirname
 from pathlib import Path, PurePosixPath
 
+from moseq2_common.errors import INLINE_UP_TO, in_sentence, several_lists, with_list
 from moseq2_common.h5 import extraction_labels
 from moseq2_common.project import Project, check_session_names, exclude_note, read_exclude, read_groups, session_key
 from moseq2_common.reading import forget, once
@@ -214,8 +215,8 @@ def exclude_line(left_out, *, given: bool, in_project: bool = True) -> str | Non
     instead = ", in place of config.yaml's exclude" if in_project else ""
     if not left_out:
         return f"Leaving out no session for this run{instead}."
-    count = "the 1 session" if len(left_out) == 1 else f"the {len(left_out)} sessions"
-    return f"Leaving out {count} given for this run{instead}: {', '.join(left_out)}."
+    return with_list(f"Leaving out {in_sentence(left_out, below='the {n} sessions listed below')}, given for this "
+                     f"run{instead}.", left_out)
 
 
 def check_given_exclude(given, keys, where) -> None:
@@ -225,12 +226,18 @@ def check_given_exclude(given, keys, where) -> None:
     unknown = [key for key in given if key not in keys]
     if not unknown:
         return
-    shown = ", ".join(keys[:5]) + (f" and {len(keys) - 5} more" if len(keys) > 5 else "")
-    raise InputError(
-        f"The sessions to leave out given for this run name {', '.join(unknown)}, which "
-        f"{'is not a session' if len(unknown) == 1 else 'are not sessions'} here. A session is named by its "
-        f"recording's path in its project, as {where} lists it ({shown}). Correct the name, or leave it out."
-    )
+    one = len(unknown) == 1
+    texts, lines = several_lists([
+        (f"The sessions to leave out given for this run name {in_sentence(unknown)}, which "
+         f"{'is not a session' if one else 'are not sessions'} here."
+         if len(unknown) <= INLINE_UP_TO else
+         f"The sessions to leave out given for this run name the {len(unknown)} listed below, which are not "
+         "sessions here.", (unknown if len(unknown) > INLINE_UP_TO else [],)),
+        (f"A session is named by its recording's path in its project, as {where} lists it: "
+         f"{in_sentence(keys, below='the {n} listed below')}.", (keys if len(keys) > INLINE_UP_TO else [],)),
+    ])
+    raise InputError(" ".join(texts), fix=f"correct the name{'' if one else 's'}, or leave {'it' if one else 'them'} "
+                     "out.", items=lines)
 
 
 def session_labels(keys: Sequence[str]) -> dict:
@@ -351,10 +358,10 @@ def project_index(project: Project | None, *, exclude=None, groups=None) -> dict
     if project is None:
         if exclude:
             raise InputError(
-                f"The sessions to leave out given for this run ({', '.join(exclude)}) name sessions of a project, "
-                "and this runs outside one. Run it from the project folder (or name the project with "
-                "--project-file), or leave --exclude out."
-            )
+                f"The sessions to leave out given for this run "
+                f"({in_sentence(exclude, below='the {n} listed below')}) name sessions of a project, and this "
+                "runs outside one.", fix="run it from the project folder (or name the project with "
+                "--project-file), or leave --exclude out.", items=exclude)
         return None
     if not load(project).sessions:
         return None

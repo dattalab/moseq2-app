@@ -248,8 +248,8 @@ STANDALONE_AGAIN = ("Fix the problem each error names, then extract the recordin
 
 def extraction_summary(n_recordings, n_skipped, failures, *, again=PROJECT_AGAIN):
     """
-    Summarize a batch of extractions: how many were extracted, how many were already up to date, and each
-    failure with its error, then ``again``, what to do next.
+    Summarize a batch of extractions: how many were extracted, how many were already up to date, ``again``, what
+    to do next, then each failure with its error, the list last.
 
     Args:
     n_recordings (int): number of recordings the batch went through, the ones skipped included.
@@ -271,12 +271,11 @@ def extraction_summary(n_recordings, n_skipped, failures, *, again=PROJECT_AGAIN
     if not failures:
         return head + (f" ({skipped})." if n_skipped else ".")
     head += f"; {len(failures)} failed"
-    lines = [head + (f" ({skipped})." if n_skipped else "."), "Failed:"]
+    lines = [head + (f" ({skipped})." if n_skipped else "."), again, "Failed:"]
     for path, error in failures:
         lines.append(f"  {path}")
         message = f"{type(error).__name__}: {error}"
         lines.extend(f"    {line}" for line in message.splitlines())
-    lines.append(again)
     return "\n".join(lines)
 
 

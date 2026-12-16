@@ -33,6 +33,7 @@ import traitlets
 
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
 from moseq2_common.clock import time_of_day
+from moseq2_common.errors import INLINE_UP_TO, in_sentence, with_list
 from moseq2_common.options import from_gui, gui_fields, to_gui
 
 __all__ = ["SetupWidget", "setup"]
@@ -67,8 +68,11 @@ def _detected(cameras: list) -> tuple[str | None, str, str]:
         return None, "", ""
     counts = {camera: found.count(camera) for camera in dict.fromkeys(found)}
     if len(counts) > 1:
-        return None, "Detected: " + ", ".join(f"{CAMERA_NAMES.get(c, c)} in {n}" for c, n in counts.items()) + \
-            " recordings.", ""
+        each = [f"{CAMERA_NAMES.get(c, c)} in {n}" for c, n in counts.items()]
+        if len(each) > INLINE_UP_TO:
+            return None, with_list(f"Detected: the {len(each)} cameras listed below.",
+                                   [f"{camera} recordings" for camera in each]), ""
+        return None, f"Detected: {in_sentence(each)} recordings.", ""
     (camera,) = counts
     name = CAMERA_NAMES.get(camera, camera)
     where = "in its one recording" if len(found) == 1 else f"in all {len(found)} recordings"

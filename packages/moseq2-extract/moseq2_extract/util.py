@@ -12,6 +12,7 @@ import tarfile
 import warnings
 import numpy as np
 from copy import deepcopy
+from moseq2_common.errors import with_list
 from moseq2_common.frames import odd_kernel
 from moseq2_common.records import InputError
 from moseq2_common.report import current
@@ -312,10 +313,11 @@ def detect_and_set_camera_parameters(config_data, input_file=None):
 
     _fill_camera_defaults(config_data, CAMERA_DEFAULTS[camera], CAMERA_DEFAULTS['kinect'])
     if camera == 'azure' and stated in ('k2', 'kinect') and type(input_file) is not tarfile.TarFile:
-        used = ', '.join(f'{key} {_setting_text(config_data[key])}' for key in CAMERA_DEFAULTS['azure'])
-        current().status(f'{input_file} is an .mkv recording, which only Azure Kinect and Orbbec Femto cameras '
-              f'write, but config.yaml says camera_type: {stated} (the Kinect v2). Used the Azure '
-              f'settings for it: {used}. Set camera_type: azure in config.yaml.')
+        used = [f'{key} {_setting_text(config_data[key])}' for key in CAMERA_DEFAULTS['azure']]
+        current().status(with_list(
+            f'{input_file} is an .mkv recording, which only Azure Kinect and Orbbec Femto cameras write, but '
+            f'config.yaml says camera_type: {stated} (the Kinect v2). Used the {len(used)} Azure settings listed '
+            'below for it.', used, fix='set camera_type: azure in config.yaml.'))
 
     return config_data
 

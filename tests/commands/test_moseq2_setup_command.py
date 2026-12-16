@@ -69,7 +69,7 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     assert again.exit_code == 0, again.output
     data = read_yaml(str(folder / "config.yaml"))
     assert (data["camera_type"], data["animals"]) == ("kinect", "fiber")
-    assert f"Saved camera_type, animals in {folder / 'config.yaml'}." in again.stderr.splitlines()
+    assert f"Saved camera_type and animals in {folder / 'config.yaml'}." in again.stderr.splitlines()
     assert "Head/tail detection: large mice with fiber implants." in again.stderr.splitlines()
 
 
@@ -106,7 +106,7 @@ def test_exclude_and_include_name_recordings_by_key(tmp_path, raw_sessions):
     unknown = _run(["setup", "--exclude", "saline_example_9/depth.avi"], folder)
     assert unknown.exit_code == 1
     assert unknown.stderr == ("Error: saline_example_9/depth.avi is not a recording in this project. Its recordings "
-                              f"are: {KEYS[0]}, {KEYS[1]}.\n")
+                              f"are {KEYS[0]} and {KEYS[1]}.\n")
     assert not (folder / "config.yaml").exists()
 
     left_out = _run(["setup", "--exclude", KEYS[1]], folder)

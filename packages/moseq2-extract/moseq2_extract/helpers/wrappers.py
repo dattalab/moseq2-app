@@ -26,6 +26,7 @@ from moseq2_extract.helpers.data import (
 )
 from moseq2_extract.recordings import outputs_in
 from dataclasses import fields
+from moseq2_common.errors import INLINE_UP_TO, in_sentence, with_list
 from moseq2_common.frames import CleaningOptions, select_strel
 from moseq2_common.project import OverwriteNeeded
 from moseq2_common.records import StepInputError, atomic_output, start_record, write_h5_record
@@ -259,10 +260,8 @@ def _check_trained_cleaning(flip_classifier, trained, config_data, recording=Non
     if any(all(then[name] == now[name] for name in CLEANING_FIELDS) for then in sets):
         return
     differ = [name for name in CLEANING_FIELDS if any(then[name] != now[name] for then in sets)]
-    listed = "; ".join(
-        f"{name} is {_shown(now[name])} now, {_joined([_shown(then[name]) for then in sets])} in training"
-        for name in differ
-    )
+    listed = [f"{name} is {_shown(now[name])} now, {_joined([_shown(then[name]) for then in sets])} in training"
+              for name in differ]
     session = f"the recording {recording}" if recording else "this recording"
     if len(sets) == 1:
         trained_on = f"was trained on frames cleaned with other settings than {session} is extracted with"
@@ -270,12 +269,15 @@ def _check_trained_cleaning(flip_classifier, trained, config_data, recording=Non
         trained_on = (f"was trained on frames cleaned in {len(sets)} ways, and {session} is extracted with none "
                       "of them")
     values = "their training values" if len(sets) == 1 else "the values of one of those ways"
-    warnings.warn(
-        f"The flip classifier {flip_classifier} {trained_on}: {listed}. Extraction still uses the classifier, "
+    which = (in_sentence(differ) if len(differ) <= INLINE_UP_TO
+             else f"the {len(differ)} settings listed below")
+    said = f": {'; '.join(listed)}" if len(differ) <= INLINE_UP_TO else ""
+    warnings.warn(with_list(
+        f"The flip classifier {flip_classifier} {trained_on}{said}. Extraction still uses the classifier, "
         "but it may orient this recording's mice less reliably. To clean as in training, set "
-        f"{_joined(differ)} back to {values} in config.yaml's extract section or in this recording's entry in "
+        f"{which} back to {values} in config.yaml's extract section or in this recording's entry in "
         "session_config.yaml (the arena tool's Save writes it); or train the flip classifier again in the "
-        "Flip-Classifier-Training notebook with the current settings.",
+        "Flip-Classifier-Training notebook with the current settings.", listed),
         FlipClassifierCleaningWarning,
         stacklevel=3,
     )

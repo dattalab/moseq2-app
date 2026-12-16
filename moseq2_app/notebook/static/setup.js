@@ -14,8 +14,8 @@ function describeChanges(sections, saved, draft) {
       } else if (f.type === "checklist") {
         const name = (id) => (f.items.find((i) => i.id === id) || { label: id }).label;
         const left = b.filter((x) => !a.includes(x)), back = a.filter((x) => !b.includes(x));
-        if (left.length) out.push(`Left out: ${left.map(name).join(", ")}`);
-        if (back.length) out.push(`Included again: ${back.map(name).join(", ")}`);
+        if (left.length) out.push(withList(`Left out: ${inSentence(left.map(name))}`, left.map(name)));
+        if (back.length) out.push(withList(`Included again: ${inSentence(back.map(name))}`, back.map(name)));
       }
     }
   }

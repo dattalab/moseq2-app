@@ -113,8 +113,8 @@ import numpy as np
 from moseq2_common import capture, report, syllables
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, session_index, sessions_folder
 from moseq2_common.clock import time_of_day
-from moseq2_common.errors import ExpectedError
-from moseq2_common.options import read_settings, save_settings, setting_fields
+from moseq2_common.errors import ExpectedError, in_sentence, with_list
+from moseq2_common.options import read_settings, save_settings, setting_fields, unknown_names
 from moseq2_common.project import Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, step_lock
 from moseq2_common.records import Record, check_inputs, start_record, unchanged
 from moseq2_common.report import Reporter, reporting
@@ -239,8 +239,8 @@ EARLIER_NAMES = ("The syllable names were given for the model fitted {date} and 
 OTHER_NAMES = ("The syllable names were given for another model and are left out of the figures. Name this model's "
                "syllables in the notebook's Name syllables step.")
 #: The recordings whose group changed since the fit (said before the analysis).
-GROUPS_CHANGED = ("{n} sessions are in a different group now than when {model} was fit: {listed}. The analysis uses "
-                  "the groups in config.yaml.")
+GROUPS_CHANGED = ("{listed} {are} in a different group now than when {model} was fit. The analysis uses the groups "
+                  "in config.yaml.")
 #: Each part as it is written or skipped (Claude's drafts).
 WROTE = "Wrote {title}."
 SKIPPED = "Up to date, so not computed again: {title}."
@@ -496,8 +496,9 @@ def _check_settings(project: Project, settings: AnalysisOptions, k: int) -> None
     problem = group_stats.check_choices(settings.point_estimate, settings.spread, settings.test, settings.post_hoc,
                                         settings.correction, k)
     if problem:
-        raise ExpectedError(SETTINGS_CLASH.format(config=project.config_file, problem=problem),
-                            fix=SETTINGS_CLASH_FIX)
+        head, *listed = problem.split("\n")  # the choices there are, when one isn't, last (``with_list``)
+        raise ExpectedError(SETTINGS_CLASH.format(config=project.config_file, problem=head),
+                            fix=SETTINGS_CLASH_FIX, items=[line.strip() for line in listed])
 
 
 # ------------------------------------------------------------------------------- the parts
@@ -800,8 +801,7 @@ def _check_typed(typed: Mapping) -> None:
     known = setting_fields(AnalysisOptions)
     unknown = sorted(set(typed) - set(known))
     if unknown:
-        raise TypeError(f"Analysis has no setting {', '.join(map(repr, unknown))}. Its settings are: "
-                        f"{', '.join(known)}.")
+        raise unknown_names("Analysis", unknown, known=known)
 
 
 def _duration(seconds: float) -> str:
@@ -819,8 +819,10 @@ def _group_changes_line(ctx: _Context) -> str | None:
              if ctx.uuids[key] in ctx.fitted_groups and ctx.fitted_groups[ctx.uuids[key]] != ctx.groups[key]]
     if not moved:
         return None
-    listed = ", ".join(f"{key} ({then} then, {now} now)" for key, then, now in moved)
-    return GROUPS_CHANGED.format(n=len(moved), model=ctx.model, listed=listed)
+    listed = [f"{key} ({then} then, {now} now)" for key, then, now in moved]
+    said = in_sentence(listed, below="The {n} sessions listed below")
+    return with_list(GROUPS_CHANGED.format(listed=said, are="is" if len(moved) == 1 else "are", model=ctx.model),
+                     listed)
 
 
 def analyze(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,

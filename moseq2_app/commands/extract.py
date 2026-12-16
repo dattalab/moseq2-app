@@ -28,7 +28,7 @@ import click
 from moseq2_app.cli import BUG_LINE, EXIT_BUG, EXIT_EXPECTED, common_options, decided, project_here, run_step, \
     settings_flags, typed_settings
 from moseq2_common import capture
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import ExpectedError, in_sentence, with_list
 from moseq2_common.options import described_argument, read_settings
 from moseq2_common.project import session_key
 from moseq2_common.yaml import read_yaml
@@ -91,7 +91,9 @@ def submitted_line(ids, *, follow: bool = True) -> str:
 
 def cancelled_line(ids) -> str:
     """What ``moseq2 extract --stop`` says after cancelling the jobs ``ids`` (W15)."""
-    return f"Cancelled {len(ids)} cluster job{'' if len(ids) == 1 else 's'} ({', '.join(ids)})."
+    ids = list(ids)
+    return with_list(f"Cancelled {len(ids)} cluster job{'' if len(ids) == 1 else 's'} "
+                     f"({in_sentence(ids, below='listed below')}).", ids)
 
 
 def _by_number(ids):
@@ -141,9 +143,10 @@ def not_reached_lines(ctx: click.Context, project, settings) -> list[str]:
             lines.append(f"{typed} doesn't reach {key}, which keeps its own value ({_words(value)}). To give it this "
                          f"one too, run `moseq2 extract {typed} {key}`.")
         else:
-            listed = ", ".join(f"{key} ({_words(value)})" for key, value in held.items())
-            lines.append(f"{typed} doesn't reach {len(held)} recordings that keep their own value: {listed}. To give "
-                         f"one this value too, run `moseq2 extract {typed} RECORDING`.")
+            listed = [f"{key} ({_words(value)})" for key, value in held.items()]
+            which = in_sentence(listed, below="the {n} recordings listed below")
+            lines.append(with_list(f"{typed} doesn't reach {which}, which keep their own value. To give one this "
+                                   f"value too, run `moseq2 extract {typed} RECORDING`.", listed))
     return lines
 
 

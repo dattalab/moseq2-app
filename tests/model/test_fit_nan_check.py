@@ -108,7 +108,7 @@ def test_nans_in_the_frame_weights_name_them(scores, sweeps):
     with pytest.raises(FitNaNError) as raised:
         fit(scores, robust=True)
 
-    assert raised.value.parameter == "frame weights (tau)"
+    assert raised.value.parameter == ["frame weights (tau)"]
     assert raised.value.round == 1
 
 

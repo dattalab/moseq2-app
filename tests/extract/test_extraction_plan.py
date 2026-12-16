@@ -64,8 +64,16 @@ def test_a_setting_changed_in_the_config_is_named(tmp_path, raw_sessions):
     plans = {p.key: p for p in extraction.plan(project)}
     assert (plans[two].plan, plans[two].reason, plans[two].changed) == ("redo", "2 settings changed",
                                                                         ("max_height", "crop_size"))
-    assert extraction.redo_line(plans[two]) == (f"{two}: extracted again, because 2 settings changed (max_height, "
-                                                "crop_size).")
+    assert extraction.redo_line(plans[two]) == (f"{two}: extracted again, because 2 settings changed (max_height "
+                                                "and crop_size).")
+
+    # more than two are listed last, one per line (walkthrough note N11)
+    data["extract"]["min_height"] = 7
+    write_config(data, str(project.config_file))
+    plans = {p.key: p for p in extraction.plan(project)}
+    first, *listed = extraction.redo_line(plans[two]).splitlines()
+    assert first == f"{two}: extracted again, because the 3 settings listed below changed."
+    assert sorted(listed) == ["  crop_size", "  max_height", "  min_height"]
 
 
 def test_detected_settings_do_not_count_as_changed(tmp_path, raw_sessions):

@@ -172,7 +172,7 @@ def test_apply_pca_stops_when_config_filters_differ_from_the_trained_ones(projec
         scores_and_changepoints(project)
     assert asked.value.found.earlier == "train-pca"
     assert asked.value.found.why == ("Train PCA's settings changed since the PCA was trained: "
-                                     "`pca.gaussfilter_space` [2.25, 1.5] → [1.5, 1], `pca.max_height` 100 → 120")
+                                     "`pca.gaussfilter_space` [2.25, 1.5] → [1.5, 1] and `pca.max_height` 100 → 120")
 
 
 def test_the_command_line_stops_with_the_message_and_writes_nothing(project):

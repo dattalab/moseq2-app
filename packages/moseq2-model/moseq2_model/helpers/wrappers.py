@@ -13,6 +13,7 @@ from os.path import basename, dirname, splitext
 import numpy as np
 from cytoolz import valmap
 
+from moseq2_common.errors import with_list
 from moseq2_common.syllables import renumbered
 from moseq2_model.helpers.data import (
     get_heldout_data_splits,
@@ -48,11 +49,10 @@ def prepare_output_file(dest_file):
     extension = splitext(basename(dest_file))[-1]
     if extension not in MODEL_EXTENSIONS:
         found = f"'{extension}'" if extension else "no extension"
-        raise ValueError(
-            f"Cannot save to {dest_file}: it has {found}, and a model file "
-            f"must end in one of {', '.join(MODEL_EXTENSIONS)}. Run again with a "
-            "path that ends in one of them, for example model.p."
-        )
+        raise ValueError(with_list(
+            f"Cannot save to {dest_file}: it has {found}, and a model file must end in one of the "
+            f"{len(MODEL_EXTENSIONS)} extensions listed below. Run again with a path that ends in one of them, for "
+            "example model.p.", MODEL_EXTENSIONS))
     os.makedirs(dirname(dest_file), exist_ok=True)
 
     if not os.access(dirname(dest_file), os.W_OK):

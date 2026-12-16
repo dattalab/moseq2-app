@@ -235,7 +235,9 @@ class FlipClassifierWidget:
                 f'  {session} ({len(ranges)} range(s), {sum(len(r) for _, r in ranges)} frames), '
                 f'saved from {saved_paths.get(session, "an unrecorded path")}'
                 for session, ranges in missing.items()
-            )
+            )  # one per line, last, however few: each names its ranges and where they came from
+            which, are = (('the extraction listed below', 'is') if len(missing) == 1
+                          else (f'the {len(missing)} extractions listed below', 'are'))
             if self.data_path is None:
                 where = "among this project's finished extractions"
                 keep = 'open this notebook from the project folder that holds those extractions'
@@ -243,10 +245,9 @@ class FlipClassifierWidget:
                 where = f'in {self.data_path}'
                 keep = 'set input_dir to the folder that holds those extractions'
             print(
-                f'{path} holds labeled frame ranges for extractions that are not {where}:\n'
-                f'{listed}\n'
+                f'{path} holds labeled frame ranges for {which}, which {are} not {where}. '
                 'They are not shown, and saving the labels removes them from the file. To keep them, '
-                f'do not save; {keep} and run the cells again.'
+                f'do not save; {keep} and run the cells again.\n{listed}'
             )
             self.mark_unsaved()
 

@@ -26,6 +26,8 @@ import os
 import h5py
 import numpy as np
 
+from moseq2_common.errors import in_sentence, with_list
+
 __all__ = [
     "TIMESTAMP_UNITS",
     "timestamps_path",
@@ -69,12 +71,12 @@ def timestamp_unit(dataset: h5py.Dataset) -> str | None:
     if isinstance(unit, bytes):
         unit = unit.decode()
     if unit is not None and unit not in TIMESTAMP_UNITS:
-        raise ValueError(
+        units = list(TIMESTAMP_UNITS)
+        raise ValueError(with_list(
             f"{dataset.file.filename}: the timestamps at {dataset.name} record their unit as "
-            f"{unit!r}, which is not one of {', '.join(TIMESTAMP_UNITS)}. moseq2-extract writes "
-            f"milliseconds; check that this file is the extraction's own results h5 and is not "
-            f"damaged, or extract the session again."
-        )
+            f"{unit!r}, which is not {in_sentence(units, below='one of the {n} listed below')}. moseq2-extract "
+            "writes milliseconds; check that this file is the extraction's own results h5 and is not "
+            "damaged, or extract the session again.", units))
     return unit
 
 

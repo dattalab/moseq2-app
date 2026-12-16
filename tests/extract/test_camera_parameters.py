@@ -66,12 +66,14 @@ def camera_lines(err):
 def test_an_mkv_recording_gets_the_azure_settings_when_the_config_says_kinect(camera_type, capsys):
     config = detect(camera_type, input_file="project/session_1/depth.mkv")
     assert {key: config[key] for key in AZURE} == AZURE
-    assert camera_lines(capsys.readouterr().err) == [
+    err = capsys.readouterr().err
+    assert camera_lines(err) == [
         f"project/session_1/depth.mkv is an .mkv recording, which only Azure Kinect and "
         f"Orbbec Femto cameras write, but config.yaml says camera_type: {camera_type} "
-        f"(the Kinect v2). Used the Azure settings for it: bg_roi_weights [10, 0.1, 1], "
-        f"pixel_format gray16be, movie_dtype >u2. Set camera_type: azure in config.yaml."
+        f"(the Kinect v2). Used the 3 Azure settings listed below for it. To fix it: set camera_type: azure in "
+        f"config.yaml."
     ]
+    assert "config.yaml.\n  bg_roi_weights [10, 0.1, 1]\n  pixel_format gray16be\n  movie_dtype >u2\n" in err
 
 
 def test_an_mkv_recording_keeps_settings_the_user_set_when_the_config_says_k2(capsys):

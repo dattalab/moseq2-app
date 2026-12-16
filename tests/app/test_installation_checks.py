@@ -42,8 +42,9 @@ def test_versions_that_differ_are_critical_with_the_upgrade_line(monkeypatch):
 
     assert moseq2.status == "critical"
     assert moseq2.label == "MoSeq2"
-    assert moseq2.title == ("MoSeq2's parts are at different versions (moseq2-app 2.0.0, moseq2-common 2.0.0, "
-                            "moseq2-extract 2.0.0, moseq2-pca 1.9.0, moseq2-model 2.0.0, moseq2-viz 2.0.0).")
+    assert moseq2.title == "MoSeq2's parts are at different versions (the 6 listed below)."
+    assert moseq2.items == ("moseq2-app 2.0.0", "moseq2-common 2.0.0", "moseq2-extract 2.0.0", "moseq2-pca 1.9.0",
+                            "moseq2-model 2.0.0", "moseq2-viz 2.0.0")
     assert moseq2.fix == "`python -m pip install --upgrade moseq2-app`, then restart the kernel."
 
 

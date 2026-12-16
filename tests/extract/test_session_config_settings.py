@@ -278,9 +278,9 @@ def test_an_entry_key_the_tool_does_not_set_takes_config_yaml_and_is_named(proje
     assert received["noise_tolerance"] == 40
     assert session_config.read_text() == before
     message = (
-        f"{session_config}'s entry for session_0/depth.dat sets `compress_threads`, `frame_trim`, which the arena tool does "
-        "not set, so extraction ignores them and takes them from config.yaml's extract section. Delete those "
-        "lines from the entry to silence this message."
+        f"{session_config}'s entry for session_0/depth.dat sets `compress_threads` and `frame_trim`, which the "
+        "arena tool does not set, so extraction ignores them and takes them from config.yaml's extract section. "
+        "Delete those lines from the entry to silence this message."
     )
     assert out.count(message) == 1
 

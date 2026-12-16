@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from moseq2_common.bookkeeping import DEFAULT_GROUP
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import INLINE_UP_TO, ExpectedError, in_sentence, with_list
 from moseq2_common.project import Project, check_not_old, read_exclude, read_groups, write_groups
 
 __all__ = ["DEFAULT_GROUP", "assign_groups", "contains", "group_counts", "left_out_error", "matching",
@@ -117,11 +117,15 @@ def group_counts(groups: Mapping[str, str]) -> list[tuple[str, int]]:
 
 
 def summary_line(groups: Mapping[str, str]) -> str:
-    """How many recordings are in how many groups, and in which (W41): "20 recordings in 2 groups: amph 10,
-    sal 10."."""
+    """How many recordings are in how many groups, and in which (W41): "20 recordings in 2 groups: amph 10 and
+    sal 10."; more than two groups listed last, one per line ("amph: 10")."""
     counts = group_counts(groups)
     if not counts:
         return "The project includes no recordings, so there are no groups to list."
     n, k = len(groups), len(counts)
-    return (f"{n} {'recording' if n == 1 else 'recordings'} in {k} {'group' if k == 1 else 'groups'}: "
-            + ", ".join(f"{group} {count}" for group, count in counts) + ".")
+    recordings = f"{n} {'recording' if n == 1 else 'recordings'}"
+    if k > INLINE_UP_TO:
+        return with_list(f"{recordings} in the {k} groups listed below.",
+                         [f"{group}: {count}" for group, count in counts])
+    return (f"{recordings} in {k} {'group' if k == 1 else 'groups'}: "
+            + in_sentence(f"{group} {count}" for group, count in counts) + ".")

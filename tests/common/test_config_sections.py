@@ -151,7 +151,7 @@ def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
     assert opts.chunk_size == 250
     assert opts.gaussfilter_space == (1.5, 1)
     message = (f"{config} has settings in its `pca` section that no pca step reads, so they are ignored: "
-               "`gausfilter_space` (did you mean `gaussfilter_space`?), `zzz_unheard_of`. "
+               "`gausfilter_space` (did you mean `gaussfilter_space`?) and `zzz_unheard_of`. "
                "Correct or delete those lines to silence this message.")
     assert message in result.output, result.output
     assert result.output.count("no pca step reads") == 1, result.output

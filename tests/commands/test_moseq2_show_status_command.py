@@ -177,7 +177,7 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
     assert diagnostics.problem["title"] == (f"Diagnostics compares every included recording, and {KEYS[2]} hasn't "
                                             "finished extracting.")
 
-    assert lines["Assign groups"] == "3 recordings in 2 groups (amph 2, saline 1)."
+    assert lines["Assign groups"] == "3 recordings in 2 groups (amph 2 and saline 1)."
     groups = _open(project, in_folder, "assign_groups")
     assert [(item["group"], item["count"]) for item in groups.counts] == [("amph", 2), ("saline", 1)]
 

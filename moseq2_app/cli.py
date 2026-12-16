@@ -164,7 +164,7 @@ def _go_ahead_error(found: OutOfDateEarlier, command: str) -> ExpectedError:
                                    command=command)
     else:
         fix = RUN_FIRST_FIX.format(commands=commands, earlier=earlier, command=command)
-    return ExpectedError(GOES_AHEAD_WHEN_TOLD.format(note=found.note, command=command), fix=fix)
+    return ExpectedError(GOES_AHEAD_WHEN_TOLD.format(note=found.note, command=command), fix=fix, items=found.items)
 
 
 def decided(run: Callable[..., T], *, command: str, flag: str | None = None, even_if_out_of_date: bool = False) -> T:

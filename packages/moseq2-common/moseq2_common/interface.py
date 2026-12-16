@@ -45,10 +45,10 @@ def ask_choice(decision: ChoiceNeeded) -> int:
 
 
 def ask_go_ahead(decision: EarlierOutOfDate) -> bool:
-    """Say what is out of date before the step and what going ahead means, and ask whether to go ahead anyway; True
-    when the person types ``y``."""
+    """Say what is out of date before the step and what going ahead means, then the lists that names, one item per
+    line, and ask whether to go ahead anyway; True when the person types ``y``."""
     found = decision.found
-    click.echo(f"{found.note} {found.means}\n{GO_AHEAD_ANYWAY}\n")
+    click.echo(f"{found.ending(f'{found.note} {found.means}')}\n{GO_AHEAD_ANYWAY}\n")
     return input().strip().lower() == "y"
 
 

@@ -116,10 +116,13 @@ def test_decisions_say_what_to_do(tmp_path):
     assert overwrite.keyword == "replace_existing"
 
     choice = ChoiceNeeded(FLIPS, what="flip classifier", step="download_flip_file")
-    assert str(choice) == (
-        "download_flip_file needs a choice of flip classifier: 0 large mice with fibers (K2), 1 adult male c57s "
-        "(K2), 2 adult male c57s (Azure). Call it again with selection= the number of the one to use."
-    )
+    assert str(choice).splitlines() == [
+        "download_flip_file needs a choice of flip classifier: one of the 3 listed below. Call it again with "
+        "selection= the number of the one to use.",
+        "  0 large mice with fibers (K2)",
+        "  1 adult male c57s (K2)",
+        "  2 adult male c57s (Azure)",
+    ]
     assert choice.choices == FLIPS
     assert choice.keyword == "selection"
     assert isinstance(overwrite, DecisionNeeded) and isinstance(choice, DecisionNeeded)

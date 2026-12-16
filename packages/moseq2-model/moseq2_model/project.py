@@ -160,7 +160,7 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped, in_sentence
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields, setting_named
+    setting_fields, setting_named, unknown_names
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
     process_running, read_exclude, settings_files, started_from, step_lock
 from moseq2_common.records import atomic_outputs, read_record, sidecar_path, unchanged, write_record
@@ -336,7 +336,7 @@ def _resolve(project: Project, cls: type[Options], typed: Mapping):
 def _check_typed(typed: Mapping, classes: Sequence[type[Options]] = FIT_CLASSES, step: str = "Fit model") -> None:
     unknown = sorted(set(typed) - set().union(*(_names(cls) for cls in classes)))
     if unknown:
-        raise TypeError(f"{step} has no setting {', '.join(map(repr, unknown))}.")
+        raise unknown_names(step, unknown)
 
 
 def _save(project: Project, typed: Mapping, classes: Sequence[type[Options]] = FIT_CLASSES) -> None:

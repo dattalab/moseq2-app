@@ -7,6 +7,7 @@ import io
 import h5py
 from moseq2_common import report
 from moseq2_common.yaml import dump_block_yaml, read_yaml
+from moseq2_common.errors import in_sentence
 from moseq2_common.records import StepInputError
 from os.path import join, exists
 from moseq2_common.frames import select_strel
@@ -115,9 +116,9 @@ def read_trained_settings(pca_file):
     missing = [key for key in TRAINED_SETTINGS if key not in stored]
     if missing:
         raise TrainedSettingsError(
-            f'The PCA components in {pca_file} do not say which {", ".join(missing)} they were trained with. '
-            'Train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).'
-        )
+            f'The PCA components in {pca_file} do not say which '
+            f'{in_sentence(missing, below="of the {n} settings listed below")} they were trained with.',
+            fix='train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).', items=missing)
     return {key: stored[key] for key in TRAINED_SETTINGS}
 
 

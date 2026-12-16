@@ -46,7 +46,7 @@ function runWarnings(run, lines) {
   if (run.state !== "running" && run.state !== "finished") return null;
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
-  return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+  return h("div", { class: "m2-warnings" }, seen.map((t) => noteChip(t, true)));
 }
 
 // The included recordings the model labels nothing of, one per line, in a box that keeps its scroll position

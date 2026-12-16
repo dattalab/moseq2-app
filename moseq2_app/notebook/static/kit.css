@@ -81,6 +81,13 @@
   background: var(--m2-wash); font-size: 13px; line-height: 1.55;
 }
 .m2-detail-list > div { overflow-wrap: anywhere; }
+.m2-detail-list > .m2-list-under { padding-left: 1.2em; }
+/* A message outside a problem panel (a status line, a note, a warning) keeps its line breaks, and its list sits in
+   the same box under it. */
+.m2-message { white-space: pre-line; min-width: 0; }
+.m2-message > .m2-detail-list { white-space: normal; margin-top: 6px; }
+.m2-status-line, .m2-footer-text { white-space: pre-line; }
+.m2-status-line > .m2-detail-list, .m2-footer-text > .m2-detail-list { white-space: normal; }
 
 /* ---- Sections and rows: a settings page. ---------------------------------------------- */
 .m2-section { padding: 4px 18px 6px 18px; }

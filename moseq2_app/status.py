@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from moseq2_common.errors import INLINE_UP_TO, in_sentence, with_list
 from moseq2_common.project import Project, StepStatus, check_not_old
 from moseq2_common.up_to_date import NOT_RUN, STEPS, one_walk, step_status as judged_status
 
@@ -47,6 +48,7 @@ ARENA_SOME = "{n} recordings with their own arena settings."
 #: W57: Assign groups' line; with no recording included (Claude's draft).
 GROUPS_DEFAULT = "every recording is in group default."
 GROUPS = "{n} in {k} ({counts})."
+GROUPS_LISTED = "{n} in the {k} groups listed below."
 GROUPS_NONE = "No recordings to put in groups."
 
 
@@ -66,15 +68,18 @@ def analysis_status(project: Project, *, label: Callable[[str], str] | None = No
 # ------------------------------------------------------------------------------- the steps that write settings
 
 
-def _camera(camera_type: str, cameras) -> str:
-    """Setup's camera as a person reads it: the one chosen, or with ``auto`` the cameras the recordings show."""
+def _camera(camera_type: str, cameras) -> tuple[str, list[str]]:
+    """Setup's camera as a person reads it: the one chosen, or with ``auto`` the cameras the recordings show; with
+    the list the line ends with when they show more than two (``moseq2_common.errors``)."""
     from moseq2_app.notebook.setup import CAMERA_NAMES as names
 
     camera_type = {"k2": "kinect"}.get(camera_type, camera_type)
     if camera_type != "auto":
-        return names.get(camera_type, camera_type)
+        return names.get(camera_type, camera_type), []
     found = [names.get(camera, camera) for camera in dict.fromkeys(c for c in cameras if c)]
-    return DETECTED.format(cameras=" and ".join(found)) if found else NOT_DETECTED
+    if not found:
+        return NOT_DETECTED, []
+    return DETECTED.format(cameras=in_sentence(found, below="the {n} cameras listed below")), found
 
 
 def _animals(animals: str) -> str:
@@ -99,11 +104,11 @@ def _setup_status(project: Project, label) -> StepStatus:
     recordings = extraction.recordings_info(project)
     excluded = set(read_exclude(project))
     left_out = sum(1 for info in recordings if info.key in excluded)
-    text = SETUP.format(camera=_camera(opts.camera_type, [info.camera for info in recordings]),
-                        animals=_animals(opts.animals),
+    camera, cameras = _camera(opts.camera_type, [info.camera for info in recordings])
+    text = SETUP.format(camera=camera, animals=_animals(opts.animals),
                         included=_plural(len(recordings) - left_out, "recording", "recordings"),
                         left_out=left_out or "none")
-    return StepStatus("current", text)
+    return StepStatus("current", with_list(text, cameras))
 
 
 def _arena_status(project: Project, label) -> StepStatus:
@@ -129,9 +134,12 @@ def _groups_status(project: Project, label) -> StepStatus:
         return StepStatus("none", GROUPS_NONE)
     if [group for group, _ in counts] == [DEFAULT_GROUP]:
         return StepStatus("none", GROUPS_DEFAULT)
-    return StepStatus("current", GROUPS.format(n=_plural(len(groups), "recording", "recordings"),
-                                               k=_plural(len(counts), "group", "groups"),
-                                               counts=", ".join(f"{group} {count}" for group, count in counts)))
+    n = _plural(len(groups), "recording", "recordings")
+    if len(counts) > INLINE_UP_TO:
+        return StepStatus("current", with_list(GROUPS_LISTED.format(n=n, k=len(counts)),
+                                               [f"{group}: {count}" for group, count in counts]))
+    return StepStatus("current", GROUPS.format(n=n, k=_plural(len(counts), "group", "groups"),
+                                               counts=in_sentence(f"{group} {count}" for group, count in counts)))
 
 
 # ------------------------------------------------------------------------------- every step
@@ -149,7 +157,8 @@ def step_status(project: Project, step: str, *, label: Callable[[str], str] | No
     """Whether ``step`` (a key of ``STEPS``) is up to date with ``project``, and why not, as the step's GUI shows it
     (module docstring). ``label`` names each recording in the text (its session key when None)."""
     if step not in STEPS:
-        raise ValueError(f"No step {step!r} has a status here: the steps are {', '.join(STEPS)}.")
+        raise ValueError(with_list(f"No step {step!r} has a status here: the steps are {in_sentence(STEPS)}.",
+                                   list(STEPS)))
     if step in _SETTINGS_STEPS:
         return _SETTINGS_STEPS[step](project, label)
     return judged_status(project, step, label=label)

@@ -9,6 +9,7 @@ import multiprocessing as mp
 from functools import partial
 import moseq2_common.video
 from moseq2_common import report
+from moseq2_common.errors import in_sentence, with_list
 from moseq2_common.timestamps import frame_rate
 from moseq2_viz.viz import make_crowd_matrix
 from cytoolz.itertoolz import first
@@ -39,10 +40,8 @@ def check_video_parameters(index: dict) -> dict:
 
     # if there are multiple values for a parameter, raise error
     if incorrect_parameters:
-        raise RuntimeError(
-            "The following parameters are not equal "
-            + f"across extractions: {list(incorrect_parameters)}"
-        )
+        differ = sorted(incorrect_parameters)
+        raise RuntimeError(with_list(f"The extractions differ in {in_sentence(differ)}.", differ))
 
     vid_parameters = valmap(first, found)
     vid_parameters["resolution"] = None

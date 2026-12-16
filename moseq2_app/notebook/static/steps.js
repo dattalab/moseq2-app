@@ -45,7 +45,8 @@ function statusBand(status) {
   const s = status.state === "current" ? STATUS.good : STATUS.warning;
   return h("div", { class: "m2-status" },
     h("div", { class: "m2-status-head" }, h("div", { class: "m2-section-title" }, "Status")),
-    h("div", { class: "m2-status-line" }, h("span", { class: `m2-symbol-inline ${s.cls}` }, s.symbol), status.text));
+    h("div", { class: "m2-status-line" }, h("span", { class: `m2-symbol-inline ${s.cls}` }, s.symbol),
+      ...messageParts(status.text)));
 }
 
 function progressLine(run, verb) {
@@ -63,7 +64,7 @@ function runFooter(status, run, labels, onStart, onAnswer) {
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
         h("div", { class: "m2-footer-title" }, status.question.title),
-        status.question.text),
+        ...messageParts(status.question.text)),
       h("div", { class: "m2-buttons" },
         h("button", { class: "m2-button", type: "button", onclick: () => onAnswer("cancel") }, "Cancel"),
         h("button", { class: "m2-button primary", type: "button", onclick: () => onAnswer("go_ahead") },
@@ -74,7 +75,7 @@ function runFooter(status, run, labels, onStart, onAnswer) {
   return h("div", { class: "m2-footer" },
     status.behind
       ? h("div", { class: "m2-footer-text" },
-        h("div", { class: "m2-note warn", style: "margin: 0 0 6px 0" }, status.behind),
+        h("div", { class: "m2-note warn", style: "margin: 0 0 6px 0" }, messageBlock(status.behind)),
         h("div", { class: "m2-saved" }, saved))
       : h("div", { class: "m2-footer-text m2-saved" }, saved),
     h("div", { class: "m2-buttons" },

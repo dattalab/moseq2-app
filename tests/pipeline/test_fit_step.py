@@ -586,7 +586,7 @@ def test_a_stopped_fit_keeps_the_settings_typed_and_analysis_asks_about_the_mode
     assert (widget.saved["num_iter"], widget.saved["target_duration"]) == (70, 0.5)
     assert (_config(project)["model"]["num_iter"], _config(project)["model"]["target_duration"]) == (70, 0.5)
     changed = (r"Fit model's settings changed since the model was fitted: Target syllable length "
-               r"\(`model\.target_duration`\) \S+ → 0\.5, Fitting rounds \(`model\.num_iter`\) 3 → 70")
+               r"\(`model\.target_duration`\) \S+ → 0\.5 and Fitting rounds \(`model\.num_iter`\) 3 → 70")
     assert (widget.status["state"], widget.status["blocked"]) == ("stale", False)
     assert re.fullmatch(rf"Out of date: {changed}\.", widget.status["text"]), widget.status
     # Analysis offers to go ahead with the model from before (decision 9)

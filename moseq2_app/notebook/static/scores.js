@@ -59,7 +59,7 @@ function runWarnings(run, lines) {
   if (run.state !== "running" && run.state !== "finished") return null;
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
-  return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+  return h("div", { class: "m2-warnings" }, seen.map((t) => noteChip(t, true)));
 }
 
 function results(r, model) {

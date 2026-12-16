@@ -30,8 +30,10 @@ edges.
 Each reason (``Reason``) names its root cause once, with the recorded and the
 current values for a setting, named as its page names it
 (``moseq2_common.options.setting_named``), and the recordings for a changed set:
-every one a reason could name as all of them, and past five the first three and
-how many more (``named``). A setting two outputs of a step hold is said once. A
+every one a reason could name as all of them, one or two in its sentence, and
+more as the list the status line ends with, every one of them, one per line
+(``named``, ``moseq2_common.errors``); a reason's settings changes and group
+changes are named the same way. A setting two outputs of a step hold is said once. A
 reason found upstream reaches every step after it as it was said there, so the
 step that sees it from furthest away says the same words as the step it arose
 in, and a cause two steps both find (a recording left out) is said once. A step
@@ -84,11 +86,12 @@ from pathlib import Path
 
 from moseq2_common import reading
 from moseq2_common.clock import time_of_day
+from moseq2_common.errors import LIST_INDENT, in_sentence, listed_last, several_lists
 from moseq2_common.project import OutOfDateEarlier, Project, StepStatus
 
 __all__ = ["DECLARED", "JOINED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step",
-           "Waits", "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "named", "one_walk", "shown_value",
-           "step_status", "waiting_for_extractions", "walk_for"]
+           "Waits", "Walk", "earlier_out_of_date", "input_entry", "judge", "named", "one_walk", "reasons_text",
+           "shown_value", "step_status", "waiting_for_extractions", "walk_for"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI and its lock name it, with the name its
 #: header gives it.
@@ -150,9 +153,11 @@ ADDED = "{noun} {dont} cover {keys}"
 GROUPS_CHANGED = "groups changed since {since}: {changes}"
 RUNNING_NOW = "{earlier} is running now"
 QUEUED_NOW = "{earlier} is waiting in the cluster's queue"
-#: Recordings named in a reason (``named``): every one there is, and a long list cut short (Claude's drafts).
+#: Recordings named in a reason (``named``): every one there is, and more than two as the list the message ends
+#: with; a reason's settings changes and group changes past two, the same (Claude's drafts).
 ALL_RECORDINGS = "all {n} recordings"
-AND_MORE = "{first} and {n} more"
+RECORDINGS_BELOW = "the {n} recordings listed below"
+CHANGES_BELOW = "the {n} changes listed below"
 
 
 def waiting_for_extractions(keys: Sequence[str]) -> str:
@@ -162,23 +167,26 @@ def waiting_for_extractions(keys: Sequence[str]) -> str:
                                       them="it" if n == 1 else "them")
 
 
-def listed(names: Sequence[str]) -> str:
-    """Names in a sentence: ``a``, ``a and b``, ``a, b and c``."""
-    names = [str(name) for name in names]
-    if len(names) < 2:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
-
-
-def named(names: Sequence[str], every: int | None = None) -> str:
-    """Recordings in a sentence (``listed``): "all N recordings" when they are every one of the ``every`` a reason
-    could name (two or more); past five, the first three and how many more ("a, b, c and 4 more")."""
+def named(names: Sequence[str], every: int | None = None) -> tuple[str, tuple[str, ...]]:
+    """Recordings as a reason names them, and the list its message ends with: "all N recordings" when they are
+    every one of the ``every`` a reason could name (two or more), with no list; ``a`` or ``a and b``; past two,
+    "the N recordings listed below", with every one of them as the list (``moseq2_common.errors.in_sentence``)."""
     names = [str(name) for name in names]
     if every is not None and every > 1 and len(names) == every:
-        return ALL_RECORDINGS.format(n=every)
-    if len(names) > 5:
-        return AND_MORE.format(first=", ".join(names[:3]), n=len(names) - 3)
-    return listed(names)
+        return ALL_RECORDINGS.format(n=every), ()
+    return in_sentence(names, below=RECORDINGS_BELOW), tuple(listed_last(names))
+
+
+def reasons_text(reasons: Iterable) -> tuple[str, list[str]]:
+    """Reasons (or notes, anything with ``text`` and ``lists``) as one message says them: their texts joined with
+    "; ", and the lines the message ends with, every list they name (``moseq2_common.errors.several_lists``)."""
+    texts, lines = several_lists([(reason.text, reason.lists) for reason in reasons])
+    return "; ".join(texts), lines
+
+
+def _ending(text: str, lines: Sequence[str]) -> str:
+    """``text`` then ``lines``, each set off by ``LIST_INDENT``, as a status line ends with its lists."""
+    return "\n".join([text, *(f"{LIST_INDENT}{line}" for line in lines)])
 
 
 def shown_value(value) -> str:
@@ -249,6 +257,9 @@ class Reason:
     short: str = ""
     #: The settings that changed, by name, for a row's tooltip.
     changed: tuple = ()
+    #: The lists ``text`` names as "listed below", in the order it names them: every item of each
+    #: (``moseq2_common.errors.several_lists``).
+    lists: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -594,20 +605,21 @@ class Walk:
         gone = [key for key in recorded if key not in now]
         added = [key for key in now if key not in recorded]
         if gone:
-            names = [self.label(key) for key in gone]
+            keys, listed = named([self.label(key) for key in gone])
             reasons.append(Reason("left out", ("left out", tuple(gone)), LEFT_OUT.format(
-                noun=output.noun, include="include" if output.plural else "includes", keys=named(names)), step))
+                noun=output.noun, include="include" if output.plural else "includes", keys=keys), step,
+                lists=(listed,)))
         if added and output.added_as_note:
+            keys, listed = named([self.label(key) for key in added], len(now))
             notes.append(Reason("added", ("added", tuple(added)), output.added_as_note.format(
-                keys=named([self.label(key) for key in added], len(now)), its="its" if len(added) == 1 else "their"),
-                step))
+                keys=keys, its="its" if len(added) == 1 else "their"), step, lists=(listed,)))
         elif added:
-            names = [self.label(key) for key in added]
+            keys, listed = named([self.label(key) for key in added], len(now))
             note = output.added_note.format(it="it" if len(added) == 1 else "them",
                                             its="its" if len(added) == 1 else "their")
             reasons.append(Reason("added", ("added", tuple(added)), ADDED.format(
-                noun=output.noun, dont="don't" if output.plural else "doesn't", keys=named(names, len(now))) + note,
-                step))
+                noun=output.noun, dont="don't" if output.plural else "doesn't", keys=keys) + note, step,
+                lists=(listed,)))
         return added
 
     def _inputs(self, output: Output, record: Mapping, step: str, added: Sequence[str], reasons: list) -> None:
@@ -635,10 +647,11 @@ class Walk:
             every = len({item.key for item in output.inputs if item.step == earlier and item.key is not None})
             times = sorted(str(when) for _, when in found if when)
             when = f" ({time_of_day(times[-1])})" if times else ""
-            said = text.format(keys=named([self.label(key) for key in keys], every),
-                               was="was" if len(keys) == 1 else "were")
+            names, listed = named([self.label(key) for key in keys], every)
+            again_text = text.format(keys=names, was="was" if len(keys) == 1 else "were")
             reasons.append(Reason("made again", ("made again", earlier, text, tuple(keys)),
-                                  MADE_AGAIN.format(again=said, since=output.since, when=when), step))
+                                  MADE_AGAIN.format(again=again_text, since=output.since, when=when), step,
+                                  lists=(listed,)))
 
     def _settings(self, output: Output, record: Mapping, step: str, reasons: list, said: dict | None) -> None:
         recorded = record.get("options") or {}
@@ -650,11 +663,13 @@ class Walk:
             changes = [setting for setting in changes if setting.name not in said]
         if not changes:
             return
-        text = ", ".join(f"{setting.shown} {shown_value(_plain(recorded[setting.name]))} → "
-                         f"{shown_value(_plain(setting.value))}" for setting in changes)
+        items = [f"{setting.shown} {shown_value(_plain(recorded[setting.name]))} → "
+                 f"{shown_value(_plain(setting.value))}" for setting in changes]
+        text = in_sentence(items, below=CHANGES_BELOW)
         reason = Reason("settings", ("settings", step, tuple(setting.shown for setting in changes)),
                         SETTINGS_CHANGED.format(whose=output.whose, since=output.since, changes=text), step,
-                        detail=text, changed=tuple(setting.name for setting in changes))
+                        detail="\n".join(items), changed=tuple(setting.name for setting in changes),
+                        lists=(tuple(listed_last(items)),))
         reasons.append(reason)
         if said is not None:
             said.update((setting.name, reason) for setting in changes)
@@ -666,10 +681,9 @@ class Walk:
         moved = [key for key, group in output.groups.items() if key in then and then[key] != str(group)]
         if moved:
             changes = [f"{self.label(key)} {then[key]} → {output.groups[key]}" for key in moved]
-            text = (AND_MORE.format(first=", ".join(changes[:3]), n=len(changes) - 3) if len(changes) > 5
-                    else ", ".join(changes))
-            reasons.append(Reason("groups", ("groups", tuple(moved)),
-                                  GROUPS_CHANGED.format(since=output.since, changes=text), step))
+            reasons.append(Reason("groups", ("groups", tuple(moved)), GROUPS_CHANGED.format(
+                since=output.since, changes=in_sentence(changes, below=CHANGES_BELOW)), step,
+                lists=(tuple(listed_last(changes)),)))
 
     # ---- one step
     @_reads
@@ -758,8 +772,9 @@ class Walk:
         running = [step for step in ancestors if self.step(step).state == "running"]
         after = ancestors[ancestors.index(running[-1]) + 1:] if running else ancestors
         first = [step for step in after if self.step(step).state not in ("current", "running")]
-        return OutOfDateEarlier(key, name, why="; ".join(reason.text for reason in why), run_first=tuple(first),
-                                waiting_for=running[-1] if running else "")
+        text, lines = reasons_text(why)
+        return OutOfDateEarlier(key, name, why=text, run_first=tuple(first),
+                                waiting_for=running[-1] if running else "", items=tuple(lines))
 
     # ---- what a reader asks
     @_reads
@@ -791,20 +806,22 @@ class Walk:
             return judged.line
         if judged.state == "none":
             return NOT_RUN
+        reasons = judged.reasons if judged.state == "stale" else ()
+        texts, lines = several_lists([(reason.text, reason.lists) for reason in (*reasons, *judged.notes)])
         if judged.state == "stale":
-            line = OUT_OF_DATE.format(reasons="; ".join(reason.text for reason in judged.reasons))
+            line = OUT_OF_DATE.format(reasons="; ".join(texts[:len(reasons)]))
         else:
             line = declared.current(self.project, judged) if declared.current is not None else "Up to date."
-        return " ".join([line, *(note.text for note in judged.notes)])
+        return _ending(" ".join([line, *texts[len(reasons):]]), lines)
 
 
 def _once(reasons: Iterable[Reason]) -> tuple[Reason, ...]:
-    """``reasons`` with each root once, the first said kept, and no sentence said twice."""
+    """``reasons`` with each root once, the first said kept, and no sentence said twice (with the same lists)."""
     roots, texts, out = set(), set(), []
     for reason in reasons:
-        if reason.root not in roots and reason.text not in texts:
+        if reason.root not in roots and (reason.text, reason.lists) not in texts:
             roots.add(reason.root)
-            texts.add(reason.text)
+            texts.add((reason.text, reason.lists))
             out.append(reason)
     return tuple(out)
 
