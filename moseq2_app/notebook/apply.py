@@ -1,8 +1,9 @@
 """Apply model, as a GUI: labelling new recordings with the project's own model.
 
 ``apply_model()`` opens it on the project in the notebook's folder; it is the
-cell the help page "How do I Apply a MoSeq Model to New Data?" has a person add
-at the end of the notebook, after extracting new recordings into the project.
+notebook's last cell, after the ten steps, which the help page "How do I Apply a
+MoSeq Model to New Data?" has a person run after extracting new recordings into
+the project.
 Opening it reads the project and writes nothing. "Status" is
 ``moseq2_app.apply.status`` (waiting for Fit model, can't label and why, how
 many included recordings have no labels from the model yet, or up to date, when
