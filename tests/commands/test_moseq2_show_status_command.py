@@ -169,10 +169,12 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
     extract = _open(project, in_folder, "extract")
     assert Counter(row["plan"] for row in extract.recordings) == {"done": 1, "new": 1, "redo": 1}
 
-    assert lines["Extraction diagnostics"] == "Waiting for Extract: 1 recording hasn't finished extracting."
+    waiting = ("Waiting for Extract: 1 recording hasn't finished extracting. To go on without it, untick it in "
+               "Setup's recording list (or `moseq2 setup --exclude`).")
+    assert lines["Extraction diagnostics"] == waiting
     diagnostics = _open(project, in_folder, "diagnostics")
-    assert diagnostics.problem["title"] == ("Diagnostics compares every recording, and 1 hasn't finished extracting: "
-                                            f"{KEYS[2]}.")
+    assert diagnostics.problem["title"] == (f"Diagnostics compares every included recording, and {KEYS[2]} hasn't "
+                                            "finished extracting.")
 
     assert lines["Assign groups"] == "3 recordings in 2 groups (amph 2, saline 1)."
     groups = _open(project, in_folder, "assign_groups")
@@ -182,7 +184,7 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
                       ("fit-model", "fit_model"), ("analyze", "analysis")):
         assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
     assert [lines[name] for name in NAMES[4:7]] + [lines["Analysis"]] == [
-        "Waiting for Extract: 1 recording hasn't finished extracting.",
+        waiting,
         "Waiting for Train PCA, which hasn't been run yet. Run it first.",
         "Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
         "Waiting for Fit model, which hasn't been run yet. Run it first.",
@@ -297,8 +299,8 @@ def test_a_fit_before_its_first_round_ends_is_getting_ready(tmp_path, in_folder,
 
 def _save_comparison(project, flagged=(), *, threshold=None) -> None:
     """What a run of Extraction diagnostics saves, written without comparing: each extraction listed with no
-    measures, ``flagged`` flagged, a chart, and the run's record, with ``threshold`` as its mouse threshold (the
-    project's when None)."""
+    measures, ``flagged`` flagged, a chart, the exports, and the run's record, with ``threshold`` as its mouse
+    threshold (the project's when None)."""
     from dataclasses import replace
 
     from moseq2_app import diagnostics
@@ -316,6 +318,11 @@ def _save_comparison(project, flagged=(), *, threshold=None) -> None:
     files = [folder / f"{diagnostics.FIGURE}.png", folder / f"{diagnostics.FIGURE}.pdf"]
     for path in files:
         path.write_bytes(b"a chart")
+    exports = diagnostics.export_paths(project, list(extracted))
+    for path in exports:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("a table\n", encoding="utf-8")
+    files += exports
     listed = folder / diagnostics.FLAGGED_FILE
     write_yaml({"recordings": {key: {} for key in extracted},
                 "flagged": {key: {"reasons": ["Looks bigger than in the other recordings"], "clip": None}

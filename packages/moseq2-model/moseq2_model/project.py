@@ -143,7 +143,7 @@ from moseq2_common.bookkeeping import BookkeepingError, load, relative_path, res
 from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
-from moseq2_common.errors import ExpectedError, StepRunning, StepStopped
+from moseq2_common.errors import ExpectedError, StepRunning, StepStopped, in_sentence
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
     setting_fields, setting_named
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
@@ -720,11 +720,14 @@ NO_PCA = ("The project has no PCA at {components}, so new recordings' scores can
 #: What the fixes of both say (Claude's drafts).
 FIT_AGAIN_FIX = "fit the model again in the Fit model step, which labels every included recording."
 FIT_AGAIN_COMMAND = "fit the model again with `moseq2 fit-model`, which labels every included recording."
-#: What labelling says when the scores have none for a recording to label (Claude's drafts).
-NO_SCORES_FOR = ("The PC scores in {scores} have none for {n} of the recordings to label, {first} among them: it was "
-                 "extracted after the scores were computed.")
-NO_SCORES_FOR_FIX = "run Scores and changepoints, then label the new recordings again."
-NO_SCORES_FOR_COMMAND = "run `moseq2 scores-and-changepoints`, then `moseq2 apply-model` again."
+#: What labelling says when the scores have none for a recording to label, named in the sentence or, past two,
+#: listed after the fix, and its fixes for one recording and for several (Claude's drafts).
+NO_SCORES_FOR = ("The PC scores in {scores} have none for {recordings}, which {were} extracted after the scores were "
+                 "computed.")
+NO_SCORES_FOR_FIX = ("run Scores and changepoints, then label the new recordings again. To leave {them} out instead, "
+                     "untick {them} in Setup's recording list.")
+NO_SCORES_FOR_COMMAND = ("run `moseq2 scores-and-changepoints`, then `moseq2 apply-model` again. To leave {them} out "
+                         "instead, run `moseq2 setup --exclude RECORDING`{each}.")
 #: What labelling says when every included recording has labels (Claude's draft).
 NOTHING_TO_LABEL = "Every included recording has labels from the model, so there is nothing new to label."
 #: What labelling says first: how many recordings it labels (Claude's draft).
@@ -883,10 +886,15 @@ def _check_scores_cover(project: Project, recordings: Sequence[Mapping], var_nam
     found: set = set()
     with contextlib.suppress(OSError, KeyError), h5py.File(scores, "r") as f:
         found = set(f[var_name])
-    missing = [item for item in recordings if item["uuid"] not in found]
+    missing = [item["key"] for item in recordings if item["uuid"] not in found]
     if missing:
-        raise ExpectedError(NO_SCORES_FOR.format(scores=scores, n=len(missing), first=missing[0]["key"]),
-                            fix=NO_SCORES_FOR_FIX, command_line_fix=NO_SCORES_FOR_COMMAND)
+        one = len(missing) == 1
+        them = "it" if one else "them"
+        named = in_sentence(missing, below="the {n} recordings to label listed below")
+        raise ExpectedError(NO_SCORES_FOR.format(scores=scores, recordings=named, were="was" if one else "were"),
+                            fix=NO_SCORES_FOR_FIX.format(them=them),
+                            command_line_fix=NO_SCORES_FOR_COMMAND.format(them=them, each="" if one else " for each"),
+                            items=missing)
 
 
 def _prepare_labelling(project: Project, typed: Mapping, where: str) -> _Prepared | None:

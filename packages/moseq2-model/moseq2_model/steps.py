@@ -53,7 +53,7 @@ import h5py
 import numpy as np
 
 from moseq2_common.bookkeeping import DEFAULT_GROUP, recording_order
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, checkpoint, progress, reporting
@@ -94,6 +94,12 @@ class ApplyResult:
     applied_file: Path
 
 
+#: What to do about included recordings the scores file has no scores for: both ways on (Claude's draft, for John).
+MISSING_SCORES_FIX = ("compute the scores again for every included recording (`moseq2 scores-and-changepoints`, or "
+                      "the notebook's Scores and changepoints step), then fit again. To leave a recording out instead, "
+                      "untick it in Setup's recording list (or `moseq2 setup --exclude`), then fit again.")
+
+
 def _selected(data_dict, sessions, scores_file):
     """The scores of ``sessions`` (uuids), in that order; every recording's when None."""
     if sessions is None:
@@ -101,10 +107,9 @@ def _selected(data_dict, sessions, scores_file):
     missing = [uuid for uuid in sessions if uuid not in data_dict]
     if missing:
         raise ExpectedError(
-            f"{scores_file} has no scores for {len(missing)} of the recordings to fit ({', '.join(missing[:5])}"
-            f"{' and more' if len(missing) > 5 else ''}).",
-            fix="compute the scores again for every included recording (`moseq2 scores-and-changepoints`, or the "
-                "notebook's Scores and changepoints step), then fit again.")
+            f"{scores_file} has no scores for "
+            f"{in_sentence(missing, below='the {n} recordings listed below, by their uuids')}, which the fit includes.",
+            fix=MISSING_SCORES_FIX, items=missing)
     return OrderedDict((uuid, data_dict[uuid]) for uuid in sessions)
 
 

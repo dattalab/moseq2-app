@@ -320,6 +320,35 @@ def test_a_model_whose_record_notes_no_pca_says_to_fit_again(added):
     assert raised.value.fix == model.FIT_AGAIN_FIX
 
 
+def test_recordings_the_scores_lack_say_both_ways_on(tmp_path, monkeypatch):
+    """Recordings to label that the PC scores have nothing for: one or two named in the sentence, more listed after
+    the fix; the fix says to compute the scores again or to leave them out."""
+    from moseq2_model import project as model
+
+    scores = tmp_path / "pca_scores.h5"
+    with h5py.File(scores, "w") as f:
+        f.create_group("scores").create_dataset("u0", data=np.zeros((3, 2)))
+    monkeypatch.setattr(model, "_scores_file", lambda project: scores)
+    recordings = [{"uuid": f"u{i}", "key": f"new_{i}/depth.avi"} for i in range(5)]
+
+    with pytest.raises(ExpectedError) as one:
+        model._check_scores_cover(None, recordings[:2], "scores")
+    with pytest.raises(ExpectedError) as several:
+        model._check_scores_cover(None, recordings, "scores")
+
+    assert str(one.value) == (f"The PC scores in {scores} have none for new_1/depth.avi, which was extracted after the "
+                              "scores were computed.")
+    assert one.value.fix == ("run Scores and changepoints, then label the new recordings again. To leave it out "
+                             "instead, untick it in Setup's recording list.")
+    assert one.value.command_line_fix == ("run `moseq2 scores-and-changepoints`, then `moseq2 apply-model` again. To "
+                                          "leave it out instead, run `moseq2 setup --exclude RECORDING`.")
+    assert several.value.message == (f"The PC scores in {scores} have none for the 4 recordings to label listed below, "
+                                     "which were extracted after the scores were computed.")
+    assert "untick them in Setup's recording list" in several.value.fix
+    assert several.value.command_line_fix.endswith("run `moseq2 setup --exclude RECORDING` for each.")
+    assert several.value.items == [f"new_{i}/depth.avi" for i in range(1, 5)]
+
+
 # ------------------------------------------------------------------------------- the command line
 
 
