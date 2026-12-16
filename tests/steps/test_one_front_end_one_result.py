@@ -5,8 +5,8 @@ command line and once through the notebook's functions: extraction of every
 recording (``moseq2 extract`` and the Extract GUI), which lists them as the
 project's sessions, the two PCA steps (``moseq2 train-pca`` and
 ``scores-and-changepoints``, and their GUIs), fitting a model (``moseq2
-fit-model`` and ``moseq2_model.project.fit_model``, which the notebook's Fit
-model step calls) and the analysis (``moseq2 analyze`` and
+fit-model`` and ``moseq2_model.project.fit_model`` with the syllables' results
+after it, as the notebook's Fit model step runs it) and the analysis (``moseq2 analyze`` and
 ``moseq2_viz.project.analyze``, which the notebook's Analysis step calls). After
 each step the two outputs must hold the same data, and their records the same
 run, apart from the times, the front end and the command typed. Each step's
@@ -248,9 +248,10 @@ def model_contents(path, root):
 def test_fit_model(projects, seeded):
     from moseq2_common.project import Project
     from moseq2_model.project import fit_model
+    from moseq2_viz.syllable_results import compute
 
     both(seeded, projects, lambda root: cli("app", "fit-model", cwd=root),
-         lambda root: fit_model(Project.at(root)))
+         lambda root: fit_model(Project.at(root), after=compute))
     same(*[model_contents(projects[f] / "models" / "model.p", projects[f]) for f in FRONT_ENDS], "model.p")
     same_record(projects, "models/model.p")
     bookkeeping(projects)

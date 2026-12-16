@@ -180,11 +180,14 @@ def test_fit_model_leaves_out_config_yaml_s_list(project, monkeypatch):
     from moseq2_model import project as model
     from moseq2_model import steps
 
+    from moseq2_viz import syllable_results
+
     fitted = []
     monkeypatch.setattr(steps, "fit_model", lambda *args, **kwargs: fitted.append(kwargs))
     for name in ("_make_current", "_save_figures"):
         monkeypatch.setattr(model, name, lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
+    monkeypatch.setattr(syllable_results, "compute", lambda *args, **kwargs: None)
 
     result = invoke(cli, "fit-model", "--even-if-out-of-date", "--target-duration", "0.4", cwd=project)
 

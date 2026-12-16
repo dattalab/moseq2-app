@@ -196,10 +196,12 @@ def fit_project(tmp_path):
 
 @pytest.fixture
 def fitted(monkeypatch):
-    """Fit model's fit stood in for by one that writes a model file with its record: each fit's model file."""
+    """Fit model's fit stood in for by one that writes a model file with its record, and the syllables' results
+    after it by nothing: each fit's model file."""
     from moseq2_common.records import write_record
     from moseq2_model import project as model
     from moseq2_model import steps
+    from moseq2_viz import syllable_results
 
     ran = []
 
@@ -211,6 +213,7 @@ def fitted(monkeypatch):
     monkeypatch.setattr(steps, "fit_model", fit_model)
     monkeypatch.setattr(model, "_save_figures", lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
+    monkeypatch.setattr(syllable_results, "compute", lambda *args, **kwargs: None)
     return ran
 
 

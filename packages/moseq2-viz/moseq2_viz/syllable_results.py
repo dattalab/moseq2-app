@@ -91,7 +91,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.project import Project
 from moseq2_common.records import Record, atomic_output, start_record, unchanged, write_sidecar
 from moseq2_common.report import Reporter, checkpoint, reporting
-from moseq2_common.syllables import shown_syllables
+from moseq2_common.syllables import SHARE, shown_syllables
 from moseq2_common.up_to_date import Walk, input_entry
 from moseq2_common.yaml import read_yaml
 from moseq2_viz import crowd_in_place, grouping
@@ -237,6 +237,17 @@ def _scores_index(scores: Path, uuids: Sequence[str]) -> dict[str, np.ndarray]:
         return {uuid: np.asarray(f["scores_idx"][uuid][()], dtype=float) for uuid in uuids}
 
 
+def _labelled_rows(ctx: _Context, rows: int) -> int:
+    """How many of a recording's first ``rows`` rows of scores the model labels: every one, or, for a model fitted
+    with ``percent_split`` and no recordings held out, those before the last ``percent_split`` percent, which the
+    fit kept out to check against (as moseq2-model's ``get_training_data_splits`` splits them)."""
+    run = ctx.contents.get("run_parameters") or {}
+    split = float(run.get("percent_split") or 0)
+    if run.get("hold_out") or split <= 0:
+        return rows
+    return rows - int(np.ceil(rows * split / 100))
+
+
 def _runs(labels: np.ndarray) -> list[tuple[int, int, int]]:
     """Each run of one label in ``labels`` as (label, first index, length), runs of labels below 0 left out."""
     labels = np.asarray(labels)
@@ -378,7 +389,7 @@ def _statistics(ctx: _Context) -> None:
     folder = ctx.folder
     syllables = range(ctx.n)
     indexes = _scores_index(ctx.scores, [ctx.uuids[key] for key in ctx.keys])
-    record = _start(ctx, "statistics", {"share": 0.99, "transition_seed": grouping.TRANSITION_SEED,
+    record = _start(ctx, "statistics", {"share": SHARE, "transition_seed": grouping.TRANSITION_SEED,
                                         "transition_resolution": grouping.LOUVAIN_RESOLUTION},
                     [ctx.scores, *ctx.extractions.values()])
     rows, bout_rows, pooled, names = [], [], [], {}
@@ -392,11 +403,12 @@ def _statistics(ctx: _Context) -> None:
             names.update(dict.fromkeys(measures))
             labels = ctx.labels[uuid]
             index = indexes[uuid]
-            if len(index) != len(labels):
+            if len(labels) != _labelled_rows(ctx, len(index)):
                 raise ExpectedError(
                     f"The model in {ctx.model} has {len(labels)} labels for {key}, and the PC scores in {ctx.scores} "
                     f"have {len(index)} frames for it, so its labels can't be matched to its frames.",
                     fix="run Fit model again on these scores (`moseq2 fit-model`).")
+            index = index[:len(labels)]
             found, bouts_found, summed = _syllable_rows(key, uuid, labels, index, measures, fps, syllables, ctx.n)
             rows += found
             bout_rows += bouts_found
@@ -543,9 +555,9 @@ def _crowd_movies(ctx: _Context) -> None:
 
 
 def _whitening(ctx: _Context, raw: Mapping[str, np.ndarray], npcs: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The model's whitening (mean, Cholesky factor, offset), checked against the scores: whitened over every
-    recording together, they must give the model's own within 1e-6, which confirms these are the scores the model
-    was fitted to."""
+    """The model's whitening (mean, Cholesky factor, offset), checked against the scores: whitened over the frames
+    the model was fitted to (every recording it labels, each up to its validation frames, ``_labelled_rows``), they
+    must give the model's own within 1e-6, which confirms these are the scores the model was fitted to."""
     run = ctx.contents.get("run_parameters") or {}
     whiten = str(run.get("whiten", "all"))
     if whiten == "none":
@@ -554,7 +566,8 @@ def _whitening(ctx: _Context, raw: Mapping[str, np.ndarray], npcs: int) -> tuple
         how = "each recording on its own" if whiten == "each" else f"as `{whiten}`"
         raise ExpectedError(WHITENING.format(how=how, whiten=whiten), fix=WHITENING_FIX)
     stored = ctx.contents.get("whitening_parameters") or {}
-    valid = np.concatenate([x[~np.isnan(x).any(axis=1)] for x in raw.values()])
+    fitted = [x[:_labelled_rows(ctx, len(x))] for x in raw.values()]
+    valid = np.concatenate([x[~np.isnan(x).any(axis=1)] for x in fitted])
     mu, L = valid.mean(0), np.linalg.cholesky(np.cov(valid, rowvar=False, bias=1))
     if stored.get("mu") is None or stored.get("L") is None:
         return np.asarray(mu, float), np.asarray(L, float), np.zeros(npcs)
@@ -587,7 +600,7 @@ def _grouping_inputs(ctx: _Context) -> grouping.GroupingInputs:
         noise_covs=np.stack([np.asarray(s, dtype=np.float64) for s in parameters["sig"]]),
         nu=np.array([float(np.asarray(parameters["nu"][k])) for k in range(n_states)]) if robust else None,
         components=components, whiten_mean=mu, whiten_chol=chol, whiten_offset=offset,
-        scores=[stored[uuid].astype(np.float64) for uuid in ctx.order],
+        scores=[stored[uuid][:len(ctx.labels[uuid])].astype(np.float64) for uuid in ctx.order],
         labels=[ctx.labels[uuid] for uuid in ctx.order], session_ids=list(ctx.order))
 
 

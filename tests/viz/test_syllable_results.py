@@ -19,6 +19,7 @@ fit-model`` runs them.
 from __future__ import annotations
 
 import ast
+import itertools
 import re
 import shutil
 import subprocess
@@ -227,11 +228,15 @@ def test_a_group_movie_is_the_runs_own_or_made_on_request(fitted):
     folder = syllable_results.results_folder(project) / "group_movies"
     with_movies = [s for s in range(len(found["states"]) + 5) if syllable_results.crowd_movie(project, s)]
 
+    found_groups = []
     for row in found["groups"].itertuples():
         members = [int(s) for s in row.states.split()]
+        found_groups.append(members)
         assert syllable_results.group_movie(project, members) == folder / f"{row.group}.mp4"
-    chosen = syllable_results.group_movie(project, with_movies[:2])
-    assert chosen == folder / "chosen" / f"syllables_{with_movies[0]}-{with_movies[1]}.mp4" and chosen.is_file()
+    # syllables no group of the run's holds exactly (which ones depends on the fit)
+    picked = next([a, b] for a, b in itertools.combinations(with_movies, 2) if [a, b] not in found_groups)
+    chosen = syllable_results.group_movie(project, picked)
+    assert chosen == folder / "chosen" / f"syllables_{picked[0]}-{picked[1]}.mp4" and chosen.is_file()
     assert syllable_results.group_movie(project, [999]) is None
 
 
@@ -348,6 +353,36 @@ def test_scores_the_model_was_not_fitted_to_are_refused(copy):
 
     assert str(found.value).startswith(f"The PC scores in {ctx.scores} aren't the ones the model in {ctx.model} was "
                                        "fitted to")
+
+
+def test_a_model_fitted_with_a_validation_split_is_read_over_the_frames_it_labels(copy):
+    """A model fitted with ``percent_split`` labels each recording up to its last ``percent_split`` percent and is
+    whitened over those frames alone (moseq2-model's ``_training_frames``); its statistics and its grouping read
+    the same frames."""
+    import h5py
+
+    from moseq2_model.helpers.data import _training_frames
+    from moseq2_model.train.util import whiten_all
+    from moseq2_viz import syllable_results
+
+    ctx = syllable_results._context(copy)
+    run = ctx.contents["run_parameters"]
+    run.update(percent_split=20, hold_out=False)
+    npcs = int(run["npcs"])
+    with h5py.File(ctx.scores, "r") as f:
+        scores = {uuid: np.asarray(f["scores"][uuid][()])[:, :npcs] for uuid in ctx.order}
+    kept = {uuid: len(x) - int(np.ceil(len(x) * 0.2)) for uuid, x in scores.items()}
+    ctx.labels = {uuid: labels[:kept[uuid]] for uuid, labels in ctx.labels.items()}
+    _, ctx.contents["whitening_parameters"] = whiten_all(scores, fit_on=_training_frames(scores, ctx.order, run))
+
+    inputs = syllable_results._grouping_inputs(ctx)
+    syllable_results._statistics(ctx)
+
+    assert [len(x) for x in inputs.scores] == [kept[uuid] for uuid in ctx.order]
+    table = pd.read_csv(ctx.folder / "statistics.csv")
+    labelled = {key: int((ctx.labels[ctx.uuids[key]] >= 0).sum()) for key in ctx.keys}
+    for key, rows in table.groupby("recording"):
+        assert rows["frames"].sum() <= labelled[key]
 
 
 # ------------------------------------------------------------------------------- the fit's messages
