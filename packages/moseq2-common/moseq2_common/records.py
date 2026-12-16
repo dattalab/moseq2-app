@@ -31,8 +31,8 @@ A fact that only describes the run and cannot be gathered is written as
 ``unknown: <reason>``; gathering a record never stops a run. Nothing in it
 identifies the user or the machine beyond what its paths contain.
 
-Records are read back to check, never to run on: a step runs on ``config.yaml``
-and the recording's arena entry, and ``read_record`` serves display and checks.
+Records are read back to check, never to run on: a step runs on ``config.yaml``,
+and ``read_record`` serves display and checks.
 
 No check reads a file's modification time. A file the pipeline wrote is
 identified by the run its record names: the step and its start and end times

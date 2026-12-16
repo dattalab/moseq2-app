@@ -1,9 +1,9 @@
 """The model steps on files named: the file layer.
 
 Each function here runs one step on the files it is given, with one options
-object, and reads no ``config.yaml``, ``session_config.yaml`` or
-``moseq2-project.yaml``: ``moseq2 standalone fit-model``, ``apply-model`` and
-``count-frames`` call them, and so does the project layer
+object, and reads no ``config.yaml`` or ``moseq2-project.yaml``:
+``moseq2 standalone fit-model``, ``apply-model`` and ``count-frames`` call
+them, and so does the project layer
 (``moseq2_model.project``) with the project's files and settings. From a
 script::
 

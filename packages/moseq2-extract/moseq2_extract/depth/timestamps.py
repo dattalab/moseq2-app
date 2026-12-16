@@ -24,17 +24,37 @@ from pathlib import Path
 
 import numpy as np
 
-from moseq2_common.records import InputError
+from moseq2_common.errors import in_sentence
+from moseq2_common.records import InputError, StepInputError
 
-from moseq2_extract.helpers.data import _no_timestamps_error
+__all__ = ["GAP_INTERVALS", "TIMESTAMP_UNIT", "TimestampsError", "align", "find", "gaps", "nominal_interval_ms",
+           "parse"]
 
-__all__ = ["GAP_INTERVALS", "align", "find", "gaps", "nominal_interval_ms", "parse"]
+#: The unit ``results.h5``'s ``/timestamps`` are in, as its ``unit`` attribute names it.
+TIMESTAMP_UNIT = "milliseconds"
 
 #: A frame interval longer than this many nominal intervals is a gap: at least one frame was dropped.
 GAP_INTERVALS = 1.75
 #: The median frame interval is the nominal one when it falls in this range, in ms.
 _PLAUSIBLE_INTERVAL_MS = (5.0, 200.0)
 _DEFAULT_FPS = 30.0
+
+
+class TimestampsError(StepInputError, FileNotFoundError):
+    """A recording's timestamps cannot be found, or hold none."""
+
+
+def _no_timestamps_error(recording, looked_in, empty=None, where="next to it") -> TimestampsError:
+    """The error for a recording with no per-frame timestamps from any source: the places looked in last, one per
+    line, when there are more than two."""
+    looked_in = [str(place) for place in looked_in]
+    found = f" ({empty} is empty)" if empty else ""
+    return TimestampsError(
+        f"No frame timestamps were found for {recording}{found}, looking in "
+        f"{in_sentence(looked_in, below='the {n} places listed below')}. Without the time of each frame, the frames "
+        "the camera dropped cannot be found, and every later step (PCA, changepoints, modeling) would assume none "
+        f"were dropped. Put the recording's depth_ts.txt back {where}, as the acquisition software wrote it, and run "
+        "the extraction again.", items=looked_in)
 
 
 def _field(line: str, csv: bool) -> str:

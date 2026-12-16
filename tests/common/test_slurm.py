@@ -59,13 +59,11 @@ def test_moseq2_extract_always_says_each_job_it_submits(tmp_path, monkeypatch, f
     fake_slurm.hold()
     (tmp_path / "session_1").mkdir()
     (tmp_path / "session_1" / "depth.avi").write_bytes(b"\0")  # a placeholder: nothing is extracted on a cluster
-    (tmp_path / "flip.npz").write_bytes(b"\0")  # a placeholder head/tail classifier, so nothing is downloaded
     config = tmp_path / "config.yaml"
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(cli, ["setup"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     data = read_yaml(str(config))
-    data["extract"]["flip_classifier"] = str(tmp_path / "flip.npz")
     # a time per job given, since `auto` reads the placeholder recording's length
     data["computing"]["extract"].update(cluster_type="slurm", wall_time="3:00:00")
     write_yaml(data, str(config))

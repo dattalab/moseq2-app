@@ -30,7 +30,7 @@ import pytest
 from moseq2_app.diagnostics import check_extractions
 from moseq2_common.project import Project
 
-from test_05_arena_mask import RECORDINGS
+from test_06_extract import RECORDINGS
 from test_06_extract import proc
 
 #: Frames out of 600 to make unmeasurable: comfortably under and over the

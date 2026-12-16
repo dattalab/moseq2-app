@@ -24,8 +24,8 @@ You can find more information about MoSeq Pipeline, installation, step-by-step i
 # Command line
 `moseq2-app` installs the `moseq2` command, which runs extraction:
 
-- In your project folder, `moseq2 find-roi` finds a recording's arena and background, and `moseq2 extract` extracts the recordings that need it, as the pipeline notebook's Arena tool and Extract steps do.
-- On files you name, `moseq2 standalone find-roi` and `moseq2 standalone extract` work on each recording named, `moseq2 standalone generate-config` writes a settings file, `moseq2 standalone download-flip-classifier` downloads the published head/tail classifier, `moseq2 standalone convert-raw-to-avi` compresses a raw `.dat` recording into an `.avi`, and `moseq2 standalone copy-slice` copies a range of frames into a new video file.
+- In your project folder, `moseq2 extract` extracts the recordings that need it, as the pipeline notebook's Extract step does.
+- On files you name, `moseq2 standalone extract` extracts each recording named, `moseq2 standalone generate-config` writes a settings file, `moseq2 standalone convert-raw-to-avi` compresses a raw `.dat` recording into an `.avi`, and `moseq2 standalone copy-slice` copies a range of frames into a new video file.
 
 Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.
 

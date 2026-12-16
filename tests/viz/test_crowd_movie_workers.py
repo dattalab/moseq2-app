@@ -8,7 +8,7 @@ resolves to) does not survive a fork: the parent's next multithreaded LAPACK
 call waits forever on a lock the fork left taken, holding the GIL. In the
 notebook that is a kernel that stops answering, with no error, the next time
 anything in it reaches SciPy's linear algebra, such as scikit-learn's PCA in
-the flip-classifier training or the fingerprint classifier.
+the fingerprint classifier.
 
 The workers are started fresh instead, as they already are on macOS and
 Windows, so the kernel is never copied.

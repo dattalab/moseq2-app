@@ -201,11 +201,11 @@ def test_outside_a_project_or_without_a_model_it_says_what_to_do(tmp_path):
         "To fix it: fit one with `moseq2 fit-model` (or the notebook's Fit model step) first."]
 
 
-def test_show_status_has_name_syllables_as_step_8(project, tmp_path):
+def test_show_status_has_name_syllables_as_step_7(project, tmp_path):
     from moseq2_viz import labels
 
     labels.save_syllable_names(project, {0: "rear"})
     result = _run(["show-status"], project.folder)
-    lines = [line for line in result.stdout.splitlines() if line[:3] in ("7. ", "8. ", "9. ")]
-    assert lines[1] == f"8. Name syllables: 1 of the {len(_sheet(project))} syllables named."
-    assert lines[2].startswith("9. Assign groups: ")
+    lines = [line for line in result.stdout.splitlines() if line[:3] in ("6. ", "7. ", "8. ")]
+    assert lines[1] == f"7. Name syllables: 1 of the {len(_sheet(project))} syllables named."
+    assert lines[2].startswith("8. Assign groups: ")

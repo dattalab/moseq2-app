@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.steps as extract_steps
+from moseq2_extract.depth import run as depth_run
 from moseq2_app.cli import cli
 from moseq2_common.errors import ExpectedError
 from moseq2_common.yaml import read_yaml, write_config
@@ -43,8 +43,8 @@ def key(name):
 
 @pytest.fixture
 def project(tmp_path, raw_sessions):
-    """Four recordings in a project extracting locally, with the fixture's head/tail classifier; one of
-    them is extracted already, with the record of an extraction made with the project's settings."""
+    """Four recordings in a project extracting locally; one of them is extracted already, with the record of an
+    extraction made with the project's settings."""
     project = small_project(tmp_path / "project", raw_sessions, (), num_frames=None)
     for name in SESSIONS:
         session = Path(project.folder) / name
@@ -63,17 +63,15 @@ class BrokenRecording(ExpectedError, ValueError):
 
 
 def stand_in(fails=(FAILS,), error=ValueError):
-    """An extraction that fails for some recordings with ``error``.
+    """An extraction (``moseq2_extract.depth.run.extract``) that fails for some recordings with ``error``, and
+    otherwise returns the ``results.h5`` it would have written."""
 
-    ``extract_wrapper`` returns the output directory when it extracts a recording.
-    """
-
-    def extract_wrapper(input_file, output_dir, config_data, num_frames=None, skip=False, uuid=None, record=None):
-        if any(name in input_file for name in fails):
+    def extract(input_file, folder, opts, **kwargs):
+        if any(name in str(input_file) for name in fails):
             raise error(f"the depth video in {input_file} is broken\nsecond line")
-        return output_dir
+        return Path(folder) / "results.h5"
 
-    return extract_wrapper
+    return extract
 
 
 def recording(project, name):
@@ -81,7 +79,7 @@ def recording(project, name):
 
 
 def test_the_batch_ends_with_a_summary_of_its_failures(project, monkeypatch):
-    monkeypatch.setattr(extract_steps, "extract_wrapper", stand_in())
+    monkeypatch.setattr(depth_run, "extract", stand_in())
     reporter = CollectingReporter()
 
     run = extraction.extract(project, reporter=reporter)
@@ -102,7 +100,7 @@ def test_the_batch_ends_with_a_summary_of_its_failures(project, monkeypatch):
 
 
 def test_a_batch_without_failures_says_how_many_were_extracted(project, monkeypatch):
-    monkeypatch.setattr(extract_steps, "extract_wrapper", stand_in(fails=()))
+    monkeypatch.setattr(depth_run, "extract", stand_in(fails=()))
     reporter = CollectingReporter()
 
     run = extraction.extract(project, reporter=reporter)
@@ -128,7 +126,7 @@ def notebook_run(project):
 
 
 def test_the_notebook_reports_failures_instead_of_complete(project, monkeypatch):
-    monkeypatch.setattr(extract_steps, "extract_wrapper", stand_in())
+    monkeypatch.setattr(depth_run, "extract", stand_in())
 
     widget, run = notebook_run(project)
 
@@ -141,7 +139,7 @@ def test_the_notebook_reports_failures_instead_of_complete(project, monkeypatch)
 
 
 def test_the_notebook_says_complete_when_nothing_failed(project, monkeypatch):
-    monkeypatch.setattr(extract_steps, "extract_wrapper", stand_in(fails=()))
+    monkeypatch.setattr(depth_run, "extract", stand_in(fails=()))
 
     widget, run = notebook_run(project)
 
@@ -165,7 +163,7 @@ def moseq2_extract(project):
                                                   ((), ValueError, 0)],
                          ids=["one-fails", "one-fails-as-a-bug", "none-fail"])
 def test_batch_extract_exits_non_zero_when_a_recording_failed(project, monkeypatch, fails, error, status):
-    monkeypatch.setattr(extract_steps, "extract_wrapper", stand_in(fails=fails, error=error))
+    monkeypatch.setattr(depth_run, "extract", stand_in(fails=fails, error=error))
 
     result = moseq2_extract(project)
 
@@ -192,15 +190,15 @@ def test_moseq2_extract_names_an_expected_failure_and_its_fix(project, monkeypat
     other expected error is on the command line; "Unexpected error" is kept for a failure that looks like a
     bug."""
 
-    def extract_wrapper(input_file, output_dir, config_data, num_frames=None, skip=False, uuid=None, record=None):
-        if FAILS in input_file:
+    def extract(input_file, folder, opts, **kwargs):
+        if FAILS in str(input_file):
             raise BrokenRecording(f"the depth video in {input_file} is broken",
                                   fix="record the session again, or leave it out with `moseq2 setup --exclude`.")
-        if "session_c" in input_file:
+        if "session_c" in str(input_file):
             raise KeyError("a bug")
-        return output_dir
+        return Path(folder) / "results.h5"
 
-    monkeypatch.setattr(extract_steps, "extract_wrapper", extract_wrapper)
+    monkeypatch.setattr(depth_run, "extract", extract)
 
     result = moseq2_extract(project)
 

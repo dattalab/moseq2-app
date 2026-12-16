@@ -3,14 +3,13 @@
 ``setup()`` opens it on the notebook's folder, which need not be a project yet:
 Setup is the step that makes it one. "Installation checks" shows
 ``moseq2_app.checks.installation_checks``, every check a tile and every problem
-its explanation and fix. "Project settings" shows the camera, the animals and
-the recordings included, each recording with its camera and length
-(``moseq2_extract.project.recordings_info``; under a minute, in seconds). The
-Animals hint says which head/tail detection extraction will use
-(``moseq2_extract.project.head_tail_line``): the one for the animals chosen, the
-project's trained classifier in their place, or, for implant animals on an Azure
-camera, that there is no version for that camera; the page keeps it up to date
-as the camera and animals are changed.
+its explanation and fix. "Project settings" shows the camera, whether the animals
+wear a cable or an implant, and the recordings included, each recording with
+its camera and length (``moseq2_extract.project.recordings_info``; under a
+minute, in seconds). The Animals hint says what the recordings' cached startup
+probes show about cables and whether the setting agrees
+(``moseq2_extract.project.cable_line``); opening the page measures no
+recording.
 
 Save sends the page's settings; those that differ from the saved ones go to
 ``moseq2_extract.project.set_up``, which also writes ``config.yaml`` when the
@@ -39,14 +38,10 @@ from moseq2_common.options import from_gui, gui_fields, to_gui
 __all__ = ["SetupWidget", "setup"]
 
 #: The settings Setup shows, in order.
-SETTINGS = ("camera_type", "animals", "exclude")
+SETTINGS = ("camera_type", "tethered", "exclude")
 
 #: What each camera a recording shows is called.
 CAMERA_NAMES = {"kinect": "Kinect v2", "azure": "Azure Kinect or Orbbec Femto", "realsense": "RealSense"}
-
-#: The note under "Other" animals (design record).
-OTHER_NOTE = "Defaulting to Adult C57 Mice head/tail detection."
-
 
 def _meta(info) -> str:
     """A recording's camera and length, as its row shows them: "Kinect v2, 12 min", or in seconds when it is under
@@ -114,7 +109,7 @@ class SetupWidget(StepWidget):
     def _read(self) -> None:
         from moseq2_common.options import read_settings
         from moseq2_extract import project as extraction
-        from moseq2_extract.options import ANIMALS, ProjectOptions
+        from moseq2_extract.options import ProjectOptions
 
         exists = Path(self.project.config_file).is_file()
         opts = ProjectOptions.resolve(read_settings(self.project.config_file, ProjectOptions, stage_classes=())
@@ -134,18 +129,9 @@ class SetupWidget(StepWidget):
             for choice in camera["choices"]:
                 if choice["value"] not in ("auto", detected):
                     choice["warning"] = camera_note
-        animals = fields["animals"]
-        detection = extraction.head_tail_detection(self.project)
-        animals.update(
-            hint=extraction.head_tail_line(self.project),
-            hints={value: extraction.detection_line(value) for value, _ in ANIMALS},
-            fixed_hint={"trained": extraction.TRAINED_LINE, "setting": extraction.SETTING_LINE}.get(detection.source,
-                                                                                                    ""),
-            azure_note=extraction.AZURE_NOTE, implants=list(extraction.IMPLANTS),
-            detected_camera=extraction.project_camera(self.project.folder) if recordings else None)
-        for choice in animals["choices"]:
-            if choice["value"] == "other":
-                choice["warning"] = OTHER_NOTE
+        cable = extraction.cable_line(self.project, measure=False) if exists else None
+        if cable:
+            fields["tethered"]["hint"] = cable
         labels = session_labels(keys)
         fields["exclude"]["items"] = [{"id": info.key, "label": labels[info.key], "meta": _meta(info)}
                                       for info in recordings]

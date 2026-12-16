@@ -108,23 +108,19 @@ def set_exclude(project: Project, keys: Sequence[str]) -> None:
 
 def record_extraction(project: Project, key: str, h5: Path) -> Path:
     """Give the extraction ``h5`` of session ``key`` the record of an extraction run with the settings ``project``
-    resolves for the recording now (their defaults before it has a ``config.yaml``) and its head/tail detection,
-    as Extract writes it, so the judgement of whether it is up to date (``moseq2_common.up_to_date``) finds it so.
-    Returns ``h5``."""
-    from dataclasses import replace
-
+    resolves now (their defaults before it has a ``config.yaml``), on the networks its track runs on, as Extract
+    writes it, so the judgement of whether it is up to date (``moseq2_common.up_to_date``) finds it so. Returns
+    ``h5``."""
     from moseq2_common.project import settings_files
     from moseq2_common.records import record_text, start_record
-    from moseq2_extract.project import head_tail_detection
-    from moseq2_extract.session_config import extract_settings, read_entries, recording_entry, recording_options
+    from moseq2_extract.depth.run import model_fingerprints
+    from moseq2_extract.project import _extract_options
 
     recording = Path(project.folder) / key
-    detection = head_tail_detection(project)
-    config = extract_settings(project.config_file) if Path(project.config_file).is_file() else {}
-    opts = recording_options(config, recording_entry(project, recording, read_entries(project), quiet=True))
-    run = start_record("extract", replace(opts, flip_classifier=str(detection.path)), settings_files(project),
-                       project=project)
+    opts = _extract_options(project)
+    run = start_record("extract", opts, settings_files(project), project=project)
     run.add_inputs([{"path": str(recording)}])
+    run.ran_with({"models": model_fingerprints(opts.tethered)})
     with h5py.File(h5, "a") as f:
         f.attrs["provenance"] = record_text(run.finish({"files": [str(h5)]}))
     return h5

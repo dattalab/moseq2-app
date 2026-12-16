@@ -8,8 +8,8 @@ fit-time groups for its transition analysis, and says so. Applying a model
 labels each session with the group it is given (1.5.0's notebook applied
 without the groups, numbering the sessions instead). A session listed under
 ``exclude`` is left out of every step after extraction, with one line naming
-it, and a session that ``groups``, ``exclude`` or ``session_config.yaml`` names
-but the project does not have is a warning naming the file.
+it, and a session that ``groups`` or ``exclude`` names but the project does not
+have is a warning naming the file.
 """
 
 from __future__ import annotations
@@ -191,8 +191,7 @@ def test_an_unknown_session_in_groups_is_a_warning(project):
     from moseq2_common.project import Project, check_session_names
 
     write_config(project, groups={**GROUPS, "cohort2/moved/depth.avi": "saline"}, exclude=["cohort2/gone/depth.avi"])
-    write_yaml({"cohort3/elsewhere/depth.avi": {"bg_roi_index": 0}}, str(project / "session_config.yaml"))
-    config, session_config = project / "config.yaml", project / "session_config.yaml"
+    config = project / "config.yaml"
 
     warnings = check_session_names(Project.at(project))
 
@@ -200,9 +199,6 @@ def test_an_unknown_session_in_groups_is_a_warning(project):
         f"{config} names {key}, which is not a recording in this project. It is ignored; correct or delete "
         "the entry if the recording moved."
         for key in ("cohort2/moved/depth.avi", "cohort2/gone/depth.avi")
-    ] + [
-        f"{session_config} names cohort3/elsewhere/depth.avi, which is not a recording in this project. It is "
-        "ignored; correct or delete the entry if the recording moved."
     ]
     assert warnings == expected
 
@@ -213,19 +209,3 @@ def test_an_unknown_session_in_groups_is_a_warning(project):
     assert len(session_index(Project.at(project))["files"]) == len(SESSIONS)
 
 
-def test_an_arena_entry_for_a_recording_not_yet_aggregated_is_not_a_warning(project):
-    """A recording in the project that is not aggregated yet (not extracted, a SLURM job still queued) keeps
-    its ``session_config.yaml`` entry without a warning: extraction uses it. An entry with no recording at its
-    path is still named."""
-    from moseq2_common.project import Project, check_session_names
-
-    recording = project / "cohort2" / "queued" / "depth.avi"
-    recording.parent.mkdir(parents=True)
-    recording.write_bytes(b"depth")
-    write_yaml({"cohort2/queued/depth.avi": {"bg_roi_index": 0},
-                "cohort3/elsewhere/depth.avi": {"bg_roi_index": 0}}, str(project / "session_config.yaml"))
-
-    assert check_session_names(Project.at(project)) == [
-        f"{project / 'session_config.yaml'} names cohort3/elsewhere/depth.avi, which is not a recording in this "
-        "project. It is ignored; correct or delete the entry if the recording moved."
-    ]

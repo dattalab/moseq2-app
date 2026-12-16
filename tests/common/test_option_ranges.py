@@ -169,7 +169,6 @@ def test_the_settings_whose_flags_have_a_range():
     """The number settings, by the class that declares them: each flag here accepts only its control's range."""
     assert {f"{cls.__name__}.{name}" for cls, name in NUMBER_SETTINGS} >= {
         "ComputingOptions.cores", "ComputingOptions.memory",
-        "ExtractOptions.max_height", "ExtractOptions.crop_size",
         "TrainPCAOptions.train_on_subset", "TrainPCAOptions.rank",
         "ChangepointsOptions.threshold", "ChangepointsOptions.sigma", "ChangepointsOptions.dims",
         "TrainPCAComputing.memory", "TrainPCAComputing.wall_time",

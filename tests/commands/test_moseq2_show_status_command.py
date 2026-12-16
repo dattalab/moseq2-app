@@ -3,8 +3,8 @@
 It prints one line per step of the pipeline notebook, in the notebook's order
 and numbering, "{n}. {Step}: {status}" (W57). Each status is what the step's GUI
 shows: the GUI's own status line for Train PCA, Scores and changepoints, Fit
-model and Analysis, and for Setup, the Arena tool, Extract and Assign groups what
-their GUIs list. Each step's status is judged in one place
+model and Analysis, and for Setup, Extract and Assign groups what their GUIs
+list. Each step's status is judged in one place
 (``moseq2_common.up_to_date``); Extraction diagnostics says what its last run
 saved while that is up to date. Recordings are named as the GUIs name them. ``--json`` prints the
 same as a list of ``{"step", "state", "text"}``. Nothing is computed or written.
@@ -43,24 +43,23 @@ RECORDINGS = ("amphetamine_example_0", "amphetamine_example_1", "saline_example_
 KEYS = [f"{name}/depth.avi" for name in RECORDINGS]
 
 #: Each step as the command names it, in the notebook's order.
-NAMES = ["Setup", "Arena tool", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints",
-         "Fit model", "Name syllables", "Assign groups", "Analysis"]
+NAMES = ["Setup", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints", "Fit model",
+         "Name syllables", "Assign groups", "Analysis"]
 #: Each step as ``--json`` keys it, in the same order.
-STEPS = ["setup", "arena", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
+STEPS = ["setup", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
          "name-syllables", "assign-groups", "analyze"]
 
 #: What a new project shows: the recordings found, and every later step not run or waiting for the one before.
 NEW_PROJECT = [
-    "1. Setup: Kinect v2 (detected), adult C57 mice; 4 recordings included, none left out.",
-    "2. Arena tool: every recording uses the project's arena settings.",
-    "3. Extract: 4 new.",
-    "4. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
-    "5. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
-    "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
-    "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
-    "8. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
-    "9. Assign groups: every recording is in group default.",
-    "10. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "1. Setup: Kinect v2 (detected), no cable; 4 recordings included, none left out.",
+    "2. Extract: 4 new.",
+    "3. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
+    "4. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
+    "5. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
+    "6. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
+    "7. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "8. Assign groups: every recording is in group default.",
+    "9. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
 ]
 
 
@@ -143,28 +142,23 @@ def test_a_new_project_shows_each_step_not_run(tmp_path, raw_sessions):
 
 
 def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
-    """A project partway through: one recording left out, one extracted, one to redo, one to extract again whose
-    arena was adjusted, two groups. Each line says what that step's GUI shows."""
-    from moseq2_extract.session_config import save_entry
-
+    """A project partway through: one recording left out, one extracted, one to redo, one to extract again, two
+    groups. Each line says what that step's GUI shows."""
     project = small_project(tmp_path / "project", raw_sessions, RECORDINGS)
-    _set(project, animals="fiber", exclude=[KEYS[3]], groups={KEYS[0]: "amph", KEYS[1]: "amph", KEYS[2]: "saline"})
+    _set(project, tethered=True, exclude=[KEYS[3]], groups={KEYS[0]: "amph", KEYS[1]: "amph", KEYS[2]: "saline"})
     recorded_extraction(project, KEYS[0])
     recorded_extraction(project, KEYS[1], record=False)
     recorded_extraction(project, KEYS[2]).unlink()
-    save_entry(project, KEYS[2], {"noise_tolerance": 37})
 
     lines = _lines(project)
     found = _json(project)
 
-    assert lines["Setup"] == "Kinect v2 (detected), large mice with fiber implants; 3 recordings included, 1 left out."
+    assert lines["Setup"] == "Kinect v2 (detected), cable or implant; 3 recordings included, 1 left out."
     setup = _open(project, in_folder, "setup")
-    assert {key: setup.saved[key] for key in ("camera_type", "animals", "exclude")} == \
-        {"camera_type": "auto", "animals": "fiber", "exclude": [KEYS[3]]}
+    assert {key: setup.saved[key] for key in ("camera_type", "tethered", "exclude")} == \
+        {"camera_type": "auto", "tethered": True, "exclude": [KEYS[3]]}
     camera = next(field for field in setup.sections[0]["fields"] if field["key"] == "camera_type")
     assert camera["hint"] == "Detected: Kinect v2, in all 4 recordings."
-
-    assert lines["Arena tool"] == "1 recording with its own arena settings."
 
     assert lines["Extract"] == "1 extracted, 1 new, 1 to redo."
     extract = _open(project, in_folder, "extract")
@@ -184,7 +178,7 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
     for step, gui in (("train-pca", "train_pca"), ("scores-and-changepoints", "scores_and_changepoints"),
                       ("fit-model", "fit_model"), ("analyze", "analysis")):
         assert _shown(_open(project, in_folder, gui)) == _entry(found[step]), step
-    assert [lines[name] for name in NAMES[4:7]] + [lines["Analysis"]] == [
+    assert [lines[name] for name in NAMES[3:6]] + [lines["Analysis"]] == [
         waiting,
         "Waiting for Train PCA, which hasn't been run yet. Run it first.",
         "Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
@@ -382,8 +376,8 @@ def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
     entries = json.loads(result.stdout)
     assert [entry["step"] for entry in entries] == STEPS
     assert all(set(entry) == {"step", "state", "text"} for entry in entries)
-    assert [entry["state"] for entry in entries] == ["current", "current", "none", "blocked", "blocked", "blocked",
-                                                     "blocked", "blocked", "none", "blocked"]
+    assert [entry["state"] for entry in entries] == ["current", "none", "blocked", "blocked", "blocked", "blocked",
+                                                     "blocked", "none", "blocked"]
     assert [f"{n}. {name}: {entry['text']}" for n, (name, entry) in enumerate(zip(NAMES, entries), 1)] == NEW_PROJECT
 
 

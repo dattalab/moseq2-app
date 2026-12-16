@@ -1,4 +1,4 @@
-"""What a project's ``config.yaml`` holds when it is written: its sections and each camera's preset.
+"""What a project's ``config.yaml`` holds when it is written: its top level and its sections.
 
 ``moseq2_extract.steps.generate_config`` writes a config file from these, and
 ``moseq2_extract.project.generate_config`` writes a project's after checking it
@@ -6,11 +6,10 @@ is no MoSeq2 1.5.0 project; Setup (``moseq2 setup``, the notebook's Setup step,
 ``moseq2_extract.project.set_up``) and ``moseq2 standalone generate-config``
 call them.
 
-``config.yaml`` holds ``camera_type`` and ``animals`` at its top level and one
-section per stage (``extract``, ``pca``, ``model``, ``analysis``), each
-holding every setting of its stage's steps at its default (``stages``,
-``defaults``), with the camera's preset values (``CAMERA_PRESETS``) in place of
-the defaults they replace; then ``computing``, with a block for each installed
+``config.yaml`` holds ``camera_type`` (``CAMERA_TYPE``) and ``tethered`` at its
+top level and one section per stage (``extract``, ``pca``, ``model``,
+``analysis``), each holding every setting of its stage's steps at its default
+(``stages``, ``defaults``); then ``computing``, with a block for each installed
 step that does long work, saying where it runs (``computing_blocks``); and an
 empty ``exclude`` list, where the sessions every step after extraction leaves
 out are named. ``project_camera`` tells the camera from the recordings in a
@@ -23,24 +22,11 @@ import dataclasses
 import importlib
 from pathlib import Path
 
-from moseq2_common.options import setting_fields
+from moseq2_common.options import PROJECT_KEYS, setting_fields
 from moseq2_extract.recordings import find_recordings
 
-#: Each camera's settings in place of the defaults, by section. A Kinect v2 takes the defaults.
-CAMERA_PRESETS: dict[str, dict[str, dict]] = {
-    "azure": {
-        "extract": {
-            "bg_roi_depth_range": [550, 650],
-            "spatial_filter_size": [5],
-            "tail_filter_size": [15, 15],
-            "crop_size": [120, 120],
-        },
-    },
-    "kinect": {},
-}
-
-#: The ``camera_type`` config.yaml records for each preset: extraction's own detection
-#: (``auto``) suits every Kinect v2 recording, and ``azure`` sets the Azure formats.
+#: The ``camera_type`` config.yaml records for each camera: ``auto`` for a Kinect v2, whose recordings extraction
+#: tells from their frame size, and ``azure`` for an Azure Kinect or Orbbec Femto.
 CAMERA_TYPE = {"azure": "azure", "kinect": "auto"}
 
 #: Settings left out of a generated file: ``dask_cache_path``'s default is the folder
@@ -99,7 +85,7 @@ def defaults(classes) -> dict:
     for cls in classes:
         settable = set(setting_fields(cls))
         for field in dataclasses.fields(cls):
-            if field.name not in settable or field.name in _NOT_GENERATED or field.name == "camera_type":
+            if field.name not in settable or field.name in _NOT_GENERATED or field.name in PROJECT_KEYS:
                 continue
             default = list(field.default) if isinstance(field.default, tuple) else field.default
             values.setdefault(field.name, default)

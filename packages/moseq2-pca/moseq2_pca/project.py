@@ -237,7 +237,7 @@ def _start_record(step: str, opts, sessions: _Sessions, *files: str | None, proj
     """The record of ``step``: its inputs ``project``'s ``config.yaml``, the ``files`` that are not None, then the
     extractions of ``sessions``, noting the sessions used, those left out, and where it ran."""
     record = records.start_record(
-        step, opts, [*settings_files(project, session_config=False), *[f for f in files if f],
+        step, opts, [*settings_files(project), *[f for f in files if f],
                      *steps.extraction_inputs(sessions.files)], project=project)
     record.note("sessions", [key for key, _ in sessions.pairs])
     record.note("exclude", sessions.left_out)

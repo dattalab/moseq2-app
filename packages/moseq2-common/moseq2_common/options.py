@@ -5,9 +5,8 @@ Each step's settings are one frozen dataclass whose fields are made with
 help text live together. From that class:
 
 - ``Options.resolve`` builds the settings a run uses: the class defaults, then
-  ``config.yaml``'s section for the step's stage, then the session's entry in
-  ``session_config.yaml``, then the values passed explicitly (options the user
-  typed, arguments a script passes).
+  ``config.yaml``'s section for the step's stage, then the values passed
+  explicitly (options the user typed, arguments a script passes).
 - ``read_settings`` reads a stage's section of ``config.yaml`` for ``resolve``,
   printing one message naming the keys no step of that stage reads, which it
   ignores.
@@ -35,10 +34,11 @@ help text live together. From that class:
   ``exclude``; ``typed_exclude`` reads them.
 
 ``config.yaml`` has one section per stage, named by each class's ``SECTION``
-(``extract``, ``pca``, ``model``, ``analysis``), and ``camera_type`` at its
-top level. A field declared with ``setting=False`` is a one-run switch: a flag on
+(``extract``, ``pca``, ``model``, ``analysis``), and the project's own settings
+at its top level; a stage class may declare one of those (``PROJECT_KEYS``),
+which it then reads from the top level. A field declared with ``setting=False`` is a one-run switch: a flag on
 the command line and an argument of the notebook's function, never read from
-``config.yaml``, a session entry or a job file.
+``config.yaml`` or a job file.
 
 A field is *tuple-valued* when it is declared ``multiple=True`` or with a tuple
 ``type`` (``type=(float, float)``); its default is a tuple, and ``resolve``
@@ -65,6 +65,7 @@ from moseq2_common.errors import INLINE_UP_TO, ExpectedError, in_sentence, liste
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = [
+    "PROJECT_KEYS",
     "SECTIONS",
     "TOP_LEVEL_KEYS",
     "AmountRange",
@@ -73,7 +74,6 @@ __all__ = [
     "Options",
     "ProjectCommand",
     "ProjectGroup",
-    "arena_fields",
     "click_options",
     "command_settings",
     "explicit_values",
@@ -111,7 +111,11 @@ _KEY = "moseq2_option"
 SECTIONS = ("extract", "pca", "model", "analysis", "computing")
 
 #: The keys config.yaml holds at its top level, outside the sections; ``job`` is a job settings file's.
-TOP_LEVEL_KEYS = ("camera_type", "animals", "groups", "exclude", "job")
+TOP_LEVEL_KEYS = ("camera_type", "tethered", "groups", "exclude", "job")
+
+#: The project's settings a stage class may declare: config.yaml holds them at its top level, Setup sets them,
+#: and every class that declares one reads it from there.
+PROJECT_KEYS = ("camera_type", "tethered")
 
 O = TypeVar("O", bound="Options")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -157,22 +161,21 @@ class Control:
 
 
 def option(default, *flags: str, help: str, type=None, multiple: bool = False,
-           is_flag: bool = False, arena: bool = False, setting: bool = True,
+           is_flag: bool = False, setting: bool = True,
            control: Control | None = None) -> dataclasses.Field:
     """Declare one setting: its default, flags, click type, help text and GUI control.
 
     ``type`` is the flag's click type (a Python type, a ``click.ParamType`` or a
     tuple of types); for a number setting, one whose ``control`` is a
     ``number``, click is given ``flag_type(type, control)``, which accepts only
-    the control's range. ``arena`` marks a setting the arena tool detects for
-    each recording. ``setting=False`` marks a one-run switch, which ``resolve``
-    never takes from ``config.yaml`` or a session entry and ``generate_config``
+    the control's range. ``setting=False`` marks a one-run switch, which ``resolve``
+    never takes from ``config.yaml`` and ``generate_config``
     never writes. ``help`` is the setting's one plain-language description, shown
     by the command line's help, the GUI and the settings docs; ``control`` is how
     a step's GUI shows it (``Control``), None for a setting no GUI shows.
     """
     spec = {"flags": flags, "help": help, "type": flag_type(type, control), "declared_type": type,
-            "multiple": multiple, "is_flag": is_flag, "arena": arena, "setting": setting, "control": control}
+            "multiple": multiple, "is_flag": is_flag, "setting": setting, "control": control}
     return dataclasses.field(default=default, metadata={_KEY: spec})
 
 
@@ -182,7 +185,7 @@ def with_control(cls: type[Options], name: str, control: Control) -> dataclasses
     field = cls.__dataclass_fields__[name]
     spec = _spec(field)
     return option(field.default, *spec["flags"], help=spec["help"], type=spec["declared_type"],
-                  multiple=spec["multiple"], is_flag=spec["is_flag"], arena=spec["arena"],
+                  multiple=spec["multiple"], is_flag=spec["is_flag"],
                   setting=spec["setting"], control=control)
 
 
@@ -299,11 +302,10 @@ class Options:
     SECTION: ClassVar[str | None] = None
 
     @classmethod
-    def resolve(cls: type[O], config: Mapping | None = None, entry: Mapping | None = None,
-                explicit: Mapping | None = None) -> O:
-        """Class defaults, then ``config``, then ``entry``, then ``explicit``.
+    def resolve(cls: type[O], config: Mapping | None = None, explicit: Mapping | None = None) -> O:
+        """Class defaults, then ``config``, then ``explicit``.
 
-        From ``config`` and ``entry`` only the settings the class declares are
+        From ``config`` only the settings the class declares are
         read (never a ``setting=False`` switch), and a null never replaces the
         value before it. A list or a scalar for a tuple-valued field becomes a
         tuple; every other value is taken as it is. ``explicit`` applies as
@@ -311,13 +313,12 @@ class Options:
         """
         fields = {f.name: f for f in dataclasses.fields(cls)}
         values = {}
-        for layer in (config, entry):
-            for name, value in (layer or {}).items():
-                if name not in fields or value is None or not _spec(fields[name])["setting"]:
-                    continue
-                if _is_tuple_valued(_spec(fields[name])):
-                    value = _as_tuple(value)
-                values[name] = value
+        for name, value in (config or {}).items():
+            if name not in fields or value is None or not _spec(fields[name])["setting"]:
+                continue
+            if _is_tuple_valued(_spec(fields[name])):
+                value = _as_tuple(value)
+            values[name] = value
         undeclared = sorted(set(explicit or {}) - set(fields))
         if undeclared:
             raise unknown_names(cls.__name__, undeclared, known=fields, noun="option",
@@ -337,15 +338,16 @@ class Options:
         """Write these options to ``path`` as a SLURM job's settings file, and return its path.
 
         The file is in ``config.yaml``'s shape: ``settings()`` in the class's
-        section (``camera_type`` at the top level, where config.yaml holds it),
+        section (the ``PROJECT_KEYS`` at the top level, where config.yaml holds them),
         and ``job`` as the top-level ``job:`` block, which names the project
         (``moseq2_common.project.find_project`` reads it) and the session or
         model. It is written whole, through a temporary file renamed into place.
         """
         settings = self.settings()
         data = {}
-        if "camera_type" in settings:
-            data["camera_type"] = settings.pop("camera_type")
+        for key in PROJECT_KEYS:
+            if key in settings:
+                data[key] = settings.pop(key)
         data[self.SECTION] = settings
         data["job"] = dict(job)
         path = Path(path)
@@ -464,8 +466,8 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
 
     The keys no class of ``stage_classes`` declares share one message, each
     with the declared setting closest to it; a one-run switch
-    (``setting=False``) and ``camera_type``, which is read from the top level
-    only, each get a message of their own.
+    (``setting=False``) and a project setting (``PROJECT_KEYS``), which is read
+    from the top level only, each get a message of their own.
     """
     fields = {}
     for cls in stage_classes:
@@ -474,19 +476,19 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
     settings_names = {name for name, field in fields.items() if _spec(field)["setting"]}
     ignored, unknown, messages = [], [], []
     for key in settings:
-        if key in settings_names and key != "camera_type":
+        if key in settings_names and key not in PROJECT_KEYS:
             continue
         ignored.append(key)
-        if key == "camera_type":
+        if key in PROJECT_KEYS:
             messages.append(
-                f"`camera_type` in the `{section}` section of {config_file} is ignored: camera_type is read "
+                f"`{key}` in the `{section}` section of {config_file} is ignored: {key} is read "
                 "only from the top level of config.yaml, by every stage. Move the line to the top level "
                 "(no indent), or delete it, to silence this message."
             )
         elif key in fields:
             messages.append(_switch_message(config_file, section, key, fields[key]))
         else:
-            closest = _closest(key, settings_names - {"camera_type"})
+            closest = _closest(key, settings_names - set(PROJECT_KEYS))
             unknown.append(f"`{key}`" + (f" (did you mean `{closest}`?)" if closest else ""))
     if unknown:
         messages.insert(0, with_list(
@@ -498,9 +500,9 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
 def _stray_message(config_file, stray: list[str]) -> str:
     ticked = [f"`{key}`" for key in stray]
     return with_list(f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
-                     f"they are ignored: {in_sentence(ticked)}. The top level holds only camera_type, groups and "
-                     "exclude; move each of those lines into the section of its stage (extract, pca, model or "
-                     "analysis), or delete it, to silence this message.", ticked)
+                     f"they are ignored: {in_sentence(ticked)}. The top level holds only camera_type, tethered, "
+                     "groups and exclude; move each of those lines into the section of its stage (extract, pca, "
+                     "model or analysis), or delete it, to silence this message.", ticked)
 
 
 #: The messages about settings each running step's reporter has shown: a step that reads one section for
@@ -527,11 +529,11 @@ def _tell(message: str) -> None:
 
 def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
                   stage_classes: Sequence[type[Options]]) -> dict:
-    """The settings ``cls`` reads from ``config_file``: its section, checked, and ``camera_type``.
+    """The settings ``cls`` reads from ``config_file``: its section, checked, and its project settings.
 
     The section named by ``cls.SECTION`` is checked against every field of
     ``stage_classes`` (the classes of every step of that stage), and the
-    top-level ``camera_type`` is added when ``cls`` declares it. A key no step
+    top-level ``PROJECT_KEYS`` ``cls`` declares are added. A key no step
     of the stage reads (``_ignored_settings``) and a setting at the top level
     outside the sections are left out, and a message naming them is shown
     (``_tell``).
@@ -570,8 +572,9 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
         _tell(message)
     for key in ignored:
         del settings[key]
-    if "camera_type" in names and data.get("camera_type") is not None:
-        settings["camera_type"] = data["camera_type"]
+    for key in PROJECT_KEYS:
+        if key in names and data.get(key) is not None:
+            settings[key] = data[key]
     return settings
 
 
@@ -596,11 +599,6 @@ def command_settings(ctx: click.Context, cls: type[Options], *,
         return read_settings(source, cls, stage_classes=stage_classes or (cls,))
     except (ConfigFileError, OldProjectError) as error:
         raise click.ClickException(str(error)) from None
-
-
-def arena_fields(cls: type[Options]) -> tuple[str, ...]:
-    """The names of the fields declared with ``arena=True``."""
-    return tuple(f.name for f in dataclasses.fields(cls) if _spec(f)["arena"])
 
 
 def click_options(cls: type[Options], *, order: Sequence[str],
@@ -1036,8 +1034,9 @@ def _control(cls: type[Options], name: str) -> tuple[dataclasses.Field, Control]
 def setting_named(cls: type[Options], name: str) -> str:
     """How a message names ``cls``'s setting ``name``: the label of the control a step's page shows it with, its
     ``config.yaml`` key after it ("Fitting rounds (`model.num_iter`)"), or the key alone for a setting no page
-    shows ("`model.nlags`"). ``camera_type`` is keyed at the top level, where ``config.yaml`` holds it."""
-    key = name if not cls.SECTION or name == "camera_type" else f"{cls.SECTION}.{name}"
+    shows ("`model.nlags`"). A project setting (``PROJECT_KEYS``) is keyed at the top level, where ``config.yaml``
+    holds it."""
+    key = name if not cls.SECTION or name in PROJECT_KEYS else f"{cls.SECTION}.{name}"
     fields = {f.name: f for f in dataclasses.fields(cls)}
     control = _spec(fields[name])["control"] if name in fields and _KEY in fields[name].metadata else None
     # the label-then-key form is Claude's draft, for John
@@ -1187,7 +1186,7 @@ def save_settings(project, cls: type[Options], values: Mapping) -> None:
     """Write ``values``, settings of ``cls``, into ``project``'s ``config.yaml``; the rest of the file is kept.
 
     They go into the class's section: a computing class's into ``computing.<STEP>``, a class whose
-    ``SECTION`` is ``""`` and ``camera_type`` at the top level. One-run switches (``setting=False``) are
+    ``SECTION`` is ``""`` and the ``PROJECT_KEYS`` at the top level. One-run switches (``setting=False``) are
     never saved; a name ``cls`` does not declare raises ``TypeError``. The file is written through a
     temporary name renamed into place.
     """
@@ -1208,8 +1207,9 @@ def save_settings(project, cls: type[Options], values: Mapping) -> None:
         computing[cls.STEP] = {**(dict(block) if isinstance(block, Mapping) else {}), **saved}
         data["computing"] = computing
     else:
-        if "camera_type" in saved:
-            data["camera_type"] = saved.pop("camera_type")
+        for key in PROJECT_KEYS:
+            if key in saved:
+                data[key] = saved.pop(key)
         section = data.get(cls.SECTION)
         data[cls.SECTION] = {**(dict(section) if isinstance(section, Mapping) else {}), **saved}
     path = Path(project.config_file)

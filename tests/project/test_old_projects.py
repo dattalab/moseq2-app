@@ -3,12 +3,11 @@
 1.6.0 does not read or convert a project made by 1.5.0 or earlier. Such a
 project shows itself by a ``config.yaml`` without sections, or by 1.5.0's
 ``progress.yaml`` or ``moseq2-index.yaml`` with no ``moseq2-project.yaml``
-beside it. ``moseq2 print-record``, ``show-status``, ``find-roi``, ``train-pca``,
+beside it. ``moseq2 print-record``, ``show-status``, ``train-pca``,
 ``scores-and-changepoints``, ``fit-model`` and ``analyze``, Setup (``moseq2 setup`` and
 ``moseq2_extract.project.set_up``, which the notebook's Setup step calls), and the
-project layer's config and flip-classifier writers stop on one before doing
-anything, naming the file that showed it and the two ways forward, and leave
-every file in it as it was.
+project layer's config writer stop on one before doing anything, naming the file
+that showed it and the two ways forward, and leave every file in it as it was.
 
 A 1.5 notebook run against 1.6.0 stops at its first project cell: each name a
 1.5.0 notebook imports that 1.6.0 removed stops the import with
@@ -41,7 +40,6 @@ REMOVED_NOTEBOOK_NAMES = [
     ("moseq2_app.gui.progress", "check_progress"),
     ("moseq2_app.gui.progress", "update_progress"),
     ("moseq2_app.gui.progress", "progress_path_sanity_check"),
-    ("moseq2_app.flip.train", "CleanParameters"),
 ]
 
 #: Each stored first cell, and the removed name it imports first.
@@ -49,7 +47,6 @@ FIRST_CELLS = {
     "extract_modeling.py": "moseq2_app.gui.progress.check_progress",
     "analysis_visualization.py": "moseq2_app.gui.progress.update_progress",
     "apply_pre_trained_model.py": "moseq2_app.gui.progress.check_progress",
-    "flip_classifier_training.py": "moseq2_app.flip.train.CleanParameters",
 }
 
 #: How each kind of 1.5.0 project shows itself: the file, and the words the message gives for it.
@@ -107,7 +104,7 @@ def _groups():
 
 
 #: The ``moseq2`` commands run here with only what they require: ``print-record``, ``show-status`` and
-#: ``analyze``. The other steps are checked on their own (``moseq2 setup``, ``find-roi``, ``train-pca``,
+#: ``analyze``. The other steps are checked on their own (``moseq2 setup``, ``train-pca``,
 #: ``scores-and-changepoints``, ``fit-model``), and ``moseq2 standalone`` reads no project.
 MOSEQ2_COMMANDS = ("analyze", "print-record", "show-status")
 
@@ -161,25 +158,6 @@ def test_every_command_stops_on_a_1_5_project_and_writes_nothing(tmp_path, progr
 
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))
-def test_moseq2_find_roi_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
-    """``moseq2 find-roi``, run in a 1.5.0 project's folder with a setting typed, stops before saving it or
-    finding anything, saying what to do."""
-    from moseq2_app.cli import cli as moseq2
-
-    folder = old_project(tmp_path / "project", kind)
-    before = snapshot(folder)
-
-    with working_in(folder):
-        result = CliRunner().invoke(moseq2, ["find-roi", "session_1/depth.dat", "--noise-tolerance", "20"])
-
-    file, reason = OLD_KINDS[kind]
-    assert result.exit_code == 1, result.output
-    assert INSTALL_1_5 in result.output, (result.output, result.exception)
-    assert f"{file} shows that" in result.output and reason in result.output, result.output
-    assert snapshot(folder) == before
-
-
-@pytest.mark.parametrize("kind", list(OLD_KINDS))
 def test_fit_model_stops_on_a_1_5_project_and_writes_nothing(tmp_path, kind):
     """Run in a 1.5.0 project's folder, ``moseq2 fit-model`` stops before saving a setting typed or fitting
     anything, saying what to do."""
@@ -226,7 +204,6 @@ def test_help_still_answers_in_a_1_5_project(tmp_path):
     with working_in(folder):
         assert CliRunner().invoke(moseq2, ["extract", "--help"]).exit_code == 0
         assert CliRunner().invoke(moseq2, ["--version"]).exit_code == 0
-        assert CliRunner().invoke(moseq2, ["find-roi", "--help"]).exit_code == 0
 
 
 @pytest.mark.parametrize("kind", list(OLD_KINDS))
@@ -244,13 +221,13 @@ def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
     file, reason = OLD_KINDS[kind]
     for call in (lambda: project_steps.generate_config(config, "auto", overwrite=True),
                  lambda: project_steps.set_up(folder),
-                 lambda: project_steps.set_up(folder, settings={"animals": "fiber"})):
+                 lambda: project_steps.set_up(folder, settings={"tethered": True})):
         with pytest.raises(OldProjectError) as error:
             call()
         assert INSTALL_1_5 in str(error.value) and f"{file} shows that" in str(error.value)
         assert reason in str(error.value)
     with working_in(folder):
-        result = CliRunner().invoke(moseq2, ["setup", "--animals", "fiber"])
+        result = CliRunner().invoke(moseq2, ["setup", "--cable"])
     assert result.exit_code == 1
     assert INSTALL_1_5 in result.stderr and f"{file} shows that" in result.stderr and reason in result.stderr
     assert snapshot(folder) == before

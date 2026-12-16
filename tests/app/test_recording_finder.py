@@ -1,13 +1,14 @@
 """Which files in a project are its recordings.
 
-Two places look for a project's recordings: the arena tool (``get_sessions``)
-and extraction (``moseq2_extract.project.extract``, which the notebook's
-Extract step and ``moseq2 extract`` run). Both go through one finder,
+Two places look for a project's recordings: the app's session listing
+(``get_sessions`` in ``moseq2_app.roi.sessions``) and extraction
+(``moseq2_extract.project.extract``, which the notebook's Extract step and
+``moseq2 extract`` run). Both go through one finder,
 ``find_recordings`` in ``moseq2_extract.recordings``, so each test here builds a
 project of empty files and asks each caller what it found. Nothing is opened,
 so empty files are enough. Extraction takes the extensions and the depth to
 search from the project's ``config.yaml`` and reports what it found on stderr;
-the arena tool takes them as arguments and prints to stdout.
+the listing takes them as arguments and prints to stdout.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from moseq2_extract.project import generate_config
 ALL = ("dat", "avi", "mkv", "tar.gz")
 
 #: Where each caller writes what it found.
-STREAM = {"arena tool": "out", "extraction": "err"}
+STREAM = {"listing": "out", "extraction": "err"}
 
 #: The two messages a user saw for a project the callers found nothing in.
 OLD_EMPTY = (
@@ -50,13 +51,12 @@ def session(root, *parts, recording="depth.dat", metadata=True, extra=()):
 
 
 def project_config(root, **extract):
-    """``root/config.yaml`` as ``generate_config`` writes it, with ``extract`` set in its extract section
-    and a head/tail classifier named, so nothing is downloaded."""
+    """``root/config.yaml`` as ``generate_config`` writes it, with ``extract`` set in its extract section."""
     config = Path(root) / "config.yaml"
     if not config.exists():
         generate_config(str(config), "k2", overwrite=True)
     data = read_yaml(str(config))
-    data["extract"].update({"flip_classifier": str(Path(root) / "flip_classifier.npz"), **extract})
+    data["extract"].update(extract)
     write_config(data, str(config))
     return config
 
@@ -79,7 +79,7 @@ def callers(chosen):
     """
     from moseq2_extract.project import extract
 
-    def arena(root, exts=ALL, **kw):
+    def listing(root, exts=ALL, **kw):
         return sorted(get_sessions(str(root), skip_extracted=False, extensions=tuple(exts), **kw))
 
     def extraction(root, exts=ALL, max_depth=5):
@@ -88,7 +88,7 @@ def callers(chosen):
         extract(Project.at(root))
         return sorted(chosen)
 
-    return {"arena tool": arena, "extraction": extraction}
+    return {"listing": listing, "extraction": extraction}
 
 
 def found_by_each(callers, root, **kw):
@@ -154,7 +154,7 @@ def test_moseq2_extract_searches_deeper_when_asked(tmp_path, chosen):
     assert chosen == [str(deep)]
 
 
-@pytest.mark.parametrize("caller", ["arena tool", "extraction"])
+@pytest.mark.parametrize("caller", ["listing", "extraction"])
 def test_a_folder_without_metadata_is_found_with_a_warning(callers, tmp_path, capsys, caller):
     """Extraction writes a default metadata.json when there is none, so the
     recording is found; the warning names the folder."""
@@ -201,7 +201,7 @@ def test_a_symlinked_folder_is_searched_and_a_loop_ends(callers, tmp_path):
 
 
 def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys):
-    """The arena tool and extraction say where they looked and what counts as a recording, rather than "No
+    """The listing and extraction say where they looked and what counts as a recording, rather than "No
     sessions to show" or nothing at all."""
     from moseq2_extract.project import extract
 
@@ -211,16 +211,13 @@ def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys)
     project_config(root)
     capsys.readouterr()
 
-    from moseq2_app.roi.widget import ArenaMaskWidget
-
-    widget = ArenaMaskWidget(str(root))
-    assert widget.view is None
-    arena_out = capsys.readouterr().out
+    assert get_sessions(str(root), skip_extracted=False) == []
+    listing_out = capsys.readouterr().out
 
     extract(Project.at(root))
     extract_out = capsys.readouterr().err
 
-    for out in (arena_out, extract_out):
+    for out in (listing_out, extract_out):
         for old in OLD_EMPTY:
             assert old not in out
         assert f"No recordings found under {root}." in out

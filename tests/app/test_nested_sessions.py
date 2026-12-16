@@ -1,20 +1,20 @@
 """Projects whose sessions sit below group folders, and session folders that share a name.
 
 ``find_recordings`` (``moseq2_extract.recordings``) finds a project's
-recordings for the arena tool and extraction. The tests here follow what
-those steps do with what it finds:
+recordings for extraction. The tests here follow what the steps do with what
+it finds:
 
 - the notebook's Extract step, as the notebook ships it, takes every
   recording type the pipeline reads, ``.mkv`` included;
-- Extraction diagnostics and the flip notebook's preview find each recording's
+- Extraction diagnostics and the extraction preview find each recording's
   extraction in its session folder in ``aggregate_results/``, however deep the
   recording is;
 - a session is named in the notebook's lists by its folder's name, or by its
   folder's path below the project when two session folders share a name
   (``GroupA/mouse1`` and ``GroupB/mouse1``);
-- ``session_config.yaml`` is keyed by the recording's path below the project
-  (``GroupA/mouse1/depth.avi``), so each keeps its own parameters through the
-  arena tool, a local extraction and the SLURM jobs.
+- each recording's startup probe is cached under the recording's path below
+  the project (``GroupA/mouse1/depth.avi``), so each is extracted with its own
+  probe, locally and in the SLURM jobs.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 
-import moseq2_extract.steps as extract_steps
 from cells import code_cell
 from moseq2_common.project import Project
 from commands import split_command
@@ -34,12 +33,13 @@ from moseq2_app.roi.controller import InteractiveExtractionViewer
 from moseq2_common.yaml import read_yaml, write_config, write_yaml
 from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
+from extract_projects import cache_probe
 from slurm_fakes import fake_slurm, submitted_lines  # noqa: F401 -- the fixture
 
 EXTRACT_NOTEBOOK = "MoSeq2-Pipeline.ipynb"
 
 #: The Extract step's cell, numbered as ``code_cell`` counts.
-EXTRACTION_CELL = 3
+EXTRACTION_CELL = 2
 
 #: A grouped project made from the fixture recordings: where each session
 #: folder sits below the project, and the recording copied into it. The two
@@ -91,40 +91,41 @@ def set_config(root, extract=None, computing=None):
 
 
 def project_config(root, camera_type="k2", **extract):
-    """``generate_config``'s ``root/config.yaml``, naming a head/tail classifier so nothing is downloaded."""
+    """``generate_config``'s ``root/config.yaml``, with ``extract`` set in its extract section."""
     generate_config(str(root / "config.yaml"), camera_type, overwrite=True)
-    set_config(root, extract={"flip_classifier": str(root / "flip_classifier.npz"), **extract})
+    set_config(root, extract=extract)
     return root / "config.yaml"
 
 
 @pytest.fixture
 def grouped(tmp_path, raw_sessions):
-    """The ``GROUPED`` project, with a config from ``generate_config`` naming the fixture's head/tail
-    classifier."""
+    """The ``GROUPED`` project, with a config from ``generate_config``."""
     root = tmp_path / "project"
     for where, source in GROUPED.items():
         shutil.copytree(Path(raw_sessions) / source, root / where)
     generate_config(str(root / "config.yaml"), "k2", overwrite=True)
-    set_config(root, extract={"flip_classifier": str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")})
     return root
 
 
-def open_arena_tool(root):
-    from moseq2_app.roi.widget import ArenaMaskWidget
+def give_each_session_its_own_probe(root):
+    """Cache a startup probe for each ``GROUPED`` session under its recording's path below the project, each
+    with a different mouse area, the way recordings of different mice measure differently; return the area by
+    session."""
+    project = Project.at(root)
+    area = {key: 1500.0 + 100 * number for number, key in enumerate(sorted(GROUPED))}
+    for key, value in area.items():
+        cache_probe(project, f"{key}/depth.avi", area_mm2=value)
+    return area
 
-    return ArenaMaskWidget(str(root))
 
-
-def give_each_session_its_own_noise_tolerance(root):
-    """Write a ``session_config.yaml`` keyed as the arena tool keys ``GROUPED``
-    (see ``test_the_arena_tool_keeps_parameters_for_each_same_named_folder``),
-    with a different ``noise_tolerance`` (a setting the arena tool saves) for
-    each session, the way a user tuning each recording leaves them different;
-    return the noise tolerance by session."""
-    tolerance = {key: 11 + number for number, key in enumerate(sorted(GROUPED))}
-    write_yaml({f"{key}/depth.avi": {"noise_tolerance": value} for key, value in tolerance.items()},
-               str(root / "session_config.yaml"))
-    return tolerance
+@pytest.fixture
+def probes_received(monkeypatch):
+    """The mouse area of the probe each extraction was given, by recording; nothing is extracted."""
+    received = {}
+    monkeypatch.setattr("moseq2_extract.project.extract_recording",
+                        lambda project, input_file, opts, *, probe=None, **kw: received.update(
+                            {input_file: probe.area_mm2}))
+    return received
 
 
 # ------------------------------------------------------------------ the Extract step
@@ -282,69 +283,35 @@ def test_diagnostics_compares_every_extraction_in_a_grouped_project(tmp_path, ex
 # ------------------------------------------------------------ session folders sharing a name
 
 
-def test_the_arena_tool_keeps_parameters_for_each_same_named_folder(grouped):
-    """The arena tool keys each recording by its path below the project, ``mouse1``
-    folders included, and saving one leaves the others unsaved."""
-    from widgets import buttons_of, click
-
-    widget = open_arena_tool(grouped)
-
-    assert widget.sessions == {f"{key}/depth.avi": str(grouped / key / "depth.avi") for key in GROUPED}
-
-    data = widget.session_data
-    data.path = "GroupA/mouse1/depth.avi"
-    data.set_config_data(data.path)
-    data.depth_range = (600, 700)
-    click(buttons_of(widget.view)["Save session parameters"])
-
-    saved = read_yaml(str(grouped / "session_config.yaml"))
-    assert list(saved) == ["GroupA/mouse1/depth.avi"]
-    assert list(saved["GroupA/mouse1/depth.avi"]["bg_roi_depth_range"]) == [600, 700]
-
-
-def test_a_local_extraction_reads_each_same_named_folders_parameters(grouped, monkeypatch):
-    received = {}
-    monkeypatch.setattr(
-        "moseq2_extract.steps.extract_wrapper",
-        lambda input_file, output_dir, config, num_frames=None, skip=False, uuid=None, record=None: received.update(
-            {input_file: config["noise_tolerance"]}
-        ),
-    )
-    tolerance = give_each_session_its_own_noise_tolerance(grouped)
+def test_a_local_extraction_gives_each_same_named_folder_its_own_probe(grouped, probes_received):
+    area = give_each_session_its_own_probe(grouped)
     set_config(grouped, extract={"extensions": [".avi"]}, computing={"cluster_type": "local"})
 
     extract(Project.at(grouped))
 
-    assert received == {str(grouped / key / "depth.avi"): tolerance[key] for key in GROUPED}
+    assert probes_received == {str(grouped / key / "depth.avi"): area[key] for key in GROUPED}
 
 
-def test_slurm_jobs_read_each_same_named_folders_parameters(grouped, monkeypatch, fake_slurm):
-    """The SLURM path writes each session's parameters into its own job settings
-    file in its session folder, and each job (``moseq2 run-job``) extracts with that file."""
+def test_slurm_jobs_give_each_same_named_folder_its_own_probe(grouped, probes_received, fake_slurm):
+    """The SLURM path writes each session's job settings file in its own session folder, and each job
+    (``moseq2 run-job``) extracts with its own recording's cached probe."""
+    from click.testing import CliRunner
+
+    from moseq2_app.cli import cli
+
     fake_slurm.hold()
-    received = {}
-    monkeypatch.setattr(
-        extract_steps,
-        "extract_wrapper",
-        lambda input_file, output_dir, config, num_frames=None, skip=False, uuid=None, record=None: received.update(
-            {input_file: config["noise_tolerance"]}
-        ),
-    )
-    tolerance = give_each_session_its_own_noise_tolerance(grouped)
+    area = give_each_session_its_own_probe(grouped)
     set_config(grouped, extract={"extensions": [".avi"]}, computing={"cluster_type": "slurm"})
 
     extract(Project.at(grouped))
 
-    assert received == {}, "a job ran before its sbatch line was"
+    assert probes_received == {}, "a job ran before its sbatch line was"
     for key in GROUPED:
-        assert read_yaml(str(job_settings_file(session_folder(grouped, key), "extract")))["extract"]["noise_tolerance"] == tolerance[key], key
+        job = read_yaml(str(job_settings_file(session_folder(grouped, key), "extract")))
+        assert job["job"]["recording"] == f"{key}/depth.avi", key
     for line in submitted_lines(Project.at(grouped)):
         words = split_command(line)
         job = split_command(words[words.index("--wrap") + 1].split(";", 1)[0])
-        from click.testing import CliRunner
-
-        from moseq2_app.cli import cli
-
         result = CliRunner().invoke(cli, job[job.index("run-job"):], prog_name="moseq2", catch_exceptions=False)
         assert result.exit_code == 0, result.output
-    assert received == {str(grouped / key / "depth.avi"): tolerance[key] for key in GROUPED}
+    assert probes_received == {str(grouped / key / "depth.avi"): area[key] for key in GROUPED}

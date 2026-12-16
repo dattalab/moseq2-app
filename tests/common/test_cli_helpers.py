@@ -43,7 +43,7 @@ def test_helper_lives_in_moseq2_common_options(name):
 
 def test_the_command_modules_are_read():
     names = {f"{path.parent.name}/{path.name}" for path in command_sources()}
-    assert {"moseq2_app/cli.py", "commands/extract.py", "commands/pca.py", "commands/arena.py",
+    assert {"moseq2_app/cli.py", "commands/extract.py", "commands/pca.py",
             "commands/setup.py", "commands/diagnostics.py", "commands/model.py", "commands/groups.py",
             "commands/analysis.py", "commands/status.py", "commands/records.py"} <= names
 

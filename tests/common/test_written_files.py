@@ -72,12 +72,6 @@ def test_generated_config_is_written_one_setting_per_line(tmp_path, camera_type)
     assert_written_as_a_config(config, tmp_path)
 
 
-def test_session_config_is_written_as_before(arena, tmp_path):
-    assert_written_as_before(arena, tmp_path)
-
-
-
-
 def test_bookkeeping_file_is_written_as_the_other_files_are(bookkeeping_as_aggregated, aggregated, model,
                                                             tmp_path):
     assert_written_as_before(bookkeeping_as_aggregated, tmp_path)

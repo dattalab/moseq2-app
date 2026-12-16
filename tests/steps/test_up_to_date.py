@@ -170,8 +170,9 @@ def test_scores_and_changepoints_run_again_puts_fit_model_out_of_date(chain):
 
 
 def test_an_extraction_setting_changed_puts_extract_out_of_date_and_train_pca_asks(chain):
-    set_section(chain, "extract", {"min_height": 12})
-    reason = "the extraction settings changed since all 3 recordings were extracted: `extract.min_height` 10 → 12"
+    set_section(chain, "extract", {"frame_trim": [2, 0]})
+    reason = ("the extraction settings changed since all 3 recordings were extracted: `extract.frame_trim` [0, 0] → "
+              "[2, 0]")
     _check(_rows(chain), {
         "extract": ("stale", "3 to redo.", None),
         "train-pca": ("stale", f"Out of date: {reason}.", f"Extract is out of date: {reason}."),
@@ -418,22 +419,13 @@ def test_a_step_never_run_leaves_the_steps_after_it_waiting(tmp_path):
 
 
 def test_settings_that_say_where_or_how_fast_a_step_runs_change_nothing(chain):
-    """The computing blocks, the PCA's pieces, and the extraction settings that change no extraction: the check
-    movie, and what happens to a ``.dat`` recording afterwards."""
+    """The computing blocks, the PCA's pieces, and the extraction settings that change no extraction: what happens
+    to a ``.dat`` recording afterwards."""
     for step in ("extract", "train-pca", "scores-and-changepoints", "fit-model"):
         set_computing(chain, step, cores=2)
     set_section(chain, "pca", {"chunk_size": 1234, "dask_port": "8788", "local_processes": True})
-    set_section(chain, "extract", {"write_movie": False, "compress": True, "compress_chunk_size": 1000,
-                                   "delete": True})
+    set_section(chain, "extract", {"compress": True, "compress_chunk_size": 1000})
     _check(_rows(chain), UP_TO_DATE)
-
-
-def test_the_size_of_the_chunks_extracted_at_a_time_puts_extract_out_of_date(chain):
-    """Extraction filters each chunk on its own, so another chunk size can change the frames at chunk edges."""
-    set_section(chain, "extract", {"chunk_size": 1000})
-    reason = "the extraction settings changed since all 3 recordings were extracted: `extract.chunk_size` 3000 → 1000"
-    _check(_rows(chain), {"extract": ("stale", "3 to redo.", None),
-                          "train-pca": ("stale", f"Out of date: {reason}.", f"Extract is out of date: {reason}.")})
 
 
 def test_going_ahead_never_reads_up_to_date(chain):
@@ -638,7 +630,7 @@ def test_extract_running_here_counts_what_it_has_to_do_in_progress(chain):
     whose cluster job runs does."""
     from moseq2_app.status import step_status
 
-    set_section(chain, "extract", {"min_height": 12})
+    set_section(chain, "extract", {"frame_trim": [2, 0]})
     assert step_status(chain, "extract").text == "3 to redo."
     with step_lock(chain, "extract", where="script"):
         found = step_status(chain, "extract")
@@ -657,7 +649,7 @@ def compared(tmp_path, extracted):
 
     root = tmp_path / "project"
     root.mkdir()
-    for name in ("config.yaml", "session_config.yaml", "moseq2-project.yaml"):
+    for name in ("config.yaml", "moseq2-project.yaml"):
         if (Path(extracted) / name).exists():
             shutil.copy2(Path(extracted) / name, root / name)
     shutil.copytree(Path(extracted) / "aggregate_results", root / "aggregate_results")

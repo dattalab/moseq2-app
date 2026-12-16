@@ -579,17 +579,17 @@ class ClipStopped(Exception):
 
 def _heights(h5: Path) -> tuple[float, float]:
     """The heights above the floor, in mm, that the extraction's movie colours with its first colour and its last:
-    ``min_height`` and ``max_height`` as the extraction's record holds them, else their defaults."""
+    ``movie_heights_mm`` as the extraction's record holds it, else extraction's
+    (``moseq2_extract.depth.output.MOVIE_HEIGHTS_MM``)."""
     from moseq2_common.records import read_record
 
     try:
-        options = read_record(h5)["options"]
-        return float(options["min_height"]), float(options["max_height"])
-    except Exception:  # noqa: BLE001 -- an extraction without a readable record was coloured by the defaults
-        from moseq2_extract.options import ExtractOptions
+        low, high = read_record(h5)["options"]["movie_heights_mm"]
+        return float(low), float(high)
+    except Exception:  # noqa: BLE001 -- an extraction without a readable record was coloured as extraction colours
+        from moseq2_extract.depth.output import MOVIE_HEIGHTS_MM
 
-        defaults = ExtractOptions.resolve({})
-        return float(defaults.min_height), float(defaults.max_height)
+        return float(MOVIE_HEIGHTS_MM[0]), float(MOVIE_HEIGHTS_MM[1])
 
 
 def _colours() -> np.ndarray:

@@ -302,8 +302,12 @@ def _frame_size_rows(shapes):
     return [f'{_frame_size(shape):<{width}}  {uuid}  {h5}' for shape, uuid, h5 in sorted(shapes)]
 
 
-#: Where an extraction's crop_size comes from, as the frame-size messages say it.
-CROP_SIZE_SOURCES = 'crop_size in config.yaml, or --crop-size on the command line'
+#: Where frames of another size come from, as the frame-size messages say it. Every extraction this version
+#: writes is cut at the same size, so another size means an extraction written by an earlier version.
+OTHER_SIZE_CAUSE = ('Every extraction this version of MoSeq2 writes has frames of the same size, so frames of '
+                    'another size come from extractions written by an earlier version, which let the crop size be '
+                    'set.')
+EXTRACT_AGAIN = "`moseq2 extract`, or the notebook's Extract step"
 
 
 class FrameCountError(StepInputError, ValueError):
@@ -344,8 +348,8 @@ def check_frame_shapes(h5s, dicts, h5_path='/frames'):
     """
     Stop before PCA when the sessions' frames are not all the same size. Every
     session's frames go into one matrix whose columns are a frame's pixels, so
-    frames of different sizes (extractions made with different crop_size
-    settings) cannot share one set of components.
+    frames of different sizes (extractions written by an earlier version,
+    which let the crop size be set) cannot share one set of components.
 
     Args:
     h5s (list): paths to the sessions' extracted h5 files.
@@ -359,9 +363,9 @@ def check_frame_shapes(h5s, dicts, h5_path='/frames'):
 
     raise FrameSizeError(
         f'The extracted sessions do not all have the same frame size, so they cannot go into '
-        f'one PCA. Frames of different sizes come from extracting with different crop_size settings. Each '
-        f'session\'s frame size in pixels ({h5_path}), UUID and file are listed below.',
-        fix=f'extract every session again with one crop_size ({CROP_SIZE_SOURCES}), then run PCA again.',
+        f'one PCA. {OTHER_SIZE_CAUSE} Each session\'s frame size in pixels ({h5_path}), UUID and file are '
+        f'listed below.',
+        fix=f'extract every session again with this version ({EXTRACT_AGAIN}), then run PCA again.',
         items=_frame_size_rows(shapes), table=True,
     )
 
@@ -391,11 +395,10 @@ def check_frames_match_pca(h5s, dicts, components, pca_file, h5_path='/frames'):
         f'The PCA in {pca_file} was trained on frames of {trained}, and '
         f'{len(wrong)} session{"s" if len(wrong) != 1 else ""} '
         f'{"have" if len(wrong) != 1 else "has"} frames of another size, so '
-        f'{"they" if len(wrong) != 1 else "it"} cannot be scored with it. Frames of different sizes come from '
-        f'extracting with different crop_size settings. Each such session\'s frame size in pixels ({h5_path}), '
-        f'UUID and file are listed below.',
-        fix=f'apply a PCA trained on extractions made with the same crop_size as these sessions, or extract these '
-            f'sessions again with the crop_size the PCA was trained on ({CROP_SIZE_SOURCES}).',
+        f'{"they" if len(wrong) != 1 else "it"} cannot be scored with it. {OTHER_SIZE_CAUSE} Each such '
+        f'session\'s frame size in pixels ({h5_path}), UUID and file are listed below.',
+        fix=f'extract every session again with this version ({EXTRACT_AGAIN}), then train PCA again '
+            f"(`moseq2 train-pca`, or the notebook's Train PCA step) and apply it.",
         items=_frame_size_rows(wrong), table=True,
     )
 

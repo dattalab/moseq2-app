@@ -5,9 +5,8 @@ filter, median filter and Gaussian filter, and the ``select_strel`` that builds
 the tail filter's structuring element. PCA cleans nothing: it reads the frames
 as extraction saved them.
 
-A median filter takes only odd kernel sizes. Extraction, crowd movies and flip
-training round an even size up to the next odd one, through
-``moseq2_common.frames.odd_kernel``.
+A median filter takes only odd kernel sizes. Crowd movies round an even size up
+to the next odd one, through ``moseq2_common.frames.odd_kernel``.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ import h5py
 import numpy as np
 import pytest
 
-from fixtures import fetch_analysis_bundle, fetch_raw_sessions
+from fixtures import fetch_analysis_bundle
 from moseq2_common.frames import clean_frames, select_strel
 
 
@@ -135,74 +134,13 @@ def clean_for_a_crowd_movie(tmp_path):
     )
 
 
-def clean_for_flip_training(tmp_path):
-    import pickle
-
-    from moseq2_app.flip.train import create_training_dataset
-    from moseq2_common.frames import CleaningOptions
-
-    crowd_movie_session(tmp_path / "session.h5")
-    with open(tmp_path / "flip-training-frame-ranges.p", "wb") as f:
-        pickle.dump(({"s": str(tmp_path / "session.h5")}, {"s": [(False, slice(0, 10))]}), f)
-    create_training_dataset(
-        str(tmp_path / "flip-training-frame-ranges.p"),
-        CleaningOptions(spatial_filter_size=(4,), temporal_filter_size=(4,)),
-    )
-
-
-def clean_for_extract_file(tmp_path):
-    """The file layer's extraction on a copy of one fixture recording, with its
-    settings read from a config file as ``moseq2 standalone extract FILE
-    --config-file`` reads them, so they reach extraction as tuples. The layer
-    is called directly: under the ``moseq2`` command a warning becomes a line on
-    standard error."""
-    import shutil
-
-    from moseq2_common.options import read_settings
-    from moseq2_common.yaml import write_yaml
-    from moseq2_extract import steps
-    from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
-
-    session = tmp_path / "saline_example_0"
-    shutil.copytree(Path(fetch_raw_sessions()) / "saline_example_0", session)
-    config = tmp_path / "config.yaml"
-    write_yaml({"extract": {"spatial_filter_size": [4], "temporal_filter_size": [4]}}, str(config))
-    opts = ExtractOptions.resolve(config=read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE),
-                                  explicit={"num_frames": 20})
-    assert (opts.spatial_filter_size, opts.temporal_filter_size) == ((4,), (4,))
-    result = steps.extract(str(session / "depth.avi"), None, opts)
-    assert result.h5_file is not None and result.h5_file.is_file()
-
-
-@pytest.mark.parametrize(
-    "clean",
-    [clean_for_extract_file, clean_for_a_crowd_movie, clean_for_flip_training],
-    ids=["extract_file", "crowd_movies", "flip_training"],
-)
-def test_an_even_median_kernel_rounds_up_everywhere(clean, tmp_path, monkeypatch):
-    """Asked for a median kernel of 4, each step filters with 5, and says so.
-
-    Extraction's spatial and temporal median filters, crowd movies' spatial
-    one and flip training's spatial and temporal ones, which are extraction's
-    settings. Every size reaching OpenCV or scipy is 5.
-    """
+def test_an_even_median_kernel_rounds_up(tmp_path, monkeypatch):
+    """Asked for a median kernel of 4, crowd movies filter with 5, and say so. Every size reaching OpenCV or
+    scipy is 5."""
     kernels = recorded_median_kernels(monkeypatch)
     with pytest.warns(UserWarning, match="rounds up to 5"):
-        clean(tmp_path)
+        clean_for_a_crowd_movie(tmp_path)
     assert kernels and set(kernels) == {5}
-
-
-def test_extraction_rounds_every_kernel_and_leaves_its_settings_alone():
-    """``check_filter_sizes`` rounds each kernel of both lists, takes tuples, and
-    returns new lists rather than editing the settings it was given."""
-    from moseq2_extract.util import check_filter_sizes
-
-    given = {"spatial_filter_size": (5, 4), "temporal_filter_size": (0, 6)}
-    with pytest.warns(UserWarning, match="rounds up"):
-        checked = check_filter_sizes(given)
-    assert checked["spatial_filter_size"] == [5, 5]
-    assert checked["temporal_filter_size"] == [0, 7]
-    assert given == {"spatial_filter_size": (5, 4), "temporal_filter_size": (0, 6)}
 
 
 def test_odd_kernel_keeps_odd_sizes_and_sizes_that_turn_the_filter_off():

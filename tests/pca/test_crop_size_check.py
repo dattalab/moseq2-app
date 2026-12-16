@@ -1,10 +1,12 @@
-"""PCA stops before it starts when sessions were extracted at different crop sizes.
+"""PCA stops before it starts when sessions' frames are not all one size.
 
 Every session's frames go into one matrix whose columns are the pixels of a
-frame, so frames of different sizes cannot share one set of components.
-Without a check, mixing extractions made with different ``crop_size`` values
-fails deep in dask with "Shapes do not align" (moseq2-pca#44). The check
-names every session, its file and UUID, with its frame shape.
+frame, so frames of different sizes cannot share one set of components. Every
+extraction this version writes is one size; another size comes from an
+extraction an earlier version wrote, which let the crop size be set. Without a
+check, mixing them fails deep in dask with "Shapes do not align"
+(moseq2-pca#44). The check names every session, its file and UUID, with its
+frame shape, and says to extract again.
 """
 
 from __future__ import annotations
@@ -54,7 +56,8 @@ def test_mixed_crop_sizes_stop_before_pca(tmp_path, sessions, wrapper):
     for uuid, h5 in paths.items():
         assert uuid in message and h5 in message
     assert "80 x 80" in message and "120 x 120" in message
-    assert "crop_size" in message
+    assert "written by an earlier version" in message
+    assert "extract every session again with this version" in e.value.fix
 
 
 def test_one_crop_size_passes_the_check(tmp_path, sessions, monkeypatch):

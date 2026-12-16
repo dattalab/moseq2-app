@@ -98,11 +98,10 @@ arena and it connects through small depth steps to the animal inside.
 - ``background``: ``Background``.
 - ``arena``: ``Arena``, found in ``background.depth_mm``.
 - ``roi3d``: ``Roi3D``, built from ``background.depth_mm``.
-- ``background_mode``: ``"quantile"``, ``"plane_over_burn_in"`` or ``"plane"``.
+- ``background_mode``: ``"quantile"`` or ``"plane_over_burn_in"``.
 - ``effective_background_mm``: float32 ``(H, W)``, what heights and the floor drift are measured
   against: ``background.depth_mm``; under ``"plane_over_burn_in"`` the floor plane over
-  ``burnt_in_patch`` and the background elsewhere; under ``"plane"`` the floor plane inside the arena
-  and the background outside it.
+  ``burnt_in_patch`` and the background elsewhere.
 - ``height_background_mm``: float32 ``(H, W)``, ``effective_background_mm`` with the floor plane
   filled into pixels inside the arena where the background held no depth.
 - ``height_background_valid``: bool ``(H, W)``, where ``height_background_mm`` holds a usable depth

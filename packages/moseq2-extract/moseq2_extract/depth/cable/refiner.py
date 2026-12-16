@@ -70,8 +70,11 @@ def require_mouse_scale(probe: Probe, recording: str) -> None:
         "probe), and the project's Animals setting says the animals wear a cable or an implant. The cable repair "
         "was trained on mice and can't be used on a rat's recording.",
         title="The cable repair is for mice only",
-        fix="in Setup, set Animals to 'no cable' and run Extract again. The recording is then extracted without "
-            "the cable repair.")
+        fix="in Setup, set Animals to No cable and press Extract again. The recording is then extracted without "
+            "the cable repair.",
+        command_line_fix="run `moseq2 setup --no-cable` in the project folder, then `moseq2 extract` again (outside "
+                         "a project, `moseq2 standalone extract --no-cable`). The recording is then extracted "
+                         "without the cable repair.")
 
 
 @dataclass(frozen=True)

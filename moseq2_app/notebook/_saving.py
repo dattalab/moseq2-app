@@ -14,8 +14,7 @@ metadata. This module is a Jupyter server extension whose pre-save hook
 (``keep_text_of_step_guis``) saves each code cell holding such an output as that
 sentence alone: the marked output keeps only its text, and the cell's other
 outputs are left out, since everything else a step's cell shows needs the
-kernel too (the Arena tool's arena widget and its scripts, a progress bar a
-library drew as a widget). A reopened notebook shows the sentence until the cell
+kernel too (a progress bar a library drew as a widget). A reopened notebook shows the sentence until the cell
 runs again. The page keeps showing the live GUIs, since only the file changes.
 Cells holding no step GUI, other widgets' included, are saved as they were.
 

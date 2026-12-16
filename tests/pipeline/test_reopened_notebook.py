@@ -30,7 +30,7 @@ from moseq2_common.project import Project
 
 VIEW = "application/vnd.jupyter.widget-view+json"
 #: Each step's GUI class, as its module defines it.
-STEP_GUIS = {"setup": "SetupWidget", "arena": "ArenaFrame", "extract": "ExtractWidget",
+STEP_GUIS = {"setup": "SetupWidget", "extract": "ExtractWidget",
              "diagnostics": "DiagnosticsWidget", "pca": "TrainPCAWidget", "scores": "ScoresWidget",
              "fit": "FitWidget", "apply": "ApplyWidget", "groups": "GroupsWidget", "analysis": "AnalysisWidget"}
 
@@ -49,8 +49,8 @@ def _step_output(step: str, text: str, kind: str = "execute_result") -> dict:
 
 def _notebook() -> dict:
     """A notebook as Jupyter's page asks the server to save it after the first GUI cells ran, as the walkthrough
-    copy was: Setup; the Arena tool, whose cell also holds a progress bar a library drew as a widget and panel's
-    scripts and layout; a cell of the person's own with a widget of its own; and a markdown cell."""
+    copy was: Setup; Extract, whose cell also holds a progress bar a library drew as a widget and a plotting
+    library's scripts and layout; a cell of the person's own with a widget of its own; and a markdown cell."""
     tqdm_bar = {"output_type": "display_data", "metadata": {},
                 "data": {VIEW: _view("bar"), "text/plain": "Setting camera parameters:   0%|  | 0/20"}}
     panel_load = {"output_type": "display_data", "metadata": {},
@@ -58,7 +58,7 @@ def _notebook() -> dict:
                            "application/vnd.holoviews_load.v0+json": ""}}
     panel_layout = {"output_type": "display_data", "metadata": {"application/vnd.holoviews_exec.v0+json": {"id": "x"}},
                     "data": {"application/vnd.holoviews_exec.v0+json": "", "text/html": "<div id='x'></div>",
-                             "text/plain": "<moseq2_app.roi.widget.ArenaMaskWidget at 0x7f>"}}
+                             "text/plain": "<panel.layout.Column at 0x7f>"}}
     own_widget = {"output_type": "execute_result", "execution_count": 4, "metadata": {},
                   "data": {VIEW: _view("slider"), "text/plain": "IntSlider(value=3)"}}
     cell = lambda cell_id, source, outputs: {"cell_type": "code", "execution_count": 1, "id": cell_id,
@@ -67,8 +67,8 @@ def _notebook() -> dict:
         {"cell_type": "markdown", "id": "header", "metadata": {}, "source": "## Setup"},
         cell("setup", "from moseq2_app.notebook import setup\nsetup()",
              [_step_output("setup", "Run this cell to open Setup.")]),
-        cell("arena", "from moseq2_app.notebook import arena_tool\narena_tool()",
-             [tqdm_bar, _step_output("arena", "Run this cell to open Arena tool.", "display_data"), panel_load,
+        cell("extract", "from moseq2_app.notebook import extract\nextract()",
+             [tqdm_bar, _step_output("extract", "Run this cell to open Extract.", "display_data"), panel_load,
               panel_layout, {"output_type": "display_data", "metadata": {}, "data": {}}]),
         cell("own", "import ipywidgets\nipywidgets.IntSlider(3)", [own_widget]),
     ]}
@@ -107,13 +107,13 @@ def test_saving_keeps_each_step_cell_as_its_sentence_alone():
 
     keep_text_of_step_guis(model=model, path="MoSeq2-Pipeline.ipynb")
 
-    markdown, setup, arena, own = model["content"]["cells"]
+    markdown, setup, extract, own = model["content"]["cells"]
     assert setup["outputs"] == [{"output_type": "execute_result", "execution_count": 1,
                                  "metadata": {SAVED_MARK: {"step": "setup"}},
                                  "data": {"text/plain": "Run this cell to open Setup.",
                                           "text/markdown": "_Run this cell to open Setup._"}}]
-    assert [output["data"] for output in arena["outputs"]] == [
-        {"text/plain": "Run this cell to open Arena tool.", "text/markdown": "_Run this cell to open Arena tool._"}]
+    assert [output["data"] for output in extract["outputs"]] == [
+        {"text/plain": "Run this cell to open Extract.", "text/markdown": "_Run this cell to open Extract._"}]
     assert own == _notebook()["cells"][3]  # a widget of the person's own is saved as it was
     assert markdown == _notebook()["cells"][0]
 

@@ -50,6 +50,7 @@ def _computing(project, **values):
 
 def test_moseq2_extract_lists_every_session_then_extracts(tmp_path, raw_sessions, monkeypatch):
     project = small_project(tmp_path / "project", raw_sessions, TWO)
+    monkeypatch.setattr("moseq2_extract.project.measure_probes", lambda project, **kwargs: {})
     seen = []
 
     def extract_recording(project_, input_file, opts, **kwargs):
@@ -68,28 +69,27 @@ def test_moseq2_extract_lists_every_session_then_extracts(tmp_path, raw_sessions
 
 def test_typed_settings_are_saved_before_the_run(tmp_path, raw_sessions, monkeypatch):
     project = small_project(tmp_path / "project", raw_sessions, TWO)
+    monkeypatch.setattr("moseq2_extract.project.measure_probes", lambda project, **kwargs: {})
     at_run = []
     monkeypatch.setattr("moseq2_extract.project.extract_recording",
                         lambda project_, input_file, opts, **kwargs: at_run.append((input_file, opts)))
 
-    assert _run(["extract", "--crop-size", "100", "100"], project.folder).exit_code == 0
-    assert read_yaml(str(project.config_file))["extract"]["crop_size"] == [100, 100]
-    assert {opts.crop_size for _, opts in at_run} == {(100, 100)}
+    assert _run(["extract", "--frame-trim", "5", "6"], project.folder).exit_code == 0
+    assert read_yaml(str(project.config_file))["extract"]["frame_trim"] == [5, 6]
+    assert {opts.frame_trim for _, opts in at_run} == {(5, 6)}
 
     at_run.clear()
-    result = _run(["extract", "--spatial-filter-size", "5", "saline_example_0/depth.avi"], project.folder)
+    result = _run(["extract", "--cable", "saline_example_0/depth.avi"], project.folder)
     assert result.exit_code == 0, result.output
-    assert read_yaml(str(project.session_config_file)) == {"saline_example_0/depth.avi": {"spatial_filter_size": [5]}}
-    assert read_yaml(str(project.config_file))["extract"]["spatial_filter_size"] == [3]
-    assert [(Path(f).parent.name, opts.spatial_filter_size) for f, opts in at_run] == [("saline_example_0", (5,))]
+    assert read_yaml(str(project.config_file))["tethered"] is True
+    assert [(Path(f).parent.name, opts.tethered) for f, opts in at_run] == [("saline_example_0", True)]
 
 
 def test_standalone_extract_takes_a_list_and_reads_no_project_file(tmp_path, raw_sessions):
     folder = tmp_path / "project"
     for name in TWO:
         shutil.copytree(Path(raw_sessions) / name, folder / name)
-    trap = trap_project(folder, entries={f"{name}/depth.avi": {"noise_tolerance": 99} for name in TWO},
-                        sessions={f"{name}/depth.avi": f"elsewhere/{name}" for name in TWO})
+    trap = trap_project(folder, sessions={f"{name}/depth.avi": f"elsewhere/{name}" for name in TWO})
 
     result = _run(["standalone", "extract", *(f"{name}/depth.avi" for name in TWO), "--num-frames", "30"], folder)
 
@@ -99,7 +99,7 @@ def test_standalone_extract_takes_a_list_and_reads_no_project_file(tmp_path, raw
         h5 = folder / name / "proc" / "results.h5"
         record = read_record(h5)
         assert record["project"] is None
-        assert record["options"]["noise_tolerance"] == 30
+        assert (record["options"]["num_frames"], record["options"]["frame_trim"]) == (30, [0, 0])
     assert not (folder / "aggregate_results").exists() and not (folder / "elsewhere").exists()
 
 
@@ -226,7 +226,10 @@ def _jobs(tmp_path, raw_sessions, fake_slurm):
 
 
 def test_cluster_jobs_ask_for_4_cpus_and_run_with_4_threads(tmp_path, raw_sessions, fake_slurm):
+    from moseq2_extract.project import project_crop
+
     project, result = _jobs(tmp_path, raw_sessions, fake_slurm)
+    crop = project_crop(project)
 
     lines = submitted_lines(project)
     assert len(lines) == 2
@@ -239,8 +242,8 @@ def test_cluster_jobs_ask_for_4_cpus_and_run_with_4_threads(tmp_path, raw_sessio
         assert "threads" not in job["extract"] and "compress_threads" not in job["extract"]
         assert job["job"] == {"project": str(Path(project.folder).absolute()), "session": f"{name}/depth.avi",
                               "uuid": load(project).sessions[f"{name}/depth.avi"].uuid,
-                              "recording": f"{name}/depth.avi", "cpus": 4}
-        assert job["extract"]["flip_classifier"] == str(Path(project.folder) / "flip_classifier_k2_c57_10to13weeks.npz")
+                              "recording": f"{name}/depth.avi", "cpus": 4,
+                              "pixel_size_mm": crop.pixel_size_mm, "crop_size_px": crop.crop_size_px}
     assert "Submitted 2 jobs (1001 to 1002)." in result.stderr
     assert not list(Path(project.folder).rglob("results.h5"))
 

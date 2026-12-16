@@ -41,7 +41,7 @@ import h5py
 import pytest
 from click.testing import CliRunner
 
-from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_common.yaml import read_yaml
 
 RECORDING = "saline_example_0"
 KEY = f"{RECORDING}/depth.avi"
@@ -76,17 +76,10 @@ def moseq2_cli():
 
 
 def extracted_project(root, raw_sessions):
-    """A project holding one recording, extracted (30 frames) with ``moseq2 extract``, its config naming a copy
-    of the fixture's head/tail classifier in the project folder, as a downloaded one would be, so nothing is
-    downloaded."""
+    """A project holding one recording, extracted (30 frames) with ``moseq2 extract``."""
     root.mkdir(parents=True)
     shutil.copytree(raw_sessions / RECORDING, root / RECORDING)
-    classifier = "flip_classifier_k2_c57_10to13weeks.npz"
-    shutil.copy(raw_sessions / classifier, root / classifier)
     ok(moseq2_cli(), "setup", cwd=root)
-    config = read_yaml(str(root / "config.yaml"))
-    config["extract"]["flip_classifier"] = str(root / classifier)
-    write_yaml(config, str(root / "config.yaml"))
     ok(moseq2_cli(), "extract", "--num-frames", 30, cwd=root)
     return root
 
@@ -107,22 +100,24 @@ def project(tmp_path_factory, raw_sessions):
 # ------------------------------------------------------------ the extraction record
 
 
-def test_the_extraction_record_holds_the_detected_depth_range(project):
-    """The record holds the options extraction ran with after its detections: the depth range found from
-    the background (not config.yaml's), the camera told from the recording and the floor depth measured.
-    The session's folder holds no results.yaml and the ``.h5`` no ``metadata/extraction/parameters``."""
+def test_the_extraction_record_holds_what_it_measured(project):
+    """The record holds the options extraction ran with and what it measured or settled: the animal's probe,
+    the lens it read the recording with, the crop the frames are cut at, the networks it ran on and the frames
+    it covered. The session's folder holds no results.yaml and the ``.h5`` no
+    ``metadata/extraction/parameters``."""
     from moseq2_common.records import read_record
+    from moseq2_extract.depth.run import model_fingerprints
 
     h5 = session_h5(project)
-    configured = read_yaml(str(project / "config.yaml"))["extract"]
     record = read_record(h5)
 
     options = record["options"]
-    assert options["manual_set_depth_range"] is False
-    assert list(options["bg_roi_depth_range"]) != list(configured["bg_roi_depth_range"])
-    low, high = options["bg_roi_depth_range"]
-    assert low < options["true_depth"] < high
-    assert options["camera_type"] == "kinect"
+    assert (options["num_frames"], options["tethered"]) == (30, False)
+    assert options["probe"]["pixel_size_mm"] > 0 and options["probe"]["found_fraction"] > 0.5
+    assert options["intrinsics_source"] and not options["intrinsics_source"].startswith("unknown")
+    assert options["pixel_size_mm"] > 0 and options["crop_size_px"] == 80
+    assert options["models"] == model_fingerprints(False)
+    assert (options["first_frame"], options["last_frame"]) == (0, 30)
     assert record["step"] == "extract"
     assert record["front_end"] == "cli"
     with h5py.File(h5, "r") as f:
@@ -135,30 +130,28 @@ def test_the_extraction_record_holds_the_detected_depth_range(project):
 
 
 def test_an_interrupted_step_leaves_the_previous_output_and_bookkeeping(tmp_path, raw_sessions, monkeypatch):
-    """An extraction stopped partway through writing its frames (Ctrl-C) leaves the session's previous
-    ``.h5`` with its record, its preview movie and moseq2-project.yaml byte for byte, and nothing under the
-    ``.h5``'s final name. (1.5.0's record was ``results.yaml``, rewritten when an extraction started.)"""
-    import moseq2_extract.helpers.wrappers as wrappers
+    """An extraction stopped partway through (Ctrl-C, here once its pass over the frames is done and before its
+    frames are written) leaves the session's previous ``.h5`` with its record, its movie, its contact sheet and
+    moseq2-project.yaml byte for byte, and nothing under a temporary name. (1.5.0's record was
+    ``results.yaml``, rewritten when an extraction started.)"""
+    import moseq2_extract.depth.run as depth_run
 
     root = extracted_project(tmp_path / "project", raw_sessions)
     h5 = session_h5(root)
-    kept = [h5, h5.with_suffix(".mp4"), h5.with_suffix(".yaml"), root / "moseq2-project.yaml"]
-    kept = {path: path.read_bytes() for path in kept if path.exists()}
-
-    real = wrappers.process_extract_batches
+    kept = [h5, h5.with_suffix(".mp4"), h5.with_name("results_qc.png"), root / "moseq2-project.yaml"]
+    kept = {path: path.read_bytes() for path in kept}
+    folder = sorted(p.name for p in h5.parent.iterdir())
 
     def stopped(*args, **kwargs):
-        kwargs["frame_batches"] = kwargs["frame_batches"][:1]
-        real(*args, **kwargs)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(wrappers, "process_extract_batches", stopped)
-    result = invoke(moseq2_cli(), "extract", KEY, cwd=root)
+    monkeypatch.setattr(depth_run, "trajectory", stopped)
+    result = invoke(moseq2_cli(), "extract", KEY, "--frame-trim", 5, 5, cwd=root)
     assert result.exit_code != 0
 
     for path, data in kept.items():
         assert path.read_bytes() == data, f"{path} changed"
-    assert [p.name for p in h5.parent.glob("*.h5")] == ["results.h5"]
+    assert sorted(p.name for p in h5.parent.iterdir()) == folder
 
 
 def test_no_record_field_names_the_user_or_the_machine(project):

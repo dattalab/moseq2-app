@@ -26,7 +26,7 @@ import h5py
 import numpy as np
 import pytest
 
-from test_05_arena_mask import RECORDINGS
+from test_06_extract import RECORDINGS
 from test_15_scores import uuids
 
 FRAMES = 600

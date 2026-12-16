@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from dask.distributed import Client
 
-from moseq2_extract.util import load_timestamps
+from moseq2_extract.depth.timestamps import parse
 from moseq2_pca.pca.util import apply_pca_dask
 from moseq2_pca.util import get_changepoints, insert_nans
 
@@ -76,7 +76,7 @@ def test_one_frame_dropped_from_kinect_spacing():
     ["amphetamine_example_0", "amphetamine_example_1", "saline_example_0", "saline_example_1"],
 )
 def test_the_fixture_recordings_have_no_dropped_frames(raw_sessions, recording):
-    timestamps = load_timestamps(str(Path(raw_sessions) / recording / "depth_ts.txt")) / 1000
+    timestamps = parse(Path(raw_sessions) / recording / "depth_ts.txt") / 1000
     rows, _ = empty_rows(timestamps)
     assert len(rows) == 0
 

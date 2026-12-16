@@ -7,20 +7,19 @@ Setup writes a project's ``config.yaml`` with ``moseq2_extract.project.generate_
 It does not write a template. It writes every setting each stage's options
 classes declare, at its declared default, into that stage's section
 (``extract``, ``pca``, ``model``, ``analysis``), with ``camera_type`` and
-``animals`` at the top, so the contents of a user's config are a function of
+``tethered`` at the top, so the contents of a user's config are a function of
 those declarations.
 
 The full-config baseline below is therefore the alarm for that whole class of
 problem. A change to any default turns it red on purpose.
 
-Generating the config is the one place the camera's preset is chosen.
+Generating the config is the one place the camera is chosen.
 ``'azure'`` (an Azure Kinect or an Orbbec Femto) writes ``camera_type: azure``
-and that camera's depth range, filters and crop in ``extract``, and leaves
-``pca`` at its defaults, the same as ``moseq2 setup --camera-type azure`` in a
-new folder; ``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, so extraction
-tells the camera from the file, and ``'auto'`` takes ``'azure'`` when every
-recording is an ``.mkv``. Later steps read the key, and no notebook cell sets
-it. Setup never replaces an existing ``config.yaml``: it saves its own settings
+and nothing else differs, the same as ``moseq2 setup --camera-type azure`` in a
+new folder; ``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, and
+``'auto'`` takes ``'azure'`` when every recording is an ``.mkv``. Extraction
+reads each recording's lens from the recording itself, whichever is chosen.
+Later steps read the key, and no notebook cell sets it. Setup never replaces an existing ``config.yaml``: it saves its own settings
 into it. ``moseq2 standalone generate-config`` writes a fresh file wherever it
 is told.
 """
@@ -41,10 +40,6 @@ from cells import NOTEBOOKS
 
 #: The only settings `camera_type='azure'` changes, by (section, key); None for the top level.
 AZURE_OVERRIDES = {
-    ("extract", "bg_roi_depth_range"): [550, 650],
-    ("extract", "spatial_filter_size"): [5],
-    ("extract", "tail_filter_size"): [15, 15],
-    ("extract", "crop_size"): [120, 120],
     (None, "camera_type"): "azure",
 }
 
@@ -157,8 +152,8 @@ def test_setup_keeps_an_existing_config_as_it_is(tmp_path):
     set_up(tmp_path)
     assert path.read_text() == "extract:\n  edited_by_hand: true\n"
 
-    set_up(tmp_path, settings={"animals": "fiber"})
-    assert plain(read_yaml(str(path))) == {"extract": {"edited_by_hand": True}, "animals": "fiber"}
+    set_up(tmp_path, settings={"tethered": True})
+    assert plain(read_yaml(str(path))) == {"extract": {"edited_by_hand": True}, "tethered": True}
 
 
 def test_standalone_generate_config_replaces_the_file(tmp_path):
@@ -180,4 +175,4 @@ def test_standalone_generate_config_replaces_the_file(tmp_path):
     assert result.stderr == "Wrote config.yaml.\n"
     rewritten = plain(read_yaml(str(path)))
     assert "edited_by_hand" not in rewritten["extract"]
-    assert rewritten["extract"]["bg_roi_depth_range"] == [650, 750]
+    assert rewritten["extract"]["frame_trim"] == [0, 0]

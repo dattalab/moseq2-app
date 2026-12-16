@@ -3,18 +3,17 @@
 With ``cluster_type: slurm`` in config.yaml's ``computing.extract`` block, the
 notebook's Extract step writes each recording's job settings file in its
 session folder and submits one job per recording, running ``moseq2 run-job``
-on that file, instead of extracting. Each job has to
-extract with the project's config file, and the arena tool's settings from the
-recording's entry when the session config has one. ``threads`` and
-``compress_threads`` are the CPUs the job asks for, whatever either file holds.
-A config written by Setup names no config file of its own, and
-no ``--config-file`` reaches the written lines.
+on that file, instead of extracting. Each job has to extract with the project's
+config file. ``threads`` and ``compress_threads`` are the CPUs the job asks for,
+whatever the file holds. A config written by Setup names no config file of its
+own, and no ``--config-file`` reaches the written lines.
 
 The jobs go to the stand-ins in ``tests/fake_slurm``, which hold them in the
 queue, and nothing is extracted while they are submitted: each submitted job's
 command, from its submission record, is then run through ``moseq2 run-job``
-with ``extract_wrapper`` recorded, so what is checked is what the job would
-extract with.
+with the extraction of one recording (``moseq2_extract.depth.run.extract``)
+recorded, so what is checked is what the job would extract with. The
+recording's startup probe is cached, so nothing is measured.
 
 ``split_command`` (``tests/commands.py``) splits a command line written with a
 platform's paths back into its arguments.
@@ -23,23 +22,21 @@ platform's paths back into its arguments.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.steps as extract_steps
 from commands import split_command
+from extract_projects import cache_probe
 from moseq2_app.cli import cli
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_extract.depth import run as depth_run
 from moseq2_extract.project import set_up
 from slurm_fakes import fake_slurm, job_file_of, submitted_lines  # noqa: F401 -- the fixture
 
 SESSION = "session_1"
-#: The fixture's head/tail classifier, so the project's extraction downloads nothing.
-CLASSIFIER = "flip_classifier_k2_c57_10to13weeks.npz"
 #: The CPUs, and so the threads, each cluster job asks for.
 JOB_CPUS = 4
 
@@ -51,38 +48,39 @@ def run(group, *args):
 
 
 @pytest.fixture
-def project(tmp_path, raw_sessions):
-    """One recording and a config from Setup, set to SLURM, naming the fixture's head/tail
-    classifier, and with values changed from their defaults."""
+def project(tmp_path):
+    """One recording, its probe cached, and a config from Setup, set to SLURM and with values changed from their
+    defaults."""
     session = tmp_path / SESSION
     session.mkdir()
     (session / "depth.avi").write_bytes(b"\0")  # a placeholder: the work functions are stubbed, and an empty input stops a step
     (session / "metadata.json").write_text("{}")
-    shutil.copy(Path(raw_sessions) / CLASSIFIER, tmp_path / CLASSIFIER)
 
     config = tmp_path / "config.yaml"
     set_up(tmp_path)
     data = read_yaml(str(config))
     # paths are not settings: config.yaml names no config file of its own
     assert "config_file" not in data["extract"]
-    data["extract"].update(compress_threads=20, crop_size=[90, 90], flip_classifier=str(tmp_path / CLASSIFIER))
+    data["extract"].update(compress_threads=20, frame_trim=[4, 6])
     # a placeholder recording has no length to measure a job's time from
     data["computing"]["extract"].update(cluster_type="slurm", wall_time="1:00:00")
     write_yaml(data, str(config))
+    cache_probe(Project.at(tmp_path), f"{SESSION}/depth.avi")
     return tmp_path, config
 
 
 @pytest.fixture
 def jobs(monkeypatch, fake_slurm):
     """Run the notebook's Extract step on SLURM, which submits the jobs and extracts nothing, then run each
-    submitted job through ``moseq2 run-job``; the submitted lines and the config each job received."""
+    submitted job through ``moseq2 run-job``; the submitted lines and the options each job extracted with."""
     fake_slurm.hold()
     received = []
-    monkeypatch.setattr(
-        extract_steps,
-        "extract_wrapper",
-        lambda f, out, config, num_frames=None, skip=False, uuid=None, record=None: received.append(config),
-    )
+
+    def record(path, folder, options, **kwargs):
+        received.append(options)
+        return Path(folder) / "results.h5"
+
+    monkeypatch.setattr(depth_run, "extract", record)
 
     def go(root, config):
         from moseq2_app.notebook import extract
@@ -111,41 +109,9 @@ def test_notebook_slurm_jobs_read_the_config_file(project, jobs):
 
     assert len(commands) == 1
     assert "--config-file" not in commands[0]
-    assert len(received) == 1
-    assert received[0]["compress_threads"] == JOB_CPUS
-    assert tuple(received[0]["crop_size"]) == (90, 90)
-
-
-def test_notebook_slurm_jobs_read_the_session_config(project, jobs):
-    """With a session config from the arena tool, each job reads the settings
-    the tool sets from its own entry, and the others from the config file;
-    ``compress_threads`` from neither."""
-    root, config = project
-    session_config = root / "session_config.yaml"
-    write_yaml({f"{SESSION}/depth.avi": {"compress_threads": 15, "max_height": 110}}, str(session_config))
-
-    commands, received = jobs(root, config)
-
-    assert len(received) == 1
-    assert received[0]["max_height"] == 110
-    assert tuple(received[0]["crop_size"]) == (90, 90)
-    assert received[0]["compress_threads"] == JOB_CPUS
-
-
-def test_notebook_slurm_jobs_for_a_recording_missing_from_the_session_config(
-    project, jobs
-):
-    """A recording the session config has no entry for is extracted with the
-    config file's values."""
-    root, config = project
-    session_config = root / "session_config.yaml"
-    write_yaml({"another_session/depth.avi": {"crop_size": [110, 110]}}, str(session_config))
-
-    commands, received = jobs(root, config)
-
-    assert len(received) == 1
-    assert received[0]["compress_threads"] == JOB_CPUS
-    assert tuple(received[0]["crop_size"]) == (90, 90)
+    (opts,) = received
+    assert opts.compress_threads == opts.threads == JOB_CPUS
+    assert tuple(opts.frame_trim) == (4, 6)
 
 
 #: The arguments of a command line, as a Windows runner's temporary folder makes them.

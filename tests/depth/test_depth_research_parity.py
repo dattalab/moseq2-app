@@ -26,7 +26,7 @@ from moseq2_extract.depth.drift import FloorDrift
 from moseq2_extract.depth.grid import build_arena_grid
 from moseq2_extract.depth.heights import ring_kernel, segmenter_heights, working_heights
 from moseq2_extract.depth.reader import open_recording
-from moseq2_extract.depth.stage1 import build_stage1, use_floor_plane_background
+from moseq2_extract.depth.stage1 import build_stage1
 
 REFERENCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
                  "2026-12-16_extraction_integration/v5-depth-stage1")
@@ -100,9 +100,6 @@ def test_the_same_height_backgrounds(real):
     ref, _, _, _, stage1 = real
     _same(stage1.height_background_mm, ref["height_bg"])
     _same(stage1.height_background_valid, ref["height_valid"])
-    plane = use_floor_plane_background(stage1)
-    _same(plane.height_background_mm, ref["plane_height_bg"])
-    _same(plane.height_background_valid, ref["plane_height_valid"])
 
 
 @pytest.mark.parametrize("scale, key", [(1.0, "grid10"), (0.45, "grid045")])

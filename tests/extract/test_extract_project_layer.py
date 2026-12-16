@@ -1,20 +1,20 @@
-"""Extraction's project layer gives each step its project's folders, settings files and record.
+"""Extraction's project layer gives each step its project's folders, settings files, probes, crop and record.
 
 ``moseq2_extract.project`` resolves where a recording's outputs go in the
 project (its session's folder in ``aggregate_results/``) and the uuid
 ``moseq2-project.yaml`` gave the session, starts the run's record with the
 project (so its inputs are described relative to the project folder and include
-``config.yaml`` and ``session_config.yaml``), and hands both to the file layer.
-The Extract step (``extract``) is the project's alone: it extracts each
-recording with its own entry and lists every recording it plans as a session in
+``config.yaml``), and hands both to the file layer with the recording's cached
+startup probe and the project's output crop. The Extract step (``extract``) is
+the project's alone: it measures each included recording's probe the first
+time (cached under ``.moseq2/probes``), decides the project's crop from all of
+them before extracting any, and lists every recording it plans as a session in
 ``moseq2-project.yaml``, keeping the uuid an extraction already holds. Writing a
-config file stops on a 1.5.0 project. What each writes is what the step wrote
-when it took the project itself.
+config file stops on a 1.5.0 project.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -31,11 +31,10 @@ from moseq2_common.bookkeeping import Session, load
 from moseq2_common.options import read_settings
 from moseq2_common.project import OldProjectError, Project
 from moseq2_common.records import read_record
-from moseq2_common.yaml import read_yaml, write_config, write_yaml
+from moseq2_common.yaml import write_yaml
 from moseq2_extract import project as project_steps
-from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions, RoiOptions
+from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
 from moseq2_extract.recordings import session_outputs
-from moseq2_extract.session_config import recording_entry
 from reporting import CollectingReporter
 
 SESSION = "saline_example_0"
@@ -44,27 +43,9 @@ KEY = f"{SESSION}/depth.avi"
 LISTED_UUID = "5e55105-listed"
 
 
-def call(project, recording, opts, **kwargs):
-    """``find_roi`` in ``project``, through the project layer."""
-    return project_steps.find_roi(project, recording, opts, **kwargs)
-
-
 def call_extract(project, recording, opts, output_dir=None):
     """One recording's extraction in ``project``, through the project layer (``extract_recording``)."""
     return project_steps.extract_recording(project, recording, opts, output_dir=output_dir)
-
-
-#: The fixture's head/tail classifier, a copy of the published adult C57 one.
-CLASSIFIER = "flip_classifier_k2_c57_10to13weeks.npz"
-
-
-def name_classifier(project):
-    """Copy the fixture's head/tail classifier into ``project`` and name it in config.yaml, so its
-    extraction downloads nothing."""
-    shutil.copy(Path(fetch_raw_sessions()) / CLASSIFIER, project.folder / CLASSIFIER)
-    data = read_yaml(str(project.config_file))
-    data["extract"]["flip_classifier"] = str(project.folder / CLASSIFIER)
-    write_config(data, str(project.config_file))
 
 
 def call_generate_config(output_file, camera_type):
@@ -83,21 +64,20 @@ def copy_session(folder: Path, name: str = SESSION, source: str = SESSION) -> Pa
 
 @pytest.fixture
 def project(tmp_path):
-    """A project holding one fixture recording, a Kinect config.yaml, a session_config.yaml entry for the
-    recording, and a moseq2-project.yaml listing nothing yet."""
+    """A project holding one fixture recording, a Kinect config.yaml, and a moseq2-project.yaml listing nothing
+    yet."""
     folder = tmp_path / "proj"
     copy_session(folder)
     project_steps.generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
-    write_yaml({KEY: {"noise_tolerance": 25}}, str(folder / "session_config.yaml"))
     write_yaml({"sessions": {}, "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}},
                 "applied_models": []}, str(folder / "moseq2-project.yaml"))
     return Project.at(folder)
 
 
-def resolved(project, recording, cls=RoiOptions):
-    """The options the command line resolves for ``recording`` in ``project``."""
-    return cls.resolve(config=read_settings(project.config_file, cls, stage_classes=EXTRACT_STAGE),
-                       entry=recording_entry(project, str(recording)))
+def resolved(project):
+    """The extraction options ``project`` resolves."""
+    return ExtractOptions.resolve(config=read_settings(project.config_file, ExtractOptions,
+                                                       stage_classes=EXTRACT_STAGE))
 
 
 def list_session(project, key=KEY, uuid=LISTED_UUID):
@@ -114,50 +94,10 @@ def h5_uuid(h5_file) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
-def test_find_roi_in_a_project_writes_into_the_session_folder_and_records_the_project(project, monkeypatch):
-    recording = project.folder / KEY
-    opts = resolved(project, recording)
-    assert opts.noise_tolerance == 25
-    config_bytes = project.config_file.read_bytes()
-    bookkeeping_bytes = project.bookkeeping_file.read_bytes()
-    monkeypatch.chdir(project.folder)
-
-    result = call(project, str(recording), opts)
-
-    folder = session_outputs(project, KEY).folder
-    assert folder == project.folder / "aggregate_results" / SESSION
-    assert result.roi_files == [folder / "roi_00.tiff"]
-    assert not (recording.parent / "proc").exists()
-    record = read_record(folder / "roi_00.tiff")
-    assert record["project"] == str(project.folder.resolve())
-    assert [item["path"] for item in record["inputs"]] == [
-        str(recording), str(project.config_file), str(project.session_config_file)]
-    assert [item["relative_path"] for item in record["inputs"]] == [KEY, "config.yaml", "session_config.yaml"]
-    assert record["options"]["noise_tolerance"] == 25
-    assert "bg_roi_depth_range" in record["options"]
-    assert project.config_file.read_bytes() == config_bytes
-    assert project.bookkeeping_file.read_bytes() == bookkeeping_bytes
-
-
-def test_find_roi_resolves_the_recording_against_the_project_folder(project, tmp_path, monkeypatch):
-    """With the working folder elsewhere, a recording named by its path in the project (its session key)
-    reaches the file layer as its full path in the project, and the images go into its session folder."""
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-
-    result = call(project, KEY, resolved(project, project.folder / KEY))
-
-    folder = session_outputs(project, KEY).folder
-    assert result.roi_files == [folder / "roi_00.tiff"]
-    assert read_record(folder / "roi_00.tiff")["inputs"][0]["path"] == str(project.folder / KEY)
-    assert list(elsewhere.iterdir()) == []
-
-
 def test_extract_in_a_project_keeps_the_listed_uuid_and_records_the_project(project, monkeypatch):
     list_session(project)
     recording = project.folder / KEY
-    opts = replace(resolved(project, recording, ExtractOptions), num_frames=20)
+    opts = replace(resolved(project), num_frames=20)
     config_bytes = project.config_file.read_bytes()
     bookkeeping_bytes = project.bookkeeping_file.read_bytes()
     monkeypatch.chdir(project.folder)
@@ -169,11 +109,10 @@ def test_extract_in_a_project_keeps_the_listed_uuid_and_records_the_project(proj
     assert h5_uuid(result.h5_file) == LISTED_UUID
     record = read_record(result.h5_file)
     assert record["project"] == str(project.folder.resolve())
-    assert [item["path"] for item in record["inputs"][:2]] == [str(project.config_file),
-                                                               str(project.session_config_file)]
-    assert [item["relative_path"] for item in record["inputs"][:2]] == ["config.yaml", "session_config.yaml"]
+    assert record["inputs"][0]["path"] == str(project.config_file)
+    assert record["inputs"][0]["relative_path"] == "config.yaml"
     assert KEY in [item["relative_path"] for item in record["inputs"]]
-    assert record["options"]["noise_tolerance"] == 25
+    assert record["options"]["num_frames"] == 20
     assert not (recording.parent / "proc").exists()
     assert project.config_file.read_bytes() == config_bytes
     assert project.bookkeeping_file.read_bytes() == bookkeeping_bytes
@@ -184,7 +123,7 @@ def test_extract_with_a_typed_output_dir_in_a_project_keeps_the_uuid_and_record(
     session, with its listed uuid and the project's record."""
     list_session(project)
     recording = project.folder / KEY
-    opts = replace(resolved(project, recording, ExtractOptions), num_frames=20)
+    opts = replace(resolved(project), num_frames=20)
     monkeypatch.chdir(project.folder)
 
     result = call_extract(project, str(recording), opts, output_dir="proc_typed")
@@ -193,7 +132,7 @@ def test_extract_with_a_typed_output_dir_in_a_project_keeps_the_uuid_and_record(
     assert h5_uuid(result.h5_file) == LISTED_UUID
     record = read_record(result.h5_file)
     assert record["project"] == str(project.folder.resolve())
-    assert [item["relative_path"] for item in record["inputs"][:2]] == ["config.yaml", "session_config.yaml"]
+    assert record["inputs"][0]["relative_path"] == "config.yaml"
     assert not (project.folder / "aggregate_results").exists()
 
 
@@ -201,7 +140,6 @@ def test_moseq2_extract_from_the_project_folder_writes_into_the_session_folder(p
     """``moseq2 extract session/depth.avi`` from the project folder takes the project from the working folder
     as an absolute path, so the outputs go into the session folder in the project's ``aggregate_results/``,
     not one joined under the recording's folder (dattalab/moseq2-app#518)."""
-    name_classifier(project)
     monkeypatch.chdir(project.folder)
     result = CliRunner().invoke(cli, ["extract", KEY, "--num-frames", "20"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
@@ -212,28 +150,38 @@ def test_moseq2_extract_from_the_project_folder_writes_into_the_session_folder(p
     assert not (project.folder / SESSION / "aggregate_results").exists()
 
 
-def test_batch_extract_extracts_each_recording_with_its_entry(project, monkeypatch):
-    """Each recording is extracted with ``config.yaml``'s settings and its own ``session_config.yaml`` entry."""
+def test_batch_extract_measures_each_probe_once_and_cuts_every_recording_at_the_project_crop(project, monkeypatch):
+    """The run measures each included recording's probe before extracting any, caches it, and extracts every
+    recording at the crop decided from all of them; a second run measures nothing."""
     other = "saline_example_1"
     copy_session(project.folder, other, source=other)
-    name_classifier(project)
-    configured = ExtractOptions.resolve(read_settings(project.config_file, ExtractOptions,
-                                                      stage_classes=EXTRACT_STAGE)).noise_tolerance
-    assert configured != 25
     monkeypatch.chdir(project.folder)
     reporter = CollectingReporter()
 
     run = project_steps.extract(project, settings={"num_frames": 20, "cluster_type": "local"}, reporter=reporter)
 
+    keys = [KEY, f"{other}/depth.avi"]
     assert run.failed == {}
-    assert sorted(run.extracted) == [KEY, f"{other}/depth.avi"]
-    tolerances = {}
-    for key in (KEY, f"{other}/depth.avi"):
+    assert sorted(run.extracted) == keys
+    assert [line for line in reporter.statuses if "measuring the animal" in line] == [
+        f"{key}: measuring the animal (first time only)…" for key in keys]
+    probes = {key: project_steps.cached_probe(project, project.folder / key) for key in keys}
+    assert None not in probes.values()
+    assert len(list((project.folder / ".moseq2" / "probes").iterdir())) == 2
+    crop = project_steps.project_crop(project)
+    assert crop.pixel_size_mm == max(probe.pixel_size_mm for probe in probes.values())
+    for key in keys:
         record = read_record(session_outputs(project, key).h5)
         assert record["project"] == str(project.folder.resolve())
-        tolerances[key] = record["options"]["noise_tolerance"]
-    assert tolerances == {KEY: 25, f"{other}/depth.avi": configured}
+        assert (record["options"]["pixel_size_mm"], record["options"]["crop_size_px"]) == (
+            crop.pixel_size_mm, crop.crop_size_px)
+        with h5py.File(session_outputs(project, key).h5, "r") as h5:
+            assert h5["frames"].shape == (20, crop.crop_size_px, crop.crop_size_px)
     assert reporter.statuses[-1] == "Extracted 2 of 2 recordings."
+
+    again = CollectingReporter()
+    assert project_steps.extract(project, reporter=again).extracted == []
+    assert not any("measuring the animal" in line for line in again.statuses)
 
 
 def fake_extraction(project, name, uuid):
@@ -256,7 +204,6 @@ def test_extraction_lists_each_session_with_the_uuid_its_extraction_holds(tmp_pa
     folder.mkdir()
     project_steps.generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
     project = Project.at(folder)
-    name_classifier(project)
     fake_extraction(project, "session_a", "uuid-a")
     fake_extraction(project, "session_b", "uuid-b")
     (folder / "session_c").mkdir()

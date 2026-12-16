@@ -91,12 +91,7 @@ def cli_project(tmp_path_factory, raw_sessions):
     root.mkdir()
     for name in RECORDINGS:
         shutil.copytree(raw_sessions / name, root / name)
-    config = root / "config.yaml"
     ok(moseq2_cli(), "setup", cwd=root)
-    # the fixture's head/tail classifier, so nothing is downloaded
-    data = read_yaml(str(config))
-    data["extract"]["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
-    write_yaml(data, str(config))
     ok(moseq2_cli(), "extract", cwd=root)
     pca_dir = root / "_pca"
     for command in ("train-pca", "scores-and-changepoints"):

@@ -12,9 +12,9 @@ type between the command line and the notebook.
 
 A key in a section that no step of that stage declares is ignored, and the step
 prints one message naming every such key with the declared name closest to it,
-then runs. A one-run switch (``progress_bar``, ``threads``) in a section,
-``camera_type`` inside a section and a setting at the top level outside the
-sections are ignored the same way, each with a message saying where the line
+then runs. A one-run switch (``skip_completed``, ``threads``) in a section, a
+project setting (``camera_type``, ``tethered``) inside a section and a setting
+at the top level outside the sections are ignored the same way, each with a message saying where the line
 belongs. A ``config.yaml`` without sections was written by
 1.5.0 or earlier and stops with the message that says how to finish that project.
 
@@ -108,9 +108,9 @@ def run_pca(command, project, *typed):
 
 
 def test_pca_has_no_height_range_of_its_own(tmp_path, pca_steps):
-    """Extraction's height range stays extraction's, and PCA has none: a height range in the ``pca`` section is
-    named as a setting no PCA step reads, and train-pca runs."""
-    config = sectioned(tmp_path / "config.yaml", extract={"max_height": 110}, pca={"min_height": 5, "max_height": 90})
+    """PCA has no height range: a height range in the ``pca`` section is named as a setting no PCA step reads,
+    and train-pca runs."""
+    config = sectioned(tmp_path / "config.yaml", pca={"min_height": 5, "max_height": 90})
 
     result = run_pca("train-pca", tmp_path)
 
@@ -161,14 +161,14 @@ def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
 
 
 def test_a_one_run_switch_in_config_is_ignored_naming_its_flag(tmp_path, monkeypatch):
-    """``progress_bar`` applies to one run; in config.yaml it is ignored, and the message names its flag."""
+    """``skip_completed`` applies to one run; in config.yaml it is ignored, and the message names its flag."""
     import moseq2_extract.steps as extract_steps
     from moseq2_app.cli import cli
 
     extractions = []
     monkeypatch.setattr(extract_steps, "extract",
                         lambda recording, output_dir, opts, **kwargs: extractions.append(opts))
-    config = sectioned(tmp_path / "config.yaml", extract={"progress_bar": True, "chunk_size": 500})
+    config = sectioned(tmp_path / "config.yaml", extract={"skip_completed": True, "frame_trim": [5, 5]})
     recording = tmp_path / "depth.avi"
     recording.write_bytes(b"\0")  # a placeholder: the extraction is stood in
 
@@ -177,27 +177,27 @@ def test_a_one_run_switch_in_config_is_ignored_naming_its_flag(tmp_path, monkeyp
 
     assert result.exit_code == 0, result.output
     (opts,) = extractions
-    assert opts.progress_bar is False
-    assert opts.chunk_size == 500
-    for named in ("`progress_bar`", "`extract`", str(config), "--progress-bar", "progress_bar=", "ignored"):
+    assert opts.skip_completed is False
+    assert opts.frame_trim == (5, 5)
+    for named in ("`skip_completed`", "`extract`", str(config), "--skip-completed", "skip_completed=", "ignored"):
         assert named in result.output, (named, result.output)
 
 
-def test_camera_type_inside_a_section_is_ignored(tmp_path, capsys):
-    """camera_type is read from the top level only; a copy inside a section is named and ignored."""
+def test_a_project_setting_inside_a_section_is_ignored(tmp_path, capsys):
+    """tethered is read from the top level only; a copy inside a section is named and ignored."""
     from moseq2_common.options import read_settings
     from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
 
-    config = sectioned(tmp_path / "config.yaml", extract={"camera_type": "azure", "chunk_size": 250})
+    config = sectioned(tmp_path / "config.yaml", tethered=False, extract={"tethered": True, "frame_trim": [2, 2]})
     settings = read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE)
-    assert settings["camera_type"] == "auto"
-    assert settings["chunk_size"] == 250
+    assert settings["tethered"] is False
+    assert list(settings["frame_trim"]) == [2, 2]
 
-    write_yaml({"extract": {"camera_type": "azure"}, "pca": {}}, str(config))
-    assert "camera_type" not in read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE)
+    write_yaml({"extract": {"tethered": True}, "pca": {}}, str(config))
+    assert "tethered" not in read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE)
 
     printed = capsys.readouterr().out
-    assert printed.count("`camera_type` in the `extract` section") == 2, printed
+    assert printed.count("`tethered` in the `extract` section") == 2, printed
     for named in (str(config), "ignored", "top level"):
         assert named in printed, (named, printed)
 
@@ -310,10 +310,6 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     # extraction: the Extract GUI's button, sending the settings it shows, then `moseq2 extract`
     (project / "s0").mkdir()
     (project / "s0" / "depth.avi").write_bytes(b"")
-    (project / "flip.npz").write_bytes(b"")  # named, so nothing is downloaded; never read, as nothing is extracted
-    data = read_yaml(str(config))
-    data["extract"]["flip_classifier"] = str(project / "flip.npz")
-    write_yaml(data, str(config))
     extractions = []
     monkeypatch.setattr(extract_project, "extract_recording",
                         lambda project, input_file, opts, **kwargs: extractions.append((input_file, opts)))
@@ -341,17 +337,6 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     (project / "models" / "fit-submitted.yaml").unlink()  # the stand-in fit left no progress: it is no longer going
     fit_project.fit_model(Project.at(project), even_if_out_of_date=True)
     _same(fits[1], fits[0])
-
-
-def test_a_depth_range_passed_explicitly_is_used_as_given():
-    """A range a script passes (as one typed on the command line) is not replaced by the detected range."""
-    from moseq2_extract.options import ExtractOptions, RoiOptions
-
-    for cls in (RoiOptions, ExtractOptions):
-        assert cls.resolve(explicit={"bg_roi_depth_range": (600, 700)}).manual_set_depth_range is True
-        assert cls.resolve(config={"bg_roi_depth_range": (600, 700)}).manual_set_depth_range is False
-        assert cls.resolve(explicit={"bg_roi_depth_range": (600, 700),
-                                     "manual_set_depth_range": False}).manual_set_depth_range is False
 
 
 # --------------------------------------------------------------------------
