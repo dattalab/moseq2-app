@@ -134,6 +134,8 @@ class StepWidget(anywidget.AnyWidget):
 
     #: The step, as ``moseq2_common.project.step_lock`` names it.
     STEP: ClassVar[str] = ""
+    #: The step's name in its sentences, for a step ``moseq2_common.up_to_date.STEPS`` does not name.
+    NAME: ClassVar[str] = ""
     #: The pipeline phase the step belongs to, for its colour: ``extraction``, ``pca``, ``modeling``, ``analysis``.
     PHASE: ClassVar[str] = ""
     #: The step whose exports the Export button offers (``exports/<step>/``), when it is not ``STEP``.
@@ -165,7 +167,7 @@ class StepWidget(anywidget.AnyWidget):
         data, metadata = bundle if isinstance(bundle, tuple) else (bundle, {})
         from moseq2_common.up_to_date import STEPS
 
-        text = REOPENED.format(step=STEPS.get(self.STEP, "this step"))
+        text = REOPENED.format(step=STEPS.get(self.STEP, self.NAME or "this step"))
         return ({**data, "text/plain": text, "text/markdown": f"_{text}_"},
                 {**(metadata or {}), SAVED_MARK: {"step": self.STEP}})
 

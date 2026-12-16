@@ -3,10 +3,12 @@
 Each function opens its step's GUI on the project in the kernel's working folder,
 where the notebook sits: ``setup``, ``arena_tool``, ``extract``, ``diagnostics``,
 ``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``assign_groups`` and
-``analysis``. Running a cell only opens the GUI; its buttons do the work through
-the step's project layer (``moseq2_<package>.project``, or ``moseq2_app.groups``
-for Assign groups), the same functions ``moseq2 <step>`` calls, a long step's in
-the background.
+``analysis``, and ``apply_model``, which labels recordings added to the project
+after the model was fitted. Running a cell only opens the GUI; its buttons do
+the work through the step's project layer (``moseq2_<package>.project``, or
+``moseq2_app.groups`` for Assign groups and ``moseq2_app.apply`` for Apply
+model), the same functions ``moseq2 <step>`` calls, a long step's in the
+background.
 
 Each step lives in a module of its own here (``_STEPS``), imported when its
 function is first asked for, so importing this package imports no step.
@@ -40,6 +42,7 @@ _STEPS = {
     "fit_model": "fit",
     "assign_groups": "groups",
     "analysis": "analysis",
+    "apply_model": "apply",
 }
 
 __all__ = list(_STEPS)

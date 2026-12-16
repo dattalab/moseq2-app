@@ -15,9 +15,10 @@ changepoints' median set (``TargetDuration``, ``MEDIAN``). After every round the
 fit multiplies kappa, the setting that decides how long syllables last, by that
 length over the labels' median syllable length. A ``kappa`` set holds kappa at
 that value for the whole fit instead. Where a fit runs is ``config.yaml``'s
-``computing.fit-model`` block (``FitComputing``, ``COMPUTING``);
-``FIT_JOB_CPUS`` and ``wall_time_hours`` size a fit's cluster job, and GPUs are
-asked for only by a fit on the cluster.
+``computing.fit-model`` block (``FitComputing``), and where labelling new
+recordings with the project's model runs its ``computing.apply-model`` block
+(``ApplyComputing``), both in ``COMPUTING``; ``FIT_JOB_CPUS`` and
+``wall_time_hours`` size either's cluster job.
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ from moseq2_common.computing import ComputingOptions
 from moseq2_common.errors import ExpectedError
 from moseq2_common.options import Control, Options, option
 
-__all__ = ["COMPUTING", "FIT_JOB_CPUS", "MEDIAN", "MODEL_STAGE", "SECONDS_PER_FRAME_ROUND", "ApplyOptions",
-           "FitComputing", "FitOptions", "TargetDuration", "check_targets", "wall_time_hours"]
+__all__ = ["COMPUTING", "FIT_JOB_CPUS", "MEDIAN", "MODEL_STAGE", "SECONDS_PER_FRAME_ROUND", "ApplyComputing",
+           "ApplyOptions", "FitComputing", "FitOptions", "TargetDuration", "check_targets", "wall_time_hours"]
 
 #: What ``--target-duration`` takes, and the GUI's target holds, for the median time between the changepoints:
 #: ``target_duration`` None.
@@ -187,17 +188,17 @@ class FitComputing(ComputingOptions):
 
     STEP = "fit-model"
 
-    gpus: int = option(
-        0, "--gpus", type=int,
-        help="How many GPUs a fit on the cluster asks its job for (--gres=gpu:N); 0 fits on CPUs. The fit stops "
-             "when the job finds none. A fit on this computer asks for none.",
-        control=Control("number", "GPUs", minimum=0, maximum=8,
-                        help="Fitting is faster on a GPU; a cluster job can ask for one.",
-                        show_if=("cluster_type", "slurm")))
+
+@dataclass(frozen=True, kw_only=True)
+class ApplyComputing(ComputingOptions):
+    """Where labelling new recordings with the project's model runs: ``config.yaml``'s ``computing.apply-model``
+    block."""
+
+    STEP = "apply-model"
 
 
 #: The classes of the model steps, whose fields config.yaml's ``model`` section may set.
 MODEL_STAGE = (FitOptions, ApplyOptions)
 
 #: Where each model step runs, by its ``computing`` block.
-COMPUTING = (FitComputing,)
+COMPUTING = (FitComputing, ApplyComputing)

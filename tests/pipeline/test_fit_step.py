@@ -157,7 +157,7 @@ def test_running_the_cell_only_opens_the_gui(tmp_path, in_folder, monkeypatch):
     assert (widget.run["state"], widget.problem, widget.results) == ("idle", {}, {})
     assert [(s["title"], [f["key"] for f in s["fields"]]) for s in widget.sections] == [
         ("The model", ["target_duration"]),
-        ("Where it runs", ["cluster_type", "cores", "partition", "memory", "wall_time", "gpus"]),
+        ("Where it runs", ["cluster_type", "cores", "partition", "memory", "wall_time"]),
         ("More settings", ["num_iter", "robust"])]
     assert widget.sections[1]["note"] == W44
     assert widget.sections[2]["fold"] is True
@@ -444,28 +444,23 @@ def test_a_killed_fit_is_a_problem_panel_about_memory(tmp_path, in_folder, fits)
     assert (again.run["state"], again.problem) == ("failed", problem)
 
 
-def test_the_gpu_switch_reaches_the_job(tmp_path, in_folder, fake_slurm):  # noqa: F811 -- the fixture
+def test_the_time_per_job_reaches_the_job(tmp_path, in_folder, fake_slurm):  # noqa: F811 -- the fixture
     fake_slurm.hold()
     project = model_project(tmp_path / "project")
     set_computing(project, "fit-model", cluster_type="slurm")
     widget = _open(project, in_folder)
-    gpus = _fields(widget)["gpus"]
-    assert {key: gpus[key] for key in ("type", "label", "min", "max", "show_if")} == {
-        "type": "number", "label": "GPUs", "min": 0, "max": 8, "show_if": {"key": "cluster_type", "value": "slurm"}}
-    assert widget.saved["gpus"] == 0
+    assert "gpus" not in _fields(widget) and "gpus" not in widget.saved
 
     # the time per job's dropdown sends its choice as text, as the page does
-    widget.start({**widget.saved, "gpus": 1, "wall_time": "6"}, even_if_out_of_date=True)
+    widget.start({**widget.saved, "wall_time": "6"}, even_if_out_of_date=True)
     run = _started(widget)
 
     assert (run["where"], run["queued"]) == ("the cluster", True)
     assert re.fullmatch(rf"Waiting in the cluster's queue since {CLOCK}\.", widget.status["text"])
     (words,) = fake_slurm.calls("sbatch")
-    assert "--gres=gpu:1" in words
+    assert not any(word.startswith("--gres") for word in words)
     assert words[words.index("-t") + 1] == "6:00:00"
-    block = _config(project)["computing"]["fit-model"]
-    assert (block["gpus"], block["wall_time"]) == (1, "6:00:00")
-    assert read_yaml(str(_models(project) / "fit-job.yaml"))["job"]["gpus"] == 1
+    assert _config(project)["computing"]["fit-model"]["wall_time"] == "6:00:00"
     job_id = next(iter(fake_slurm.jobs()))
 
     widget.stop()
@@ -527,10 +522,9 @@ def _command(args, cwd):
 
 #: Settings set on the page, as the page sends them, and the same settings as the command's options.
 PAGE_AND_OPTIONS = [
-    pytest.param({"target_duration": 0.5, "num_iter": 70, "robust": False, "memory": 32, "wall_time": "6",
-                  "gpus": 1},
+    pytest.param({"target_duration": 0.5, "num_iter": 70, "robust": False, "memory": 32, "wall_time": "6"},
                  ["--target-duration", "0.5", "--num-iter", "70", "--no-robust", "--memory", "32GB",
-                  "--wall-time", "6:00:00", "--gpus", "1"], id="a length, rounds, robust off, the job's"),
+                  "--wall-time", "6:00:00"], id="a length, rounds, robust off, the job's"),
     pytest.param({"target_duration": "median"}, ["--target-duration", "median"], id="the changepoints' median"),
 ]
 

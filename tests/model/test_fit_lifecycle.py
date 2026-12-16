@@ -12,10 +12,8 @@ A Fit model lock left on another computer by a cluster job that ended without re
 last fit is known to have failed or stopped, and a cluster job's lock says so ("on the cluster", W8). A job Stop
 cancelled holds its lock while SLURM still lists it, so a new fit is refused as for one running (W35) until it has
 ended; and a cancelled job that ends only after a new fit has started leaves that fit's lock, submission record,
-settings and progress as they are. Only a fit
-on the cluster asks for GPUs, and a job that finds none says why with its help page, which reaches whoever reads
-the fit's state. Two fits started at once take turns at the start, so the second finds the first running (W35)
-rather than unsettling it. A fit of every recording in a scores file takes them in the order they were recorded,
+settings and progress as they are. Two fits
+started at once take turns at the start, so the second finds the first running (W35) rather than unsettling it. A fit of every recording in a scores file takes them in the order they were recorded,
 so the same scores and seed give the same model whatever uuids the recordings were given. Fit model counts
 syllables as Analysis does: its usage chart is how often each syllable occurs, numbered from 0 as the model numbers
 them, and its count of syllables is those that make up 99% of the times syllables occur
@@ -277,7 +275,7 @@ def test_no_changepoints_refused_after_the_save_puts_the_settings_back(tmp_path)
     assert _section(project)["num_iter"] == FAST["num_iter"]
 
 
-def test_a_refused_job_puts_the_settings_back_and_names_the_gpus(project, fake_slurm):
+def test_a_refused_job_puts_the_settings_back(project, fake_slurm):
     from moseq2_common.slurm import SubmitError
     from moseq2_model import project as model
 
@@ -286,18 +284,18 @@ def test_a_refused_job_puts_the_settings_back_and_names_the_gpus(project, fake_s
     set_computing(project, "fit-model", cluster_type="slurm")
 
     with pytest.raises(SubmitError) as raised:
-        model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 5, "gpus": 1},
+        model.fit_model(project, even_if_out_of_date=True, settings={"num_iter": 5, "memory": "32GB"},
                         reporter=CollectingReporter())
 
     assert str(raised.value).startswith("The cluster refused the fit's job. sbatch said: ")
-    assert raised.value.fix == ("check that the partition short exists and has GPUs and that this computer can "
-                                "submit jobs (`sbatch --version`), then press Fit the model again.")
+    assert raised.value.fix == ("check that the partition short exists and that this computer can submit jobs "
+                                "(`sbatch --version`), then press Fit the model again.")
     # the fit's options went back, so the command line's retry gives them again
-    assert raised.value.command_line_fix == ("check that the partition short exists and has GPUs and that this "
-                                             "computer can submit jobs (`sbatch --version`), then run `moseq2 "
-                                             "fit-model` again with the options you gave it.")
+    assert raised.value.command_line_fix == ("check that the partition short exists and that this computer can "
+                                             "submit jobs (`sbatch --version`), then run `moseq2 fit-model` again "
+                                             "with the options you gave it.")
     assert _section(project)["num_iter"] == FAST["num_iter"]
-    assert _fit_block(project)["gpus"] == 1
+    assert _fit_block(project)["memory"] == "32GB"
     assert not (_models(project) / "fit-submitted.yaml").exists()
 
 
@@ -491,7 +489,7 @@ def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
     set_computing(project, "fit-model", cluster_type="slurm")
     model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
     job = _job(project)["job"]
-    assert (job["where"], job["cores"], job["gpus"]) == ("cluster", None, 0)
+    assert (job["where"], job["cores"]) == ("cluster", None) and "gpus" not in job
 
     # the job, holding its lock as it runs, and a second run of the same job file meeting it (W8)
     with step_lock(project, "fit-model", where=job["where"]):
@@ -500,51 +498,6 @@ def test_a_cluster_jobs_lock_says_on_the_cluster(project, fake_slurm):
 
     assert re.fullmatch(rf"Fit model is already running in this project: {STARTED} on the cluster "
                         rf"\(process \d+ on {re.escape(socket.gethostname())}\)\.", str(raised.value))
-
-
-def test_a_fit_on_this_computer_asks_for_no_gpus(project, monkeypatch):
-    from moseq2_model import project as model
-    from moseq2_model import steps
-
-    jobs = []
-    monkeypatch.setattr(model, "gpu_devices", lambda: [])
-    monkeypatch.setattr(steps, "fit_model", lambda *args, **kwargs: jobs.append(_job(project)["job"]))
-    for name in ("_make_current", "_save_figures"):
-        monkeypatch.setattr(model, name, lambda *args: None)
-    monkeypatch.setattr(model, "closing_line", lambda *args: "")
-    set_computing(project, "fit-model", gpus=1)
-
-    model.fit_model(project, even_if_out_of_date=True, reporter=CollectingReporter())
-
-    (job,) = jobs
-    assert (job["cluster_type"], job["gpus"]) == ("local", None)
-    assert job["where"] != "cluster"
-
-
-def test_a_job_finding_no_gpu_says_so_with_its_help_page(project, fake_slurm, monkeypatch):
-    from moseq2_common.errors import ExpectedError
-    from moseq2_model import project as model
-
-    fake_slurm.hold()
-    set_computing(project, "fit-model", cluster_type="slurm")
-    run = model.fit_model(project, even_if_out_of_date=True, settings={"gpus": 1}, reporter=CollectingReporter())
-    assert _job(project)["job"]["gpus"] == 1
-    monkeypatch.setattr(model, "gpu_devices", lambda: [])
-    monkeypatch.setenv("SLURM_JOB_ID", run.job_id)
-
-    # the job itself, on a node with no GPU
-    with pytest.raises(ExpectedError) as raised:
-        model.run_job(_models(project) / "fit-job.yaml", reporter=CollectingReporter())
-
-    assert str(raised.value) == (f"This fit asked for a GPU, and {socket.gethostname()} has none that model fitting "
-                                 "can use.")
-    found = model.fit_run(project)
-    assert found.state == "failed"
-    assert (str(found.problem), found.problem.help_page) == (str(raised.value), "Fitting on a GPU")
-    assert found.problem.fix == ("pick a partition with GPUs and check that this environment has JAX's GPU support "
-                                 "(`python -m pip install \"jax[cuda12]\"`), or set GPUs to 0 to fit on CPUs "
-                                 "(`moseq2 fit-model --gpus 0`).")
-    assert not (_models(project) / "model.p").exists()
 
 
 # ------------------------------------------------------------------------------- starting

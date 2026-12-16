@@ -1,6 +1,13 @@
 animals: c57
 camera_type: auto
 computing:
+  apply-model:
+    cluster_type: local
+    cores: null
+    memory: 16GB
+    partition: short
+    prefix: ''
+    wall_time: auto
   extract:
     cluster_type: local
     cores: null
@@ -11,7 +18,6 @@ computing:
   fit-model:
     cluster_type: local
     cores: null
-    gpus: 0
     memory: 16GB
     partition: short
     prefix: ''
@@ -203,5 +209,3 @@ pca:
   timeout: 5
   train_on_subset: 1
   use_fft: false
-trained_model: null
-trained_pca: null
