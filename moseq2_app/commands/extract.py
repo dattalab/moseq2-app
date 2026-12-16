@@ -308,15 +308,19 @@ def job_step(job_file) -> str:
 @common_options
 def run_job(job_file, quiet, debug):
     """Run the step a job's settings file names, as the job does: extract its recording, train PCA, compute the
-    scores and changepoints, or fit the model."""
+    scores and changepoints, or fit the model and compute the syllables' results."""
+    more = {}
     if job_step(job_file) == "fit-model":
         from moseq2_model import project as step
+        from moseq2_viz.syllable_results import compute
+
+        more = {"after": compute}
     elif job_step(job_file) in ("train-pca", "scores-and-changepoints"):
         from moseq2_pca import project as step
     else:
         from moseq2_extract import project as step
 
-    run_step(lambda reporter: step.run_job(job_file, reporter=reporter), quiet=quiet, debug=debug)
+    run_step(lambda reporter: step.run_job(job_file, reporter=reporter, **more), quiet=quiet, debug=debug)
 
 
 @click.command("convert-raw-to-avi", short_help="Compress a raw .dat recording into an .avi about 8 times smaller.")

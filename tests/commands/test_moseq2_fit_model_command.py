@@ -2,7 +2,8 @@
 
 ``moseq2 fit-model`` runs Fit model in the project in the working folder: it
 fits the included recordings' PC scores into ``models/model.p``, makes it the
-project's model and saves its figures beside it. Settings typed as options are
+project's model and saves its figures beside it, then computes the syllables'
+results into ``models/model/syllables``. Settings typed as options are
 saved to the project first; ``--target-duration`` takes seconds or ``median``,
 the changepoints' median, and ``--no-robust`` fits the model that is not
 robust, as ``robust: false`` in ``config.yaml`` does. On a cluster it submits
@@ -65,14 +66,21 @@ def test_fit_model_writes_the_model_makes_it_current_and_saves_its_figures(proje
     assert result.exit_code == 0, result.output
     models = Path(project.folder) / "models"
     assert "Round 3 of 3: syllables last " in result.output
-    last = result.output.strip().splitlines()[-1]
+    lines = result.output.strip().splitlines()
+    fitted = next(line for line in lines if line.startswith("Fitted the model in "))
     assert re.fullmatch(
         r"Fitted the model in [0-9a-z ]+: \d+ syllables make up 99% of the times syllables occur, and syllables last "
         r"\d+\.\d\d s at the "
         rf"median \(aiming for \d+\.\d\d s\)\. Saved it as {re.escape(str(models / 'model.p'))}, with its figures "
-        r"beside it; Assign groups and Analysis use it\.", last)
+        r"beside it; Assign groups and Analysis use it\.", fitted)
+    # the same run goes on to the syllables' results, and says so last
+    assert re.fullmatch(
+        r"Computed each syllable's statistics, crowd movie and group for the \d+ syllables that make up 99% of the "
+        r"times syllables occur in [0-9a-z ]+: .+\. They are in "
+        rf"{re.escape(str(models / 'model' / 'syllables'))}\.", lines[-1])
+    assert (models / "model" / "syllables" / "statistics.csv").is_file()
     assert (models / "model.yaml").is_file()
-    for figure in ("syllable_lengths", "syllable_example", "syllable_usage"):
+    for figure in ("syllable_lengths", "syllable_usage"):
         assert sorted(p.name for p in models.glob(f"{figure}.*")) == [f"{figure}.{ext}" for ext in ("pdf", "png",
                                                                                                      "yaml")]
     assert load(project).models["current"] == "models/model.p"
@@ -261,9 +269,12 @@ def test_run_job_runs_a_fit_job_file(project, fake_slurm):
 
     assert result.exit_code == 0, result.output
     assert "Fitted the model in " in result.output
+    assert "Computed each syllable's statistics, crowd movie and group" in result.output
     assert load(project).models["current"] == "models/model.p"
     progress = json.loads((Path(project.folder) / "models" / "fit-progress.json").read_text())
-    assert (progress["state"], progress["done"], progress["total"]) == ("finished", 3, 3)
+    # the progress file ends on the last stage of the syllables' results, every one of its steps done
+    assert (progress["state"], progress["stage"]) == ("finished", "Rendering each group's movie")
+    assert progress["done"] == progress["total"]
     # the model is up to date by its own record; the project's scores, written with none, are not
     assert judge(project, "fit-model").own == ()
 

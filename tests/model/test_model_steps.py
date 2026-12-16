@@ -73,9 +73,12 @@ def called(monkeypatch, steps):
 def test_every_model_command_calls_its_step(tmp_path, scores, called, options, monkeypatch):
     from moseq2_model import project as model
 
+    from moseq2_viz import syllable_results
+
     for name in ("_make_current", "_save_figures"):
         monkeypatch.setattr(model, name, lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
+    monkeypatch.setattr(syllable_results, "compute", lambda *args, **kwargs: None)
     project = model_project(tmp_path / "project")
     fitted = tmp_path / "model.p"
     fitted.write_bytes(b"a model")

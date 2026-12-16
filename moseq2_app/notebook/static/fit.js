@@ -1,7 +1,7 @@
 // Step 7, Fit model: its status (up to date or not, and why; while a fit runs, its round with a bar and
-// its latest line about syllable length), the results once fitted (how many syllables, how long they
-// last, a strip of one recording's syllables, and how often each occurs, by its number in the model), the
-// target syllable length (the changepoints' median, or a length set here),
+// its latest line about syllable length, then each stage of the syllables' results with a bar), the
+// results once fitted (how many syllables, how long they last, and how often each occurs, by its number
+// in the model), the target syllable length (the changepoints' median, or a length set here),
 // where it runs (saying the fit runs apart from the notebook), more settings folded away, and the button.
 // The fit runs outside the notebook's kernel; while one runs, the page asks Python every few seconds how
 // far it has got, and Stop ends it; labelling new recordings with the model runs the same way, and the
@@ -10,24 +10,6 @@
 
 // How often, in milliseconds, the page asks where a running fit stands.
 const POLL_EVERY = 3000;
-
-const STRIP_COLORS = ["#2aa654", "#d66919", "#00a0ce"];   // the three strip colours from the token table
-
-// A few seconds of one recording's syllables: the three that fill most of it in colour, the rest grey.
-function syllableStrip(strip, fps) {
-  const colorOf = (s) => { const i = strip.colored.indexOf(s); return i >= 0 ? STRIP_COLORS[i] : null; };
-  const bars = strip.segments.map(([s, n]) => h("div", {
-    title: s >= 0 ? `syllable ${s}, ${(n / fps).toFixed(1)} s` : `no syllable, ${(n / fps).toFixed(1)} s`,
-    class: colorOf(s) ? "m2-seg" : "m2-seg rest",
-    style: `flex: ${n} 1 0px;${colorOf(s) ? ` background: ${colorOf(s)};` : ""}` }));
-  const seconds = strip.segments.reduce((a, [, n]) => a + n, 0) / fps;
-  return h("div", { class: "m2-strip-wrap" },
-    h("div", { class: "m2-segs" }, bars),
-    h("div", { class: "m2-strip-axis-labels" }, h("span", {}, "0 s"), h("span", {}, `${seconds.toFixed(0)} s`)),
-    h("div", { class: "m2-legend" },
-      strip.colored.map((s, i) => h("span", {}, h("span", { class: "m2-swatch", style: `background: ${STRIP_COLORS[i]}` }), `syllable ${s}`)),
-      h("span", {}, h("span", { class: "m2-swatch m2-swatch-rest" }), "other syllables")));
-}
 
 // The target syllable length: the changepoints' median (`median`), or a length set here, which starts at
 // that median (`field.median`); the note under it says what the median is.
@@ -91,14 +73,10 @@ function resultsLead(r) {
 
 function results(r) {
   if (r.median === undefined) return null;
-  const fps = r.fps || 30;
-  const seconds = Math.round(r.strip.segments.reduce((a, [, n]) => a + n, 0) / fps);
   return h("div", { class: "m2-section" },
     h("div", { class: "m2-section-title" }, "Results"),
     h("div", { class: "m2-section-lead" }, resultsLead(r)),
     durationHistogram(r.hist, r.edges, r.median, "How long syllables last"),
-    h("div", { class: "m2-section-lead", style: "margin-top: 18px" }, `${seconds} seconds of ${r.strip.session}, as the model labels it.`),
-    syllableStrip(r.strip, fps),
     // Claude's draft: the chart's caption.
     h("div", { class: "m2-section-lead", style: "margin-top: 18px" },
       `How often each syllable occurs (the first ${r.usage.length}).`),

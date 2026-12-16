@@ -46,9 +46,10 @@ from moseq2_common.yaml import write_yaml
 
 #: Train PCA out of date in ``scores_project``, as the project layer and the command name the recording.
 TRAIN_NOTE = "Train PCA is out of date: the PCA includes yak, which Setup now leaves out."
-#: Scores and changepoints out of date in a ``model_project``, whose scores were written with no record.
+#: Scores and changepoints out of date in a ``model_project``, whose components and scores were written with no
+#: record.
 SCORES_NOTE = ("Scores and changepoints is out of date: nothing records how the scores were made; nothing records "
-               "how the changepoints were made.")
+               "how the changepoints were made; nothing records how the PCA was made.")
 #: What going ahead means, after the note, for ``step`` running on ``earlier``.
 MEANS = ("Going ahead uses its results as they are, and what {step} makes will read out of date, for the same "
          "reasons, until {earlier} is brought up to date and {step} runs again.")
@@ -195,10 +196,12 @@ def fit_project(tmp_path):
 
 @pytest.fixture
 def fitted(monkeypatch):
-    """Fit model's fit stood in for by one that writes a model file with its record: each fit's model file."""
+    """Fit model's fit stood in for by one that writes a model file with its record, and the syllables' results
+    after it by nothing: each fit's model file."""
     from moseq2_common.records import write_record
     from moseq2_model import project as model
     from moseq2_model import steps
+    from moseq2_viz import syllable_results
 
     ran = []
 
@@ -210,6 +213,7 @@ def fitted(monkeypatch):
     monkeypatch.setattr(steps, "fit_model", fit_model)
     monkeypatch.setattr(model, "_save_figures", lambda *args: None)
     monkeypatch.setattr(model, "closing_line", lambda *args: "")
+    monkeypatch.setattr(syllable_results, "compute", lambda *args, **kwargs: None)
     return ran
 
 
@@ -224,7 +228,7 @@ def test_fit_model_asks_before_any_work_while_the_scores_are_out_of_date(fit_pro
     found = asked.value.found
     assert found == OutOfDateEarlier("fit-model", "scores-and-changepoints",
                                      why="nothing records how the scores were made; nothing records how the "
-                                         "changepoints were made",
+                                         "changepoints were made; nothing records how the PCA was made",
                                      run_first=("train-pca", "scores-and-changepoints"))
     assert found.note == SCORES_NOTE
     # nothing saved, and no fit started

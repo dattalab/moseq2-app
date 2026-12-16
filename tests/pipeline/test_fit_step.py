@@ -401,15 +401,15 @@ def test_results_show_after_the_fit_and_every_chart_is_saved(tmp_path, in_folder
     assert widget.status == {"state": "current", "blocked": False,
                              "text": f"Up to date: fitted to all 3 included recordings, {time_of_day(ended)}."}
     results = widget.results
-    assert results == {**model.fit_results(project), "strip": results["strip"]}
+    assert results == model.fit_results(project)
+    assert "strip" not in results
     assert results["max_states"] == FAST["max_states"]
     assert 1 <= results["used"] <= FAST["max_states"]
     assert (len(results["hist"]), len(results["edges"])) == (20, 21)
     assert results["target"] == pytest.approx(model.target_duration(project))
     assert 1 <= len(results["usage"]) <= 30
-    # the strip names its recording as the GUI names recordings, by its folder
-    assert results["strip"]["session"] in [folder for _, folder, _, _ in SESSIONS]
     assert load(project).models["current"] == "models/model.p"
+    assert model.FIGURES == ("syllable_lengths", "syllable_usage")
     for stem in model.FIGURES:
         for suffix in (".png", ".pdf", ".yaml"):
             assert (_models(project) / f"{stem}{suffix}").is_file(), (stem, suffix)

@@ -23,6 +23,16 @@ carry the model's record, since they are in its numbering. A model file without
 the record (fitted by 1.x, or by a 1.6 build before fits renumbered) is
 renumbered by the same rule when it is read (``renumbered``), in memory; the
 file itself is left as it is.
+
+Every view of a model shows the same syllables: the n that make up ``SHARE``
+(99%) of the times syllables occur, syllables 0 to n - 1 (``shown_syllables``).
+Fit model's count, each syllable's statistics, crowd movie and group, the
+transitions and every chart and export use those n.
+
+Once the model is saved, Fit model's run goes on to compute each syllable's
+statistics, render its crowd movie and group similar syllables
+(``moseq2_viz.syllable_results``); ``AFTER_FIT`` names those stages as their
+progress bars do, so whoever follows the run can say which it is at.
 """
 
 from __future__ import annotations
@@ -31,13 +41,19 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-__all__ = ["BY", "RENUMBERED", "covering", "occurrences", "original_numbers", "renumber", "renumbered",
-           "usage_order"]
+__all__ = ["AFTER_FIT", "BY", "RENUMBERED", "SHARE", "covering", "occurrences", "original_numbers", "renumber",
+           "renumbered", "shown_syllables", "usage_order"]
 
 #: The key of a model file that records its syllables were renumbered.
 RENUMBERED = "renumbered"
 #: What the syllables are counted by: occurrences, 1.x's ``count="usage"``.
 BY = "usage"
+#: The share of the times syllables occur that the syllables every view shows make up.
+SHARE = 0.99
+#: The stages Fit model's run goes on to once the model is saved, in order, each named as its progress bar is
+#: (``moseq2_viz.syllable_results``).
+AFTER_FIT = ("Computing each syllable's statistics", "Rendering each syllable's crowd movie",
+             "Grouping similar syllables", "Rendering each group's movie")
 
 
 def _sequences(labels) -> list[np.ndarray]:
@@ -83,6 +99,12 @@ def covering(labels, share: float) -> int:
     if total == 0:
         return 0
     return int(min(np.searchsorted(np.cumsum(counts) / total, share) + 1, counts.size))
+
+
+def shown_syllables(labels) -> int:
+    """How many syllables every view of a model shows, counted from 0: the n that make up ``SHARE`` of the times
+    syllables occur in ``labels`` (``covering``), in the model's numbering."""
+    return covering(labels, SHARE)
 
 
 def original_numbers(contents: Mapping) -> list[int] | None:

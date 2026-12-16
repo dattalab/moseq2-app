@@ -10,9 +10,8 @@ running fit has got, W43, "Getting ready…" until its first round ends,
 being computed the button stays live with a note saying so, and asks first
 whether to go ahead with them, decision 9); "Results",
 once there is a model, what ``moseq2_model.project.fit_results`` gives: how
-many syllables make up 99% of the times syllables occur (as Analysis counts), how long syllables last, a few seconds
-of one recording as a syllable strip and how often each syllable occurs, each
-by its number in the model. "The model" holds the target syllable length: the
+many syllables make up 99% of the times syllables occur (as Analysis counts), how long syllables last and how
+often each syllable occurs, each by its number in the model. "The model" holds the target syllable length: the
 changepoints' median (``median``, saved as no target), or a length set on the
 page, which starts at that median; "Where it runs" and "More settings" show the
 project's saved settings, each declared once, with its control, in
@@ -27,8 +26,11 @@ process of its own on this computer or as a SLURM job, so closing the notebook
 or restarting its kernel leaves it running (W44). While the page shows a fit
 running, it asks every few seconds (``poll``) where the fit stands
 (``moseq2_model.project.fit_run``): its round, with a bar, and the fit's latest
-line about syllable length. Stop ends it (``moseq2_model.project.stop``) and
-the model from before is kept (W45); the settings the fit saved stay saved, so
+line about syllable length; once the model is saved, the stage of the
+syllables' results the run is at, with a bar (``FitRun.stage``). Stop ends it
+(``moseq2_model.project.stop``) and the model from before is kept (W45), or,
+stopped during those stages, the model it fitted and the stages it finished;
+the settings the fit saved stay saved, so
 the fields keep what was typed, and the model from before reads out of date
 once they differ from those it was fitted with. A start refused before the fit
 runs (W28, W30, the cluster refusing the job) puts the fit settings back when
@@ -204,10 +206,7 @@ class FitWidget(RunningStep):
         saved, sections = self._read_settings()
         self.sections = sections
         self.saved = saved
-        results = model.fit_results(self.project)
-        if results.get("strip"):
-            results["strip"] = {**results["strip"], "session": name(results["strip"]["session"])}
-        self.results = results
+        self.results = model.fit_results(self.project)
         self._pick_up(fit)
 
     def _shows(self, fit) -> bool:
@@ -239,21 +238,23 @@ class FitWidget(RunningStep):
         return CLUSTER if fit.job_id else HERE
 
     def _stage(self) -> str:
-        """The fit's latest line about how long syllables last, from its progress file; empty before the first."""
+        """The fit's latest line about how long syllables last, from its progress file; empty before the first and
+        once the run computes the syllables' results, whose stage the status says."""
         from moseq2_common.report import read_progress
+        from moseq2_common.syllables import AFTER_FIT
         from moseq2_model import project as model
         from moseq2_model.steps import APPLY_BAR
         from moseq2_model.train.util import FIT_BAR
 
         progress = read_progress(Path(self.project.folder) / model.PROGRESS_FILE) or {}
         stage = str(progress.get("stage") or "")
-        return "" if stage in (FIT_BAR, APPLY_BAR) else stage
+        return "" if stage in (FIT_BAR, APPLY_BAR, *AFTER_FIT) else stage
 
     def _show(self, fit) -> None:
         """Show the live fit ``fit``: the run going on, and the status saying how far it has got."""
         self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
                     "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {},
-                    "labelling": fit.labelling}
+                    "labelling": fit.labelling, "after_fit": fit.stage}
         from moseq2_model.project import fit_running_text
 
         self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}
@@ -302,16 +303,21 @@ class FitWidget(RunningStep):
         _state.changed(self.project)
 
     def _stopped(self, fit) -> ExpectedError:
-        """W45: what the panel says once the fit ``fit``, or labelling, is stopped."""
+        """W45: what the panel says once the fit ``fit``, or labelling, is stopped; stopped while computing the
+        syllables' results, that the model is kept with the results finished (Claude's draft)."""
         from moseq2_model import project as model
 
+        words = fit.words
+        if fit.stage or fit.finishing:
+            return ExpectedError(f"Stopped at {time_of_day(datetime.now())}, {model.where_it_ended(fit)}. "
+                                 f"{model.what_is_kept(fit).capitalize()}.",
+                                 fix=f"press {words.button} to finish the syllables' results.")
         if fit.labelling:
             kept = STOPPED_LABELLING
         elif (Path(self.project.folder) / model.MODEL_FILE).is_file():
             kept = "The model from before is kept."
         else:
             kept = "There was no model before."
-        words = fit.words
         return ExpectedError(f"Stopped at {time_of_day(datetime.now())}, at {words.unit} {fit.done or 0} of "
                              f"{fit.total}. {kept}", fix=f"press {words.button} to start again.")
 

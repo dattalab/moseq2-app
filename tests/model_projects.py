@@ -1,13 +1,16 @@
 """Small projects ready for Fit model, and scores files to fit, for the tests of fitting.
 
 ``model_project`` writes a project as Scores and changepoints leaves it: the
-synthetic extractions of ``pca_projects.pca_project``, a scores file
+synthetic extractions of ``pca_projects.pca_project``, the PCA's components
+(``_pca/pca.h5``, ``write_components``), a scores file
 (``_pca/pca_scores.h5``) and a changepoints file (``_pca/changepoints.h5``),
-both named in ``moseq2-project.yaml``. Each recording's scores hold 200 frames
-of 10 components: one of six poses at a time, each held for 10 to 15 frames,
-with a little noise, so a fit finds a few syllables. Its changepoints are the
-frames where the pose switches, in seconds at 30 frames per second, so the
-median time between them is about 0.4 s.
+all three named in ``moseq2-project.yaml``. Each recording's scores hold 200
+frames of 10 components: one of six poses at a time, each held for 10 to 15
+frames, with a little noise, so a fit finds a few syllables. Its changepoints
+are the frames where the pose switches, in seconds at 30 frames per second, so
+the median time between them is about 0.4 s. A fit run as ``moseq2 fit-model``
+runs it goes on to the syllables' results (``moseq2_viz.syllable_results``),
+which read the scalars, the arena and the components.
 
 The project's ``model`` section holds ``FAST``: a few rounds and ten states.
 Every fit in a test process has the same shapes, so after the first one
@@ -45,6 +48,16 @@ def _poses(uuid: str, frames: int = FRAMES, npcs: int = 10) -> tuple[np.ndarray,
         held += [int(rng.integers(len(poses)))] * int(rng.integers(10, 16))
     scores = poses[held[:frames]] + rng.normal(scale=0.2, size=(frames, npcs))
     return scores.astype("float32"), [s for s in switches if s < frames]
+
+
+def write_components(path: Path, *, npcs: int = 10, pixels: int = 80 * 80) -> Path:
+    """The PCA's components at ``path``, as Train PCA writes them (``components``, one row per PC over the
+    extractions' 80 x 80 pixels), orthonormal; written with no record."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows, _ = np.linalg.qr(np.random.default_rng(0).normal(size=(pixels, npcs)))
+    with h5py.File(path, "w") as f:
+        f["components"] = rows.T.astype("float32")
+    return path
 
 
 def write_scores(path: Path, uuids: Sequence[str], *, frames: int = FRAMES, npcs: int = 10) -> Path:
@@ -95,11 +108,11 @@ def set_groups(project: Project, groups: Mapping[str, str]) -> None:
 def model_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: Sequence[str] = (),
                   groups: Mapping[str, str] | None = None, scores: bool = True, changepoints: bool = True) -> Project:
     """A project in ``folder`` as Scores and changepoints leaves it (module docstring); without ``scores`` or
-    ``changepoints`` the project has not got that far.
+    ``changepoints`` the project has not got that far, and without ``scores`` it has no PCA either.
 
-    Its scores were written with no record, so Fit model counts Scores and changepoints as out of date
-    (``moseq2_common.up_to_date``) and asks whether to go ahead with them; a test that fits answers yes
-    (``even_if_out_of_date``, ``--even-if-out-of-date``)."""
+    Its components and scores were written with no record, so Fit model counts Train PCA and Scores and
+    changepoints as out of date (``moseq2_common.up_to_date``) and asks whether to go ahead with them; a test that
+    fits answers yes (``even_if_out_of_date``, ``--even-if-out-of-date``)."""
     project = pca_project(folder, sessions, exclude=exclude)
     set_section(project, "model", FAST)
     if groups:
@@ -107,6 +120,8 @@ def model_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude
     uuids = [uuid for _, _, uuid, _ in sessions]
     pca = {}
     if scores:
+        write_components(Path(folder) / "_pca" / "pca.h5")
+        pca["components"] = "_pca/pca.h5"
         write_scores(Path(folder) / "_pca" / "pca_scores.h5", uuids)
         pca["scores"] = "_pca/pca_scores.h5"
     if changepoints:

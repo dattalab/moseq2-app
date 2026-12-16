@@ -14,8 +14,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from moseq2_common.syllables import (RENUMBERED, covering, occurrences, original_numbers, renumber, renumbered,
-                                     usage_order)
+from moseq2_common.syllables import (RENUMBERED, SHARE, covering, occurrences, original_numbers, renumber,
+                                     renumbered, shown_syllables, usage_order)
 
 #: Three frames of no syllable, as every recording's labels start (a model's ``nlags``).
 LEAD = [-5, -5, -5]
@@ -54,6 +54,17 @@ def test_covering_counts_occurrences_not_frames():
     assert covering(labels, 0.95) == 3
     assert covering(labels, 1.0) == 3
     assert covering([np.array(LEAD)], 0.99) == 0
+
+
+def test_every_view_shows_the_syllables_that_make_up_99_percent_of_occurrences():
+    """Syllable 0 occurs 50 times, syllable 1 48 times, syllables 2 and 3 once each: 0 and 1 make up 98%, so the
+    syllables every view shows are 0 to 2."""
+    labels = [_runs(*[(0, 1), (1, 1)] * 48, (0, 1), (2, 1), (0, 1), (3, 1))]
+
+    np.testing.assert_array_equal(occurrences(labels), [50, 48, 1, 1])
+    assert SHARE == 0.99
+    assert shown_syllables(labels) == covering(labels, SHARE) == 3
+    assert covering(labels, 0.98) == 2
 
 
 def test_covering_matches_1_5_0s_count():

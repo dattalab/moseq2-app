@@ -38,10 +38,13 @@ in, and a cause two steps both find (a recording left out) is said once. A step
 before that runs reaches them as running, or as waiting in the cluster's queue
 while its job waits there (``Step.queued``).
 
-The steps and how they chain are declared here (``STEPS``, ``DECLARED``), and
+The steps and how they chain are declared here (``STEPS``, ``DECLARED``, ``JOINED``), and
 each package declares its own step (``Step``) in its project layer: what it runs
 on, where its outputs and their records are, which settings change each, and
-whether it is per recording (Extract) or per project. ``Walk`` judges a
+whether it is per recording (Extract) or per project. A step's run can write
+outputs another package declares (``JOINED``): Fit model's run goes on to the
+syllables' results moseq2-viz computes, which are judged as Fit model's own, so
+the step is up to date only once they are. ``Walk`` judges a
 project's steps, each once, from the first, reading each file once
 (``moseq2_common.reading``): the bookkeeping file parsed once, each extraction
 opened once, each raw recording fingerprinted once. ``judge``, ``step_status``
@@ -76,15 +79,15 @@ import importlib.util
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moseq2_common import reading
 from moseq2_common.clock import time_of_day
 from moseq2_common.project import OutOfDateEarlier, Project, StepStatus
 
-__all__ = ["DECLARED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step", "Waits",
-           "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "named", "one_walk", "shown_value",
+__all__ = ["DECLARED", "JOINED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step",
+           "Waits", "Walk", "earlier_out_of_date", "input_entry", "judge", "listed", "named", "one_walk", "shown_value",
            "step_status", "waiting_for_extractions", "walk_for"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI and its lock name it, with the name its
@@ -109,6 +112,13 @@ DECLARED = {
     "scores-and-changepoints": "moseq2_pca.project",
     "fit-model": "moseq2_model.project",
     "analyze": "moseq2_viz.project",
+}
+
+#: Modules declaring outputs that another package writes in a step's run, judged as that step's own (their
+#: ``DECLARED_STEPS``, each a ``Step`` of the same key whose outputs are added to the step's): the syllables'
+#: results Fit model's run goes on to compute once the model is saved (``moseq2_viz.syllable_files``).
+JOINED = {
+    "fit-model": ("moseq2_viz.syllable_files",),
 }
 
 # ------------------------------------------------------------------------------- wording
@@ -417,11 +427,8 @@ def input_entry(record: Mapping, project: Project, path: str | os.PathLike) -> M
     return None
 
 
-def _declared(key: str) -> Step | None:
-    """The declaration of step ``key``; None when its package is not installed or declares none."""
-    module = DECLARED.get(key)
-    if module is None:
-        return None
+def _declaration(module: str, key: str) -> Step | None:
+    """Step ``key`` as ``module`` declares it; None when its package is not installed or it declares none."""
     try:
         if importlib.util.find_spec(module.split(".")[0]) is None:
             return None
@@ -429,6 +436,28 @@ def _declared(key: str) -> Step | None:
         return None
     found = importlib.import_module(module)
     return next((step for step in getattr(found, "DECLARED_STEPS", ()) if step.key == key), None)
+
+
+def _declared(key: str) -> Step | None:
+    """The declaration of step ``key``, with the outputs the modules ``JOINED`` names for it add to its own; None
+    when its package is not installed or declares none."""
+    module = DECLARED.get(key)
+    if module is None:
+        return None
+    step = _declaration(module, key)
+    if step is None:
+        return None
+    joined = [found for found in (_declaration(name, key) for name in JOINED.get(key, ())) if found is not None]
+    if not joined:
+        return step
+
+    def outputs(project: Project, walk: Walk, own=step.outputs) -> list[Output]:
+        found = list(own(project, walk))
+        for more in joined:
+            found.extend(more.outputs(project, walk))
+        return found
+
+    return replace(step, outputs=outputs)
 
 
 def _ancestors(project: Project, key: str, seen=None) -> list[str]:

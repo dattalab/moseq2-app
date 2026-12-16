@@ -125,15 +125,17 @@ def stand_in(monkeypatch, module, *names):
 @pytest.fixture
 def model(monkeypatch):
     """``moseq2``, with the fit stood in for by a recorder of what it was given, and what a fit does after it
-    (making its model the project's, drawing its figures, the closing line) left out."""
+    (making its model the project's, drawing its figures, the closing line, the syllables' results) left out."""
     from moseq2_app.cli import cli
     from moseq2_model import project as fit_project
     from moseq2_model import steps
+    from moseq2_viz import syllable_results
 
     calls = stand_in(monkeypatch, steps, "fit_model")
     for name in ("_make_current", "_save_figures"):
         monkeypatch.setattr(fit_project, name, lambda *args: None)
     monkeypatch.setattr(fit_project, "closing_line", lambda *args: "")
+    monkeypatch.setattr(syllable_results, "compute", lambda *args, **kwargs: None)
     return cli, calls
 
 
