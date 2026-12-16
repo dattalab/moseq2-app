@@ -352,3 +352,25 @@ def test_a_standalone_fit_writes_no_bookkeeping_file(project_copy):
     assert (models / "model_kappa_100.p").is_file()
     assert not (models / BOOKKEEPING).exists()
     assert (project_copy / BOOKKEEPING).read_bytes() == bookkeeping_before
+
+
+def test_the_file_holds_the_sessions_and_the_outputs_and_nothing_else(tmp_path):
+    """The file lists the sessions, the PCA's outputs and the models, and nothing else. One an earlier development
+    build wrote, with an ``applied_models`` list nothing read, loads as it is, and the next step to record in it
+    writes it without that list."""
+    from moseq2_common.bookkeeping import load, update
+    from moseq2_common.project import Project
+
+    write_yaml({"sessions": {"cohort/mouse_1/depth.avi": {"recording": "cohort/mouse_1/depth.avi",
+                                                          "folder": "aggregate_results/mouse_1", "uuid": "u1"}},
+                "pca": {"scores": "_pca/pca_scores.h5"},
+                "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+               str(tmp_path / BOOKKEEPING))
+    project = Project.at(tmp_path)
+
+    assert list(load(project).sessions) == ["cohort/mouse_1/depth.avi"]
+    update(project, lambda bookkeeping: bookkeeping.pca.update(changepoints="_pca/changepoints.h5"))
+
+    written = read_yaml(str(tmp_path / BOOKKEEPING))
+    assert sorted(written) == ["models", "pca", "sessions"]
+    assert written["pca"] == {"scores": "_pca/pca_scores.h5", "changepoints": "_pca/changepoints.h5"}

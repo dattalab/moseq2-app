@@ -154,6 +154,5 @@ def project_1_6_from_bundle(bundle, dest):
         "sessions": sessions,
         "pca": {name: path for name, path in outputs.items() if (dest / path).is_file()},
         "models": {"fitted": ["models/model.p"], "current": "models/model.p", "analysis": {}},
-        "applied_models": [],
     }, str(dest / "moseq2-project.yaml"))
     return dest

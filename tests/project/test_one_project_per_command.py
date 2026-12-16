@@ -78,7 +78,7 @@ def project(tmp_path):
         "groups": {SESSION: "saline"},
     }, str(root / "config.yaml"))
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": SESSION_FOLDER, "uuid": "u1"}},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
                str(root / BOOKKEEPING))
     for name in ("model.p", "scores.h5", "changepoints.h5"):
         (root / name).write_bytes(b"\0")

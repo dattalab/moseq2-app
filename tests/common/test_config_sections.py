@@ -15,7 +15,9 @@ prints one message naming every such key with the declared name closest to it,
 then runs. A one-run switch (``progress_bar``, ``threads``) in a section,
 ``camera_type`` inside a section and a setting at the top level outside the
 sections are ignored the same way, each with a message saying where the line
-belongs. A ``config.yaml`` without sections was written by
+belongs. A setting an earlier development build of 1.6 wrote and this version
+no longer uses is named in one message about the whole file instead
+(``test_removed_settings.py``). A ``config.yaml`` without sections was written by
 1.5.0 or earlier and stops with the message that says how to finish that project.
 
 ``generate_config`` writes the sections and, for an Azure Kinect or Orbbec Femto
@@ -212,6 +214,30 @@ def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
     assert opts.min_height == 5
     for named in (str(config), "`chunk_size`", "top level", "ignored"):
         assert named in result.output, (named, result.output)
+
+
+def test_settings_an_earlier_build_wrote_are_named_once_as_no_longer_used(tmp_path, pca_steps):
+    """A config.yaml an earlier development build wrote (``tests/common/test_removed_settings``): train-pca names
+    what is no longer used in one warning, tells nothing to move into a section, and runs with the rest. The session
+    is listed before the file holds them: the message comes once per file in a process, and listing it reads the
+    file in this one, as a command run in its own process never does."""
+    data = read_yaml(str(Path(__file__).parent / "test_removed_settings" / "config_from_a_development_build.yaml"))
+    data["pca"]["chunk_size"] = 250
+    write_yaml({"camera_type": data["camera_type"], "pca": {"chunk_size": 250}}, str(tmp_path / "config.yaml"))
+    listing_a_session(tmp_path)
+    write_yaml(data, str(tmp_path / "config.yaml"))
+
+    result = run_pca("train-pca", tmp_path, "--even-if-out-of-date")
+
+    assert result.exit_code == 0, result.output
+    (opts,) = options_of(pca_steps["train_pca"])
+    assert opts.chunk_size == 250
+    assert result.output.count("no longer uses") == 1, result.output
+    for named in ("`pca.mask_threshold`", "`crowd_movies` (the whole section)", "`trained_model`",
+                  "`computing.train-pca.nworkers`"):
+        assert named in result.output, (named, result.output)
+    for unwanted in ("outside the sections", "no pca step reads", "did you mean"):
+        assert unwanted not in result.output, (unwanted, result.output)
 
 
 def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca_steps, monkeypatch):

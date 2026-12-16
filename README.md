@@ -28,7 +28,7 @@ There are two basic steps to MoSeq, and this GitHub repository and the wiki supp
 The MoSeq2 toolkit enables users to model mouse behavior across different experimental groups, and measure the differences between their behavior usages, durations, transition patterns. etc.
 
 This package contains functionalities that can be used interactively in jupyter notebooks. 
-We provide a series of Jupyter Notebooks that cover the entire MoSeq pipeline to process their depth videos of mice, and segment their behavior into what is denoted as "syllables". In addition to the Jupyter notebooks, MoSeq has a Command Line Interface. Consult the wiki page for more detailed documentation of the MoSeq pipeline [here](https://github.com/dattalab/moseq2-app/wiki).
+We provide one Jupyter notebook that covers the entire MoSeq pipeline: it processes depth videos of mice and segments their behavior into what is denoted as "syllables". In addition to the notebook, MoSeq has a Command Line Interface. Consult the wiki page for more detailed documentation of the MoSeq pipeline [here](https://github.com/dattalab/moseq2-app/wiki).
 
 # Getting Started
 
@@ -50,7 +50,7 @@ Verified on Linux; macOS and Windows support is being verified.
 
 Then open the [MoSeq2 pipeline notebook](https://github.com/dattalab/moseq2-app/blob/release/notebooks/MoSeq2-Pipeline.ipynb), which takes you through every step from recordings to syllables to comparing your groups.
 
-### **[The installation guide](https://github.com/dattalab/moseq2-app/wiki/MoSeq2-Installation) carries the whole procedure, including how to launch Jupyter so the notebooks' video widgets work.**
+### **[The installation guide](https://github.com/dattalab/moseq2-app/wiki/MoSeq2-Installation) carries the whole procedure, including how to launch Jupyter so the notebook's video widgets work.**
 
 You can find more information about the MoSeq2 package suite, the acquisition and analysis pipeline, documentation for Command Line Interface (CLI), tutorials, etc. in the [wiki](https://github.com/dattalab/moseq2-app/wiki). If you want to explore MoSeq functionalities, check out the guide for [downloading test data](https://github.com/dattalab/moseq2-app/wiki/Download-Test-Data).
 
