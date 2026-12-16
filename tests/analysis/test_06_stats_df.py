@@ -29,7 +29,7 @@ import pytest
 
 from moseq2_viz.model.util import compute_behavioral_statistics
 
-from conftest import STATISTICS
+from chain_settings import STATISTICS
 
 #: The columns that identify a row, and the two statistics the cell exists
 #: to produce.

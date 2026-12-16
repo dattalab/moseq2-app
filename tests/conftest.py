@@ -21,6 +21,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 import pytest
 
+from chain_settings import MODEL_SETTINGS
 from fixtures import fetch_analysis_bundle, fetch_raw_sessions
 from widgets import capture_display
 
@@ -191,17 +192,6 @@ def moseq_df(made_df):
     import pandas as pd
 
     return pd.read_parquet(made_df.dataframe_file)
-
-
-#: What ``moseq2 analyze`` computes the statistics with: usage as a probability
-#: rather than a raw count, one row per session per syllable, syllables
-#: numbered by how much they are used.
-STATISTICS = {
-    "count": "usage",
-    "groupby": ["group", "uuid"],
-    "usage_normalization": True,
-    "syllable_key": "labels (usage sort)",
-}
 
 
 @pytest.fixture(scope="session")
@@ -424,22 +414,6 @@ def changepoints(project, configured, scores):
     this is the yardstick rather than an output.
     """
     return scores.parent / "changepoints.h5"
-
-
-#: The model section the chain fits with: config.yaml's defaults, but 100 rounds rather than 300 and two folds, as
-#: 1.x's chain had them. ``kappa`` stays empty, so the fit finds kappa for the median time between the changepoints.
-MODEL_SETTINGS = {
-    "npcs": 10,
-    "max_states": 100,
-    "robust": True,
-    "save_model": True,
-    "separate_trans": False,
-    "num_iter": 100,
-    "kappa": None,
-    "target_duration": None,
-    "hold_out": False,
-    "nfolds": 2,
-}
 
 
 @pytest.fixture(scope="session")

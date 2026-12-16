@@ -11,10 +11,12 @@ commas in a ``.csv``), a field with one comma and no point is a decimal comma, a
 words is a header, and lines starting with ``#`` are comments. The unit follows from the median
 step between lines: under 1 is seconds, over 5,000 is microseconds, anything else milliseconds.
 
-``align`` matches the timestamps to the frames the video holds: a longer list is cut to the frames,
-and a shorter one is extended one median step at a time, with the number added returned for the
-record. ``nominal_interval_ms`` is the camera's frame interval and ``gaps`` marks every frame that
-follows an interval of more than ``GAP_INTERVALS`` of them: one dropped frame or more.
+``match`` matches the timestamps to the frames the video holds, and no timestamp is ever made up. A
+longer list is cut to the frames. A shorter one by up to ``SHORT_SECONDS`` of frames means the camera
+stopped while the timestamp file was being written: the frames past the last timestamp are left out.
+A shorter one by more stops the extraction (``TimestampCountError``). ``nominal_interval_ms`` is the
+camera's frame interval and ``gaps`` marks every frame that follows an interval of more than
+``GAP_INTERVALS`` of them: one dropped frame or more.
 """
 
 from __future__ import annotations
@@ -27,14 +29,16 @@ import numpy as np
 from moseq2_common.errors import in_sentence
 from moseq2_common.records import InputError, StepInputError
 
-__all__ = ["GAP_INTERVALS", "TIMESTAMP_UNIT", "TimestampsError", "align", "find", "gaps", "nominal_interval_ms",
-           "parse"]
+__all__ = ["GAP_INTERVALS", "SHORT_SECONDS", "TIMESTAMP_UNIT", "TimestampCountError", "TimestampsError", "find",
+           "gaps", "match", "nominal_interval_ms", "parse", "short_frames_allowed"]
 
 #: The unit ``results.h5``'s ``/timestamps`` are in, as its ``unit`` attribute names it.
 TIMESTAMP_UNIT = "milliseconds"
 
 #: A frame interval longer than this many nominal intervals is a gap: at least one frame was dropped.
 GAP_INTERVALS = 1.75
+#: The most frames, in seconds of the recording, that may follow the last timestamp: they are left out.
+SHORT_SECONDS = 1.0
 #: The median frame interval is the nominal one when it falls in this range, in ms.
 _PLAUSIBLE_INTERVAL_MS = (5.0, 200.0)
 _DEFAULT_FPS = 30.0
@@ -42,6 +46,10 @@ _DEFAULT_FPS = 30.0
 
 class TimestampsError(StepInputError, FileNotFoundError):
     """A recording's timestamps cannot be found, or hold none."""
+
+
+class TimestampCountError(StepInputError, ValueError):
+    """A recording's timestamps stop more than ``SHORT_SECONDS`` of frames before its frames do."""
 
 
 def _no_timestamps_error(recording, looked_in, empty=None, where="next to it") -> TimestampsError:
@@ -150,16 +158,37 @@ def find(recording) -> tuple[np.ndarray, str]:
     raise _no_timestamps_error(path, looked_in)
 
 
-def align(timestamps_ms: np.ndarray, n_frames: int) -> tuple[np.ndarray, int]:
-    """``(timestamps, n_added)``: ``timestamps_ms`` cut or extended to ``n_frames``; see the module docstring."""
+def short_frames_allowed(fps: float) -> int:
+    """The most frames a recording at ``fps`` frames a second may hold past its last timestamp:
+    ``SHORT_SECONDS`` of them, to the nearest frame."""
+    return int(round(SHORT_SECONDS * float(fps)))
+
+
+def match(timestamps_ms: np.ndarray, n_frames: int, fps: float, *, recording: str, source: str,
+          in_tarball: bool = False) -> tuple[np.ndarray, int, int]:
+    """``(timestamps, frames_left_out, timestamps_left_out)``: ``timestamps_ms`` matched to a recording of
+    ``n_frames`` frames at ``fps`` frames a second (module docstring). ``timestamps`` holds one per frame that is
+    extracted from: every frame, or the frames up to the last timestamp.
+
+    Raises ``TimestampCountError``, naming ``recording`` and ``source`` (where the timestamps were read), when
+    more than ``short_frames_allowed(fps)`` frames follow the last timestamp; ``in_tarball`` says the file
+    belongs inside the recording's ``.tar.gz``.
+    """
     found = np.asarray(timestamps_ms, dtype=np.float64)
     if found.size >= n_frames:
-        return found[:n_frames].copy(), 0
-    if found.size == 0:
-        raise ValueError("align needs at least one timestamp to extend")
-    step = float(np.median(np.diff(found))) if found.size >= 2 else 1000.0 / _DEFAULT_FPS
-    added = n_frames - found.size
-    return np.concatenate([found, found[-1] + step * np.arange(1, added + 1, dtype=np.float64)]), added
+        return found[:n_frames].copy(), 0, int(found.size - n_frames)
+    short = int(n_frames - found.size)
+    allowed = short_frames_allowed(fps)
+    if short > allowed:
+        where = "inside the tarball" if in_tarball else "beside it"
+        raise TimestampCountError(
+            f"{recording} has {n_frames} frames but {source} holds {found.size} timestamps, {short} fewer. A "
+            f"recording can end at most {allowed} frames (one second) after its last timestamp, when the camera "
+            "stopped while the timestamp file was being written; this many fewer usually means the timestamp file "
+            "belongs to another recording, was cut short when copied, or could not be read in full.",
+            fix=f"put the recording's own full timestamp file {where}, as the acquisition software wrote it, and "
+                "extract the recording again.")
+    return found.copy(), short, 0
 
 
 def nominal_interval_ms(timestamps_ms: np.ndarray, fps: float | None = None) -> float:

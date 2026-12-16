@@ -115,9 +115,9 @@ def test_an_unfinished_extraction_still_gets_the_frame_count_check(unextracted):
     assert result.h5_file == unextracted / "proc" / "results.h5"
     depth_ts = unextracted / "depth_ts.txt"
     assert reporter.warnings == [
-        f"{unextracted / 'depth.avi'} has 600 frames but {depth_ts} holds 599 timestamps, so the last 1 frames are "
-        f"given times one median frame interval apart. If {depth_ts} belongs to another recording or was cut short "
-        "when copied, put the recording's own full timestamp file back beside it and extract it again."]
+        f"{unextracted / 'depth.avi'} has 600 frames but {depth_ts} holds 599 timestamps, so the last frame after "
+        "the last timestamp is left out of the extraction. A recording usually ends this way when the camera stopped "
+        "while the timestamp file was being written; the frames before it are extracted as usual."]
 
 
 def test_a_finished_mkv_is_skipped_quietly(tmp_path, capsys):

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from moseq2_common.yaml import read_yaml
 
-from conftest import MODEL_SETTINGS
+from chain_settings import MODEL_SETTINGS
 from test_03_config import plain
 
 

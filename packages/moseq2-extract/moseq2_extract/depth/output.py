@@ -14,12 +14,14 @@ folder, deleted when the extraction ends, however it ends.
 - ``/scalars/<name>``: the 17 float32 scalars (``heading.smooth.SCALAR_NAMES``), each with its
   ``description``; NaN where no animal was found, except areas and heights, which are 0.
 - ``/timestamps``: float64, each frame's time in ms, attribute ``unit`` ``milliseconds``.
-- ``/metadata/uuid``, ``/metadata/fps`` (frames a second, from the timestamps' median interval),
+- ``/metadata/uuid``, ``/metadata/fps`` (frames a second, from the timestamps' median interval to the
+  nearest whole frame),
   ``/metadata/acquisition/<key>`` (``metadata.json`` as the acquisition software wrote it, or its
   stand-in: ``SessionName`` the recording's folder, ``SubjectName`` and ``StartTime`` empty).
 - ``/metadata/extraction/roi``: bool ``(H, W)``, the arena floor in the raw frame, whose bounding box's
-  corner is the origin of the ``*_px`` centroids. ``flips``: bool, the frames whose heading points
-  against the body axis the tracker kept. ``true_depth``: the floor's depth in mm.
+  corner is the origin of the ``*_px`` centroids. ``flips``: bool, False on every frame, since each
+  crop in ``/frames`` is already turned by the animal's heading; crowd movies read it when it is
+  present. ``true_depth``: the floor's depth in mm.
   ``first_frame_idx``, ``last_frame_idx``: the frames of the recording extracted, ``[first, last)``.
 - ``/metadata/extraction/probe``: the startup probe's values as attributes (``types.Probe``), with
   ``pixel_size_mm`` and ``crop_size_px``, the output crop the frames were cut at.
@@ -50,8 +52,8 @@ import numpy as np
 
 from moseq2_common.timestamps import FRAME_RATE_PATH
 
-__all__ = ["CACHE_BLOCK", "MISC_FILES", "MOVIE_HEIGHTS_MM", "SCALAR_DESCRIPTIONS", "FrameCache", "MemoryCache",
-           "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
+__all__ = ["CACHE_BLOCK", "FLIPS_DESCRIPTION", "MISC_FILES", "MOVIE_HEIGHTS_MM", "SCALAR_DESCRIPTIONS", "FrameCache",
+           "MemoryCache", "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
 
 #: Frames per block the cache appends, and its h5 chunk length.
 CACHE_BLOCK = 64
@@ -82,6 +84,10 @@ SCALAR_DESCRIPTIONS = {
     "angle": "Heading (radians, counterclockwise with y up, unwrapped)",
     "velocity_theta": "Direction of the 2D velocity (radians, arctan2(vy, vx))",
 }
+
+#: The description ``results.h5`` stores with ``/metadata/extraction/flips``.
+FLIPS_DESCRIPTION = ("False on every frame: each crop in /frames is already turned by the animal's heading "
+                     "(scalars/angle), so the head points along +x")
 
 
 #: The real-time files an acquisition can leave beside a recording, copied into ``results.h5`` under
@@ -354,8 +360,8 @@ class ResultsFile:
         self.frames[start:stop] = frames
         self.masks[start:stop] = masks
 
-    def write_trajectory(self, scalars: dict, timestamps_ms: np.ndarray, flips: np.ndarray) -> None:
-        """The 17 scalars, the timestamps and the flips."""
+    def write_trajectory(self, scalars: dict, timestamps_ms: np.ndarray) -> None:
+        """The 17 scalars, the timestamps and the flips, False on every frame."""
         for name, values in scalars.items():
             dataset = self.file.create_dataset(f"scalars/{name}", data=np.asarray(values, np.float32),
                                                compression="gzip")
@@ -363,9 +369,9 @@ class ResultsFile:
         ts = self.file.create_dataset("timestamps", data=np.asarray(timestamps_ms, np.float64), compression="gzip")
         ts.attrs["description"] = "Each frame's time"
         ts.attrs["unit"] = "milliseconds"
-        flipped = self.file.create_dataset("metadata/extraction/flips", data=np.asarray(flips, bool),
+        flipped = self.file.create_dataset("metadata/extraction/flips", data=np.zeros(len(timestamps_ms), bool),
                                            compression="gzip")
-        flipped.attrs["description"] = "The frames whose heading points against the body axis the tracker kept"
+        flipped.attrs["description"] = FLIPS_DESCRIPTION
 
     def write_metadata(self, *, uuid: str, fps: float, acquisition: dict, roi: np.ndarray, true_depth_mm: float,
                        frame_range: tuple[int, int], probe: dict, crop: dict, qc_frames: dict, qc_summary: dict,

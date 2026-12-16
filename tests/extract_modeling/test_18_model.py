@@ -27,7 +27,7 @@ import joblib
 import numpy as np
 import pytest
 
-from conftest import MODEL_SETTINGS
+from chain_settings import MODEL_SETTINGS
 from test_06_extract import RECORDINGS
 from test_09_aggregate import entries
 from test_15_scores import uuids
