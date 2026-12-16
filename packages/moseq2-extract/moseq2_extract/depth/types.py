@@ -98,14 +98,18 @@ arena and it connects through small depth steps to the animal inside.
 - ``background``: ``Background``.
 - ``arena``: ``Arena``, found in ``background.depth_mm``.
 - ``roi3d``: ``Roi3D``, built from ``background.depth_mm``.
-- ``background_mode``: ``"quantile"`` or ``"plane"``.
+- ``background_mode``: ``"quantile"``, ``"plane_over_burn_in"`` or ``"plane"``.
 - ``effective_background_mm``: float32 ``(H, W)``, what heights and the floor drift are measured
-  against: ``background.depth_mm``, or under ``"plane"`` the floor plane inside the arena and the
-  background outside it.
+  against: ``background.depth_mm``; under ``"plane_over_burn_in"`` the floor plane over
+  ``burnt_in_patch`` and the background elsewhere; under ``"plane"`` the floor plane inside the arena
+  and the background outside it.
 - ``height_background_mm``: float32 ``(H, W)``, ``effective_background_mm`` with the floor plane
   filled into pixels inside the arena where the background held no depth.
 - ``height_background_valid``: bool ``(H, W)``, where ``height_background_mm`` holds a usable depth
   (above 100 mm).
+- ``burnt_in_patch``: bool ``(H, W)``, where the background holds something raised that moved away
+  during the recording (some sample frames show the floor there): an animal burnt into the
+  background, as opposed to an object standing on the floor. Empty when there is none.
 
 ``Heights`` (``heights.py``): one frame's signed heights over a window of the image.
 
@@ -135,7 +139,8 @@ from it.
 - ``pup``: whether the animal is pup-sized; ``zoom``: the segmenter's zoom for it (1.0 otherwise).
 - ``cable_score``: the fraction of probe frames showing elevated pixels near the animal but outside
   it; ``cable_detected``: whether that flags a cable.
-- ``burn_in``: whether the background had the animal burnt in and was replaced by the floor plane.
+- ``burn_in``: whether the background had the animal burnt in, so that heights are measured against
+  the floor plane over ``Stage1.burnt_in_patch``.
 - ``n_frames``: probe frames; ``n_found``, ``n_found_rat_scale``: frames with an animal at grid
   scale 1.0 and 0.45.
 - ``cable_confidence``: how sure ``cable_detected`` is: ``"high"``, ``"moderate"`` or ``"low"``, or
@@ -146,6 +151,9 @@ from it.
 - ``arena_coverage``: the fraction of the arena floor the grid covers at grid scale 1.0.
 - ``full_arena_scale``: the grid scale of the full-arena pass: ``grid_scale``, or for a mouse in an
   arena wider than the 1.0 grid, the smaller scale at which the grid covers it.
+- ``found_fraction``: the fraction of probe frames in which the probe the measurements came from found
+  an animal. The rules accept as little as 0.20, and a low one is worth showing in the preview and
+  the diagnostics, since the size was measured on few frames.
 
 ``Candidate`` (filled by segmentation, read by tracking and the crops): one blob the segmenter
 found, measured at the animal's own depth.
@@ -327,6 +335,7 @@ class Stage1:
     effective_background_mm: np.ndarray
     height_background_mm: np.ndarray
     height_background_valid: np.ndarray
+    burnt_in_patch: np.ndarray
 
 
 @dataclass
@@ -374,6 +383,7 @@ class Probe:
     arena_coverage: float = 1.0
     full_arena_scale: float = 1.0
     cable_score_85: float = 0.0
+    found_fraction: float = 1.0
 
     @property
     def cable_score_combined(self) -> float:

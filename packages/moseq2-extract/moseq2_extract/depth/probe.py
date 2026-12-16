@@ -16,15 +16,15 @@ memory. Steps:
 2. **Pups.** When the 1.0 probe finds the animal in under 85% of frames and the 0.45 probe in under
    half, the segmenter also runs zoomed 1.8 times (1.11 mm grid pixels) on the tiled canvas
    (``segment.tiled_canvas``).
-3. **Burn-in.** When the background holds an elevated patch inside the arena
-   (``Arena.static_object_mask``, background over 15 mm above the floor plane) or no probe found the
-   animal in 20% of frames, the probes run again with the floor plane as the background inside the
-   arena (``stage1.use_floor_plane_background``). With ``f`` the largest found fraction of the
-   probes (the zoomed one included when it ran), the animal is burnt in when the floor plane raises
-   ``f`` by at least 0.20, or lifts it from under 0.70 to at least 0.90. The probe then takes the
-   floor plane's results, and ``apply_probe`` switches the recording's background to the floor
-   plane. Counting the zoomed probe keeps a pup the grids cannot see from being mistaken for a
-   burnt-in animal when the floor plane turns a static object into a blob every frame.
+3. **Burn-in.** When the background holds a burnt-in patch (``Stage1.burnt_in_patch``: raised above
+   the floor and vacated in some sample frames), the probes run again against the floor plane over
+   that patch and the background everywhere else (``stage1.use_floor_plane_over_burn_in``). With
+   ``f`` the largest found fraction of the probes (the zoomed one included when it ran), the animal
+   is burnt in when that raises ``f`` by at least 0.20, or lifts it from under 0.70 to at least
+   0.90. The probe then takes those results, and ``apply_probe`` switches the recording's background
+   the same way. An object standing on the floor stays in the background throughout, since it never
+   shows the floor; so does an animal that never left its spot in any sample frame, which the probe
+   cannot tell from an object.
 4. **Rules.** With ``f`` the found fraction and ``A`` the median area of each probe:
 
    - rat-scale when ``f(0.45) >= 0.5`` and ``A(0.45) >= 3600`` mm², or ``A(0.45) >= 2800`` mm² with
@@ -33,10 +33,14 @@ memory. Steps:
    - otherwise a mouse when ``f(1.0) >= 0.85`` and ``A(1.0) >= 550`` mm²: grid scale 1.0;
    - otherwise a pup when the zoomed probe found it in at least half its frames under 650 mm², or
      ``f(1.0) >= 0.85`` with ``A(1.0)`` under 550 mm²: grid scale 1.0, the zoomed probe's (or the 1.0
-     probe's) measurements, and the segmenter zoomed ``clamp(sqrt(1500 / max(A, 200)), 1, 2)``.
+     probe's) measurements, and the segmenter zoomed ``clamp(sqrt(1500 / max(A, 200)), 1, 2)``;
+   - otherwise, when ``f(1.0) >= 0.20``: a mouse with the 1.0 probe's measurements when
+     ``A(1.0) >= 550`` mm², else a pup with the zoomed probe's measurements (the zoomed probe runs now
+     if it has not) when that found the animal in at least 20% of frames, else with the 1.0 probe's.
 
    A probe that finds an animal in under 20% of frames at every scale raises
    ``AnimalNotFoundError``; one that fits none of the rules raises ``AnimalSizeError``.
+   ``found_fraction`` is the found fraction of the probe the measurements came from.
 5. **What follows.** The output crop is 80 pixels of 4.5 mm for a rat-scale animal or one whose
    95th-percentile length exceeds 135 mm, else of 2.0 mm. The bounds are ``bounds(A, H)`` of the
    median area and height. A mouse in an arena the 1.0 grid covers under 95% of runs its full-arena
@@ -55,6 +59,7 @@ The probe writes to and reads from a small YAML file (``write_probe``, ``read_pr
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, replace
 
 import cv2
@@ -66,7 +71,7 @@ from moseq2_extract.depth import model_contract as mc
 from moseq2_extract.depth.grid import build_arena_grid
 from moseq2_extract.depth.roi3d import with_min_seed_area
 from moseq2_extract.depth.segment import grid_canvas, infer_canvas, pack_canvas, physical_moments, tiled_canvas
-from moseq2_extract.depth.stage1 import use_floor_plane_background
+from moseq2_extract.depth.stage1 import use_floor_plane_over_burn_in
 from moseq2_extract.depth.types import Probe, Stage1
 
 __all__ = ["CABLE_SPIKE_MM", "MIN_FOUND_FRACTION", "PROBE_FRAMES", "AnimalNotFoundError", "AnimalSizeError",
@@ -268,23 +273,28 @@ def _not_found(recording, s100, s045, zoomed) -> AnimalNotFoundError:
             f"sees the arena floor. If it does, report the recording at {ISSUES}.")
 
 
+def _area(summary: ScaleSummary) -> str:
+    return f" (median {summary.median('areas'):,.0f} mm²)" if summary.n_found else ""
+
+
 def _no_rule(recording, s100, s045, zoomed) -> AnimalSizeError:
-    zoomed_text = (f", and zoomed for a pup in {zoomed.n_found} (median {zoomed.median('areas'):,.0f} mm²)"
-                   if zoomed is not None else "")
+    zoomed_text = f", and zoomed for a pup in {zoomed.n_found}{_area(zoomed)}" if zoomed is not None else ""
     return AnimalSizeError(
         f"The startup probe could not tell the size of the animal in {recording}. Of {s100.n_frames} background "
-        f"sample frames it found an animal in {s100.n_found} at the mouse grid (median area "
-        f"{s100.median('areas'):,.0f} mm²) and in {s045.n_found} at the rat grid (median "
-        f"{s045.median('areas'):,.0f} mm²){zoomed_text}. A mouse is expected in at least 85% of the frames at "
-        "the mouse grid with at least 550 mm², a rat in at least half at the rat grid with at least 3,600 mm², "
-        "and a pup in at least half of the zoomed frames with under 650 mm².",
+        f"sample frames it found an animal in {s100.n_found} at the mouse grid{_area(s100)} and in "
+        f"{s045.n_found} at the rat grid{_area(s045)}{zoomed_text}. Measuring the animal needs it in at least "
+        f"{MIN_FOUND_FRACTION:.0%} of the frames at the mouse grid, or, for a rat, in at least half of the "
+        "frames at the rat grid with at least 3,600 mm² (2,800 mm² when that is well above its area at the "
+        "mouse grid).",
         fix=f"check that the recording shows one animal in the arena for most of its length. If it does, report "
             f"the recording at {ISSUES}, since the probe's rules do not cover it.")
 
 
 def decide(s100: ScaleSummary, s045: ScaleSummary, zoomed: ScaleSummary | None, *, arena_span_mm: float,
-           burn_in: bool = False, recording: str = "the recording") -> Probe:
-    """The probe's result from its passes; see the module docstring, steps 4 to 6."""
+           burn_in: bool = False, recording: str = "the recording",
+           run_zoomed: Callable[[], ScaleSummary] | None = None) -> Probe:
+    """The probe's result from its passes; see the module docstring, steps 4 to 6. ``run_zoomed`` runs the
+    zoomed probe for the pup fallback when ``zoomed`` is None; without it the fallback uses the 1.0 probe."""
     f100, f045 = s100.found, s045.found
     a100, a045 = s100.median("areas"), s045.median("areas")
     f_zoom = zoomed.found if zoomed is not None else 0.0
@@ -301,6 +311,13 @@ def decide(s100: ScaleSummary, s045: ScaleSummary, zoomed: ScaleSummary | None, 
         chosen, scale, pup = zoomed, mc.GRID_SCALE_MOUSE, True
     elif f100 >= 0.85 and a100 < 550.0:
         chosen, scale, pup = s100, mc.GRID_SCALE_MOUSE, True
+    elif f100 >= MIN_FOUND_FRACTION and a100 >= 550.0:
+        chosen, scale = s100, mc.GRID_SCALE_MOUSE
+    elif f100 >= MIN_FOUND_FRACTION:
+        if zoomed is None and run_zoomed is not None:
+            zoomed = run_zoomed()
+        use_zoomed = zoomed is not None and zoomed.found >= MIN_FOUND_FRACTION
+        chosen, scale, pup = (zoomed if use_zoomed else s100), mc.GRID_SCALE_MOUSE, True
     else:
         raise _no_rule(recording, s100, s045, zoomed)
 
@@ -326,7 +343,7 @@ def decide(s100: ScaleSummary, s045: ScaleSummary, zoomed: ScaleSummary | None, 
         pup=pup, zoom=zoom, cable_score=cable_score, cable_detected=detected, burn_in=burn_in,
         n_frames=s100.n_frames, n_found=s100.n_found, n_found_rat_scale=s045.n_found, cable_confidence=confidence,
         n_found_zoomed=zoomed.n_found if zoomed is not None else 0, arena_coverage=s100.coverage,
-        full_arena_scale=full_scale, cable_score_85=cable_85)
+        full_arena_scale=full_scale, cable_score_85=cable_85, found_fraction=chosen.found)
 
 
 def probe_recording(samples: np.ndarray, stage1: Stage1, session, recording: str = "the recording") -> Probe:
@@ -344,35 +361,37 @@ def probe_recording(samples: np.ndarray, stage1: Stage1, session, recording: str
     grid_100 = build_arena_grid(arena, intrinsics, scale=mc.GRID_SCALE_MOUSE)
     grid_045 = build_arena_grid(arena, intrinsics, scale=mc.GRID_SCALE_RAT)
 
+    def zoomed_probe(st):
+        return probe_scale(frames, st, tiled_canvas(st, mc.GRID_MM_PER_PX / PUP_PROBE_ZOOM), run,
+                           exclude_spikes=True)
+
     def probes(st):
         s100 = probe_scale(frames, st, grid_canvas(st, grid_100), run, exclude_spikes=True, cable=True)
         s045 = probe_scale(frames, st, grid_canvas(st, grid_045), run, exclude_spikes=False)
-        zoomed = None
-        if s100.found < 0.85 and s045.found < 0.5:
-            zoomed = probe_scale(frames, st, tiled_canvas(st, mc.GRID_MM_PER_PX / PUP_PROBE_ZOOM), run,
-                                 exclude_spikes=True)
+        zoomed = zoomed_probe(st) if s100.found < 0.85 and s045.found < 0.5 else None
         return s100, s045, zoomed
 
     def best(found):
         return max(s.found for s in found if s is not None)
 
-    found = probes(probing)
+    found, used = probes(probing), probing
     burn_in = False
-    if np.any(arena.static_object_mask) or best(found) < MIN_FOUND_FRACTION:
-        on_plane = probes(use_floor_plane_background(probing))
-        before, after = best(found), best(on_plane)
+    if np.any(stage1.burnt_in_patch):
+        patched = use_floor_plane_over_burn_in(probing)
+        on_patch = probes(patched)
+        before, after = best(found), best(on_patch)
         if after - before >= _BURN_IN_GAIN or (before < _BURN_IN_FROM and after >= _BURN_IN_TO):
-            burn_in, found = True, on_plane
+            burn_in, found, used = True, on_patch, patched
     s100, s045, zoomed = found
     return decide(s100, s045, zoomed, arena_span_mm=max(grid_100.arena_size_mm), burn_in=burn_in,
-                  recording=recording)
+                  recording=recording, run_zoomed=lambda: zoomed_probe(used))
 
 
 def apply_probe(stage1: Stage1, probe: Probe) -> Stage1:
-    """``stage1`` as the probe found the recording: the floor plane as background when the animal was burnt
-    in, and the 3D test's smallest seed from the animal's size."""
-    if probe.burn_in and stage1.background_mode != "plane":
-        stage1 = use_floor_plane_background(stage1)
+    """``stage1`` as the probe found the recording: heights measured against the floor plane over the
+    burnt-in patch when the animal was burnt in, and the 3D test's smallest seed from the animal's size."""
+    if probe.burn_in and stage1.background_mode == "quantile":
+        stage1 = use_floor_plane_over_burn_in(stage1)
     return replace(stage1, roi3d=with_min_seed_area(stage1.roi3d, probe.min_seed_area_mm2))
 
 
