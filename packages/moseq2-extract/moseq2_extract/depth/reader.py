@@ -1,0 +1,491 @@
+"""Reading a depth recording: an ``.avi``, an Azure Kinect ``.mkv``, a raw ``.dat``, or a ``.tar.gz`` holding one.
+
+``open_recording`` reads what the recording says about itself (frame size, frame rate, length, an
+Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
+order, from any start frame, in one pass; ``Recording.sample`` reads frames spread across the whole
+recording for the background.
+
+Every frame comes back as a ``(H, W)`` uint16 array of depths in mm, in the machine's byte order.
+For speed a frame is not copied out of the buffer it was read into, so it is read-only for a
+``.dat``; a caller that keeps or changes a frame copies it first.
+
+- ``.avi``: decoded by PyAV with frame threading (``threads`` decoder threads).
+- ``.mkv``: the track titled ``DEPTH``. An Azure Kinect stores raw 16-bit samples, which are taken
+  straight from each packet without decoding.
+- ``.dat``: headerless 16-bit samples. The frame size and byte order are the ``DepthResolution``
+  (``[width, height]``) and ``IsLittleEndian`` of the ``metadata.json`` beside it; without one, the
+  frame size is the known camera size that divides the file into whole frames (when several do,
+  the one whose rows line up best).
+- ``.tar.gz``: the ``depth.dat`` inside, with the archive's ``metadata.json``. A gzip stream can only
+  be read forwards, so every read is one pass from the start of the archive.
+
+Reaching a start frame in a video seeks to the keyframe before it and decodes forward. An ``.avi``
+stamps frames at a constant rate, so a frame's time follows from its index; an ``.mkv`` stamps each
+frame when it was captured, so its frame times are read once
+(``moseq2_extract.io.video._frame_timestamps``, kept while the file is unchanged), which reads the
+whole file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tarfile
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import av
+import numpy as np
+
+from moseq2_common.records import InputError
+
+__all__ = ["KNOWN_SIZES", "Recording", "RecordingError", "open_recording"]
+
+#: The depth image sizes of the cameras MoSeq2 knows, ``(width, height)``.
+KNOWN_SIZES = ((512, 424), (640, 576), (640, 480), (320, 288), (1024, 1024))
+#: Frames read from a ``.dat`` at a time.
+_DAT_BATCH = 16
+#: Members of a ``.tar.gz`` kept in memory as they pass, for the timestamps and metadata.
+TEXT_MEMBERS = ("depth_ts.txt", "timestamps.csv", "metadata.json")
+#: Fewer sampled frames than this, out of the number asked for, and sampling reads the recording in order.
+_MIN_SEEK_SAMPLES = 10
+_SAMPLE_SEED = 31
+
+
+class RecordingError(InputError):
+    """A depth recording that cannot be read."""
+
+
+@dataclass
+class Recording:
+    """An open depth recording; see the module docstring.
+
+    ``kind`` is ``"avi"``, ``"mkv"``, ``"dat"`` or ``"tar"``. ``fps`` is the rate the video
+    declares (None for a ``.dat``), ``duration_s`` its length in seconds when the container records
+    one, and ``n_frames_hint`` its frame count from the header or the duration, or exact for a
+    ``.dat`` and an ``.avi`` whose header counts its frames (``exact_count``). ``calibration`` is the
+    Azure Kinect calibration file stored in an ``.mkv`` and
+    ``depth_mode`` its ``K4A_DEPTH_MODE``. ``text_files`` holds the small files of a ``.tar.gz``
+    (``TEXT_MEMBERS``) by name.
+    """
+
+    path: Path
+    kind: str
+    width: int
+    height: int
+    fps: float | None = None
+    duration_s: float | None = None
+    n_frames_hint: int | None = None
+    exact_count: bool = False
+    calibration: bytes | None = None
+    depth_mode: str = ""
+    stream_index: int = 0
+    dtype: str = "<u2"
+    member: str = "depth.dat"
+    text_files: dict = field(default_factory=dict)
+
+    @property
+    def n_frames(self) -> int:
+        """The exact number of frames: from the size of a ``.dat``, the header of an ``.avi``, or every
+        frame's timestamp in an ``.mkv`` (which reads through the file once, then is kept)."""
+        if self.exact_count:
+            return int(self.n_frames_hint)
+        return len(self._timestamps())
+
+    def _timestamps(self) -> tuple:
+        from moseq2_extract.io.video import _fingerprint, _frame_timestamps
+
+        return _frame_timestamps(str(self.path), self.stream_index, _fingerprint(str(self.path)))
+
+    def container_timestamps_ms(self) -> np.ndarray | None:
+        """Every frame's presentation time from the video container, in ms; None for a ``.dat``."""
+        if self.kind in ("dat", "tar"):
+            return None
+        with _open(self.path) as container:
+            time_base = float(container.streams[self.stream_index].time_base)
+        return np.asarray(self._timestamps(), dtype=np.float64) * time_base * 1000.0
+
+    def frames(self, start: int = 0, stop: int | None = None, threads: int = 2) -> Iterator[tuple[int, np.ndarray]]:
+        """``(index, frame)`` for frames ``start`` up to ``stop`` (the end when None), in order."""
+        start = max(0, int(start))
+        if stop is not None and stop <= start:
+            return iter(())
+        if self.kind == "dat":
+            return self._dat_frames(start, stop)
+        if self.kind == "tar":
+            return self._tar_frames(start, stop)
+        return self._video_frames(start, stop, threads)
+
+    def _frame_bytes(self) -> int:
+        return self.width * self.height * 2
+
+    def _from_buffer(self, buffer, n: int) -> np.ndarray:
+        frames = np.frombuffer(buffer, dtype=self.dtype, count=n * self.width * self.height)
+        frames = frames.reshape(n, self.height, self.width)
+        return frames if frames.dtype == np.uint16 else frames.astype(np.uint16)
+
+    def _read_batches(self, f, start: int, stop: int | None) -> Iterator[tuple[int, np.ndarray]]:
+        frame_bytes = self._frame_bytes()
+        index = start
+        while stop is None or index < stop:
+            want = _DAT_BATCH if stop is None else min(_DAT_BATCH, stop - index)
+            buffer = f.read(want * frame_bytes)
+            n = len(buffer) // frame_bytes
+            if n == 0:
+                return
+            batch = self._from_buffer(buffer, n)
+            for j in range(n):
+                yield index, batch[j]
+                index += 1
+            if n < want:
+                return
+
+    def _dat_frames(self, start, stop):
+        with open(self.path, "rb") as f:
+            f.seek(start * self._frame_bytes())
+            yield from self._read_batches(f, start, stop)
+
+    def _tar_frames(self, start, stop):
+        with tarfile.open(self.path, "r|gz") as tar:
+            for member in tar:
+                if member.name == self.member:
+                    f = tar.extractfile(member)
+                    _skip(f, start * self._frame_bytes())
+                    yield from self._read_batches(f, start, stop)
+                    return
+
+    def _video_frames(self, start, stop, threads):
+        with _open(self.path) as container:
+            stream = container.streams[self.stream_index]
+            first_pts = None
+            if start > 0:
+                first_pts = self._start_pts(stream, start)
+                if first_pts is None:
+                    return
+                container.seek(first_pts, stream=stream, backward=True, any_frame=False)
+            codec = stream.codec_context
+            if codec.name == "rawvideo" and codec.pix_fmt in ("gray16be", "gray16le"):
+                yield from self._raw_packets(container, stream, start, stop, first_pts)
+                return
+            codec.thread_type = "AUTO"
+            codec.thread_count = max(1, int(threads))
+            index = start
+            for frame in container.decode(stream):
+                if first_pts is not None and frame.pts is not None and frame.pts < first_pts:
+                    continue
+                if stop is not None and index >= stop:
+                    return
+                yield index, _as_depth(frame.to_ndarray())
+                index += 1
+
+    def _start_pts(self, stream, start: int) -> int | None:
+        """The presentation time of frame ``start``, or None past the end. An ``.avi`` stamps its frames at
+        a constant rate, one frame duration apart, so the time follows from the index; an ``.mkv`` stamps
+        each frame when it was captured, so frame ``start``'s time is read from the list of every frame's
+        time, which costs one read through the file the first time."""
+        if self.kind == "avi" and stream.base_rate:
+            if self.exact_count and start >= self.n_frames_hint:
+                return None
+            step = 1.0 / (float(stream.base_rate) * float(stream.time_base))
+            return int(stream.start_time or 0) + int(round(start * step))
+        timestamps = self._timestamps()
+        return timestamps[start] if start < len(timestamps) else None
+
+    def _raw_packets(self, container, stream, start, stop, first_pts):
+        dtype = ">u2" if stream.codec_context.pix_fmt == "gray16be" else "<u2"
+        expected = self._frame_bytes()
+        index = start
+        for packet in container.demux(stream):
+            if packet.dts is None:
+                continue
+            if first_pts is not None and packet.pts is not None and packet.pts < first_pts:
+                continue
+            if stop is not None and index >= stop:
+                return
+            if packet.size == expected:
+                frame = np.frombuffer(packet, dtype=dtype).reshape(self.height, self.width)
+                yield index, frame if frame.dtype == np.uint16 else frame.astype(np.uint16)
+                index += 1
+            else:
+                for decoded in packet.decode():
+                    if stop is not None and index >= stop:
+                        return
+                    yield index, _as_depth(decoded.to_ndarray())
+                    index += 1
+
+    def sample(self, n: int = 200) -> tuple[np.ndarray, np.ndarray]:
+        """``(indices, frames)``: up to ``n`` frames spread evenly across the recording, as a ``(K, H, W)``
+        uint16 array, with each one's frame index.
+
+        A ``.dat`` reads the frames at evenly spaced indices. A video seeks to evenly spaced times
+        over its first 99% and keeps the first keyframe at or after each, so a codec that stores a
+        keyframe every few frames is never decoded from the middle of a group; a time that lands on
+        a keyframe already kept adds nothing, and a keyframe's index comes from its time and the
+        declared rate. When the video is too short for that, or seeking finds fewer than 10 frames,
+        the recording is read in order, keeping every ``total // n``-th frame (a seeded reservoir
+        when the length was unknown).
+        """
+        n = max(1, int(n))
+        if self.kind in ("dat", "tar"):
+            total = int(self.n_frames_hint)
+            indices = np.unique(np.linspace(0, max(0, total - 1), min(n, total), dtype=np.int64))
+            return indices, self._read_indices(indices)
+        indices, frames = self._seek_samples(n)
+        if len(frames) < min(_MIN_SEEK_SAMPLES, n):
+            indices, frames = self._stream_samples(n)
+        return np.asarray(indices, dtype=np.int64), np.stack(frames)
+
+    def _read_indices(self, indices: np.ndarray) -> np.ndarray:
+        out = np.empty((len(indices), self.height, self.width), dtype=np.uint16)
+        frame_bytes = self._frame_bytes()
+        if self.kind == "dat":
+            with open(self.path, "rb") as f:
+                for k, i in enumerate(indices):
+                    f.seek(int(i) * frame_bytes)
+                    out[k] = self._from_buffer(f.read(frame_bytes), 1)[0]
+            return out
+        wanted = {int(i): k for k, i in enumerate(indices)}
+        stop = int(indices[-1]) + 1 if len(indices) else 0
+        for i, frame in self.frames(0, stop):
+            if i in wanted:
+                out[wanted[i]] = frame
+        return out
+
+    def _seek_samples(self, n: int) -> tuple[list, list]:
+        frames, indices = [], []
+        fps = self.fps if self.fps and self.fps > 0 else 30.0
+        duration = self.duration_s
+        if duration is None and self.n_frames_hint is not None:
+            duration = self.n_frames_hint / fps
+        if duration is None or duration <= 1.0 or (self.n_frames_hint is not None and self.n_frames_hint <= n * 3):
+            return indices, frames
+        with _open(self.path) as container:
+            stream = container.streams[self.stream_index]
+            time_base = float(stream.time_base)
+            start_pts = int(stream.start_time) if stream.start_time is not None else 0
+            start_s = start_pts * time_base
+            seen = set()
+            for t in np.linspace(0.0, max(0.0, duration * 0.99), n):
+                try:
+                    container.seek(start_pts + int(round(t / time_base)), stream=stream, backward=True,
+                                   any_frame=False)
+                except (av.FFmpegError, OSError):
+                    continue
+                found = _first_keyframe(container, stream)
+                if found is None or found[0] in seen:
+                    continue
+                pts, frame = found
+                seen.add(pts)
+                indices.append(max(0, int(round((pts * time_base - start_s) * fps))))
+                frames.append(frame)
+        return indices, frames
+
+    def _stream_samples(self, n: int) -> tuple[list, list]:
+        total = self.n_frames_hint
+        stride = max(1, int(total // max(n, 1))) if (total and total > n) else 1
+        rng = np.random.default_rng(_SAMPLE_SEED)
+        indices, frames, seen = [], [], 0
+        for i, frame in self.frames():
+            if i % stride:
+                continue
+            if len(frames) < n:
+                indices.append(i)
+                frames.append(np.array(frame, dtype=np.uint16))
+            else:
+                j = int(rng.integers(0, seen + 1))
+                if j < n:
+                    indices[j] = i
+                    frames[j] = np.array(frame, dtype=np.uint16)
+            seen += 1
+        if not frames:
+            raise RecordingError(f"{self.path} holds no frames that could be read.",
+                                 fix="check that the file finished copying and is the recording's depth file.")
+        order = np.argsort(indices)
+        return [indices[k] for k in order], [frames[k] for k in order]
+
+
+def _skip(f, n_bytes: int) -> None:
+    while n_bytes > 0:
+        got = len(f.read(min(n_bytes, 1 << 24)))
+        if got == 0:
+            return
+        n_bytes -= got
+
+
+def _as_depth(array: np.ndarray) -> np.ndarray:
+    if array.ndim == 3:
+        array = array[..., 0]
+    return array if array.dtype == np.uint16 else array.astype(np.uint16)
+
+
+def _first_keyframe(container, stream):
+    """``(pts, frame)`` of the first keyframe decoded after a seek, or None at the end."""
+    for packet in container.demux(stream):
+        for frame in packet.decode():
+            if frame.key_frame:
+                pts = int(frame.pts) if frame.pts is not None else -1
+                return pts, np.array(_as_depth(frame.to_ndarray()), dtype=np.uint16)
+    return None
+
+
+def _open(path):
+    try:
+        return av.open(str(path))
+    except (OSError, av.FFmpegError) as error:
+        raise RecordingError(
+            f"{path} could not be opened as a video ({error}).",
+            fix="check that the file finished copying and plays in a video player such as VLC. If it is damaged, "
+                "copy it again from where it was recorded.") from error
+
+
+def _is_16_bit(stream) -> bool:
+    fmt = stream.codec_context.format
+    return fmt is None or "16" in fmt.name
+
+
+def _depth_stream(container, path):
+    """The depth track: titled ``DEPTH`` (or an Azure Kinect depth track), else the first 16-bit one."""
+    streams = list(container.streams.video)
+    for stream in streams:
+        if (stream.metadata.get("title") or "").upper() == "DEPTH" or "K4A_DEPTH_TRACK" in stream.metadata:
+            return stream
+    for stream in streams:
+        if _is_16_bit(stream):
+            return stream
+    found = ", ".join(f"{s.metadata.get('title') or 'untitled'} ({s.codec_context.pix_fmt})" for s in streams)
+    raise RecordingError(f"{path} holds no 16-bit depth video: its video tracks are {found or 'none'}.",
+                         fix="point the extraction at the recording's depth file rather than an infrared or "
+                             "color video.")
+
+
+def _calibration(container) -> bytes | None:
+    for stream in container.streams:
+        if stream.type != "attachment":
+            continue
+        name = stream.metadata.get("filename", "") or getattr(stream, "name", "") or ""
+        if "calibration" in name.lower() and getattr(stream, "data", None):
+            return bytes(stream.data)
+    return None
+
+
+def _open_video(path: Path, kind: str) -> Recording:
+    with _open(path) as container:
+        stream = _depth_stream(container, path)
+        fps = float(stream.average_rate) if stream.average_rate else None
+        duration = float(container.duration) / av.time_base if container.duration else None
+        exact = kind == "avi" and bool(stream.frames and stream.frames > 0)
+        hint = int(stream.frames) if exact else None
+        if hint is None and duration:
+            hint = max(1, int(round(duration * (fps or 30.0))))
+        return Recording(path=path, kind=kind, width=int(stream.codec_context.width),
+                         height=int(stream.codec_context.height), fps=fps, duration_s=duration, n_frames_hint=hint,
+                         exact_count=exact,
+                         calibration=_calibration(container) if kind == "mkv" else None,
+                         depth_mode=stream.metadata.get("K4A_DEPTH_MODE", ""), stream_index=stream.index)
+
+
+def _read_metadata(text) -> dict:
+    if text is None:
+        return {}
+    try:
+        found = json.loads(text)
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _frame_size(path, size_bytes, metadata, first_bytes, dtype, frame_size):
+    """``(width, height, source)`` of a raw recording's frames; see the module docstring."""
+    if frame_size is not None:
+        return int(frame_size[0]), int(frame_size[1]), "the camera's settings"
+    resolution = metadata.get("DepthResolution")
+    if isinstance(resolution, list) and len(resolution) == 2:
+        return int(resolution[0]), int(resolution[1]), "its metadata.json"
+    dividing = [(w, h) for w, h in KNOWN_SIZES if size_bytes % (w * h * 2) == 0]
+    if not dividing:
+        sizes = ", ".join(f"{w}x{h}" for w, h in KNOWN_SIZES)
+        raise RecordingError(
+            f"The frame size of {path} cannot be told: there is no metadata.json naming its DepthResolution, and "
+            f"its size, {size_bytes:,} bytes, is a whole number of frames of none of the camera sizes MoSeq2 knows "
+            f"({sizes}).",
+            fix="put the recording's metadata.json back beside it, as the acquisition software wrote it.")
+    if len(dividing) == 1:
+        return *dividing[0], "its size"
+    # Of the sizes that divide the file, the one whose rows line up: the true stride gives the smallest
+    # mean step between one row and the next.
+    best = min(dividing, key=lambda wh: float(np.mean(np.abs(np.diff(
+        np.frombuffer(first_bytes[: wh[0] * wh[1] * 2], dtype=dtype).reshape(wh[1], wh[0]).astype(np.int32),
+        axis=0)))))
+    return *best, "its size"
+
+
+def _raw(path, kind, size_bytes, metadata, first_bytes, frame_size, member="depth.dat", text_files=None):
+    dtype = ">u2" if metadata.get("IsLittleEndian") is False else "<u2"
+    width, height, source = _frame_size(path, size_bytes, metadata, first_bytes, dtype, frame_size)
+    frame_bytes = width * height * 2
+    if size_bytes == 0 or size_bytes % frame_bytes:
+        raise RecordingError(
+            f"{path} is {size_bytes:,} bytes, which is not a whole number of {width}x{height} frames of "
+            f"{frame_bytes:,} bytes each (the frame size {source} gives).",
+            fix="check the DepthResolution in the recording's metadata.json. If the file was cut short while copying, "
+                "copy it again from where it was recorded.")
+    return Recording(path=path, kind=kind, width=width, height=height, n_frames_hint=size_bytes // frame_bytes,
+                     exact_count=True, dtype=dtype, member=member, text_files=text_files or {})
+
+
+def _open_dat(path: Path, frame_size) -> Recording:
+    beside = path.parent / "metadata.json"
+    metadata = _read_metadata(beside.read_bytes()) if beside.is_file() else {}
+    size_bytes = os.path.getsize(path)
+    with open(path, "rb") as f:
+        first = f.read(max(w * h * 2 for w, h in KNOWN_SIZES))
+    return _raw(path, "dat", size_bytes, metadata, first, frame_size)
+
+
+def _open_tar(path: Path, frame_size) -> Recording:
+    texts, depth, first = {}, None, b""
+    try:
+        with tarfile.open(path, "r|gz") as tar:
+            for member in tar:
+                name = os.path.basename(member.name)
+                if name in TEXT_MEMBERS and member.isfile() and name not in texts:
+                    texts[name] = tar.extractfile(member).read()
+                elif name == "depth.dat" and depth is None:
+                    depth = member
+                    first = tar.extractfile(member).read(max(w * h * 2 for w, h in KNOWN_SIZES))
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise RecordingError(f"{path} could not be read as a .tar.gz archive ({error}).",
+                             fix="check that the file finished copying. If it is damaged, copy it again from where "
+                                 "it was recorded.") from error
+    if depth is None:
+        raise RecordingError(f"{path} holds no depth.dat.",
+                             fix="check that the archive is the recording's own, holding the depth.dat the "
+                                 "acquisition software wrote.")
+    return _raw(path, "tar", depth.size, _read_metadata(texts.get("metadata.json")), first, frame_size,
+                member=depth.name, text_files=texts)
+
+
+def open_recording(path, frame_size: tuple[int, int] | None = None) -> Recording:
+    """Open the depth recording at ``path``; see the module docstring.
+
+    ``frame_size`` (``(width, height)``) sets the frame size of a ``.dat`` or ``.tar.gz`` whose
+    ``metadata.json`` does not. Raises ``RecordingError`` for a file that is missing, of a kind that
+    cannot be read, damaged, or of a size that holds no whole number of frames.
+    """
+    path = Path(path)
+    name = path.name.lower()
+    if not path.is_file():
+        raise RecordingError(f"The recording {path} does not exist.",
+                             fix="check the path, and that the drive holding the recording is connected.")
+    if name.endswith((".tar.gz", ".tgz")):
+        return _open_tar(path, frame_size)
+    kind = path.suffix.lower().lstrip(".")
+    if kind == "dat":
+        return _open_dat(path, frame_size)
+    if kind in ("avi", "mkv"):
+        return _open_video(path, kind)
+    raise RecordingError(
+        f"{path} is not a depth recording MoSeq2 can read: the kinds it reads are .avi, .mkv, .dat and .tar.gz.",
+        fix="point the extraction at the recording's depth file: depth.avi, depth.dat, an Azure Kinect .mkv, or a "
+            ".tar.gz holding a depth.dat.")

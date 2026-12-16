@@ -1,0 +1,234 @@
+"""The depth extraction's reader returns every frame of every recording kind as it was written.
+
+Each kind is written in the test from a synthetic scene and read back: in order from the start and
+from a later frame, and sampled across the recording. A real recording of each kind on durable
+storage is read too, when it is there.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from depth_scenes import Animal, Scene, write_avi, write_dat, write_mkv, write_tar, azure_calibration
+from moseq2_extract.depth.reader import RecordingError, open_recording
+
+GROUP = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization")
+REAL = {
+    "avi": Path("/n/groups/datta/john/projects/moseq2-tests/test-data/full_test_ds/saline_example_00/depth.avi"),
+    "dat": GROUP / ("moseq_test_data/2026-08-25_karma_pr180/fixture_cache/extracted/sha256/"
+                    "e0747f3369fbb5316ebffa8eb9a2e1760e6f870457f11db1aedbd48d90e2ba98/1/good-session/depth.dat"),
+    "mkv": Path("/n/groups/datta/john/projects/SNR-project/data/recordings/mj-snr-01/mj_snr_01_2021-03-13_10-41-00/"
+                "mj_snr_01_031321.mkv"),
+    "tar": GROUP / "moseq_test_data/2026-08-02_moseq2_modernization/selected_recordings/good-session.tar.gz",
+}
+
+
+@pytest.fixture(scope="module")
+def frames():
+    """40 frames of an animal walking, different in every frame."""
+    scene = Scene()
+    rng = np.random.default_rng(3)
+    return np.stack([scene.frame([Animal(200 + 3 * i, 200, angle=0.1 * i)], rng=rng) for i in range(40)])
+
+
+def _read(recording, start=0, stop=None):
+    return np.stack([np.array(f) for _, f in recording.frames(start, stop)])
+
+
+def _indices(recording, start=0, stop=None):
+    return [i for i, _ in recording.frames(start, stop)]
+
+
+def test_a_dat_reads_back_every_frame_with_its_size_from_metadata(tmp_path, frames):
+    recording = open_recording(write_dat(tmp_path / "depth.dat", frames))
+    assert (recording.kind, recording.width, recording.height, recording.n_frames) == ("dat", 512, 424, 40)
+    np.testing.assert_array_equal(_read(recording), frames)
+    np.testing.assert_array_equal(_read(recording, 17, 33), frames[17:33])
+    assert _indices(recording, 17, 33) == list(range(17, 33))
+
+
+def test_a_big_endian_dat_reads_back_in_the_machines_byte_order(tmp_path, frames):
+    recording = open_recording(write_dat(tmp_path / "depth.dat", frames, big_endian=True))
+    got = _read(recording, 5, 9)
+    assert got.dtype == np.uint16 and got.dtype.byteorder in "=|<"
+    np.testing.assert_array_equal(got, frames[5:9])
+
+
+def test_a_dat_without_metadata_takes_the_camera_size_that_divides_it(tmp_path, frames):
+    recording = open_recording(write_dat(tmp_path / "depth.dat", frames, metadata=False))
+    assert (recording.width, recording.height) == (512, 424)
+    np.testing.assert_array_equal(_read(recording, 0, 3), frames[:3])
+
+
+def test_a_dat_whose_size_fits_two_cameras_takes_the_one_whose_rows_line_up(tmp_path):
+    # 25 frames of 640x576 are as many bytes as 30 of 640x480; only the true width keeps rows aligned.
+    rows, cols = np.mgrid[0:576, 0:640]
+    frame = (600 + 0.3 * cols + 40 * np.sin(cols / 9.0)).astype(np.uint16)
+    stack = np.repeat(frame[None], 25, axis=0)
+    recording = open_recording(write_dat(tmp_path / "depth.dat", stack, metadata=False))
+    assert (recording.width, recording.height, recording.n_frames) == (640, 576, 25)
+
+
+def test_a_dat_of_no_known_size_says_what_is_missing(tmp_path):
+    path = tmp_path / "depth.dat"
+    path.write_bytes(b"\0" * 1001)
+    with pytest.raises(RecordingError) as raised:
+        open_recording(path)
+    assert str(path) in raised.value.message and "1,001 bytes" in raised.value.message
+    assert "metadata.json" in raised.value.fix
+
+
+def test_a_dat_cut_short_names_its_size_and_frame_size(tmp_path, frames):
+    path = write_dat(tmp_path / "depth.dat", frames)
+    path.write_bytes(path.read_bytes()[:-10])
+    with pytest.raises(RecordingError) as raised:
+        open_recording(path)
+    assert "512x424" in raised.value.message and "metadata.json" in raised.value.message
+
+
+def test_an_avi_reads_back_every_frame_from_any_start(tmp_path, frames):
+    recording = open_recording(write_avi(tmp_path / "depth.avi", frames))
+    assert (recording.kind, recording.n_frames, recording.fps) == ("avi", 40, 30.0)
+    np.testing.assert_array_equal(_read(recording), frames)
+    # 13 sits one past a keyframe (every 12th frame), so the decoder starts earlier and drops frame 12.
+    np.testing.assert_array_equal(_read(recording, 13, 30), frames[13:30])
+    assert _indices(recording, 13, 30) == list(range(13, 30))
+    assert _indices(recording, 38) == [38, 39]
+    assert _indices(recording, 40) == []
+
+
+def test_an_mkv_reads_the_depth_track_and_its_calibration(tmp_path, frames):
+    calibration = azure_calibration()
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, calibration=calibration))
+    assert recording.kind == "mkv" and recording.depth_mode == "NFOV_UNBINNED"
+    assert recording.calibration == calibration
+    np.testing.assert_array_equal(_read(recording), frames)
+    np.testing.assert_array_equal(_read(recording, 21, 25), frames[21:25])
+    assert recording.n_frames == 40
+
+
+def test_an_mkv_frame_after_a_dropped_one_is_still_found_by_its_index(tmp_path, frames):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10))
+    np.testing.assert_array_equal(_read(recording, 11, 14), frames[11:14])
+    times = recording.container_timestamps_ms()
+    assert len(times) == 40 and np.diff(times)[10] == pytest.approx(66.0, abs=1)
+
+
+def test_a_tarball_reads_its_depth_dat_in_one_pass(tmp_path, frames):
+    recording = open_recording(write_tar(tmp_path / "session.tar.gz", frames))
+    assert (recording.kind, recording.n_frames) == ("tar", 40)
+    assert set(recording.text_files) == {"depth_ts.txt", "metadata.json"}
+    np.testing.assert_array_equal(_read(recording), frames)
+    np.testing.assert_array_equal(_read(recording, 30, 35), frames[30:35])
+
+
+def test_a_tarball_without_depth_dat_says_so(tmp_path):
+    import tarfile
+
+    path = tmp_path / "empty.tar.gz"
+    with tarfile.open(path, "w:gz"):
+        pass
+    with pytest.raises(RecordingError, match="holds no depth.dat"):
+        open_recording(path)
+
+
+@pytest.mark.parametrize("writer", [write_dat, write_avi, write_tar])
+def test_samples_spread_across_the_recording_are_the_frames_at_their_indices(tmp_path, frames, writer):
+    name = {"write_dat": "depth.dat", "write_avi": "depth.avi", "write_tar": "s.tar.gz"}[writer.__name__]
+    long = np.concatenate([frames] * 4)
+    recording = open_recording(writer(tmp_path / name, long))
+    indices, sampled = recording.sample(20)
+    assert sampled.shape == (len(indices), 424, 512) and sampled.dtype == np.uint16
+    assert len(indices) >= 10 and indices[0] == 0 and indices[-1] > 120
+    for index, frame in zip(indices, sampled):
+        np.testing.assert_array_equal(frame, long[index])
+
+
+def test_sampling_a_short_video_reads_it_in_order(tmp_path, frames):
+    recording = open_recording(write_avi(tmp_path / "depth.avi", frames[:12]))
+    indices, sampled = recording.sample(20)
+    assert list(indices) == list(range(12))
+    np.testing.assert_array_equal(sampled, frames[:12])
+
+
+def test_sampling_the_same_video_twice_gives_the_same_frames(tmp_path, frames):
+    recording = open_recording(write_avi(tmp_path / "depth.avi", np.concatenate([frames] * 4)))
+    first, second = recording.sample(15), recording.sample(15)
+    np.testing.assert_array_equal(first[0], second[0])
+    np.testing.assert_array_equal(first[1], second[1])
+
+
+def test_a_video_with_no_16_bit_track_is_refused_by_name(tmp_path):
+    import av
+
+    path = tmp_path / "ir.avi"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("ffv1", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "gray"
+        for _ in range(3):
+            out.mux(stream.encode(av.VideoFrame.from_ndarray(np.zeros((48, 64), np.uint8), format="gray")))
+        out.mux(stream.encode())
+    with pytest.raises(RecordingError, match="holds no 16-bit depth video"):
+        open_recording(path)
+
+
+def test_a_missing_file_or_an_unknown_kind_is_refused(tmp_path):
+    with pytest.raises(RecordingError, match="does not exist"):
+        open_recording(tmp_path / "nothing.avi")
+    other = tmp_path / "depth.mp4"
+    other.write_bytes(b"x")
+    with pytest.raises(RecordingError, match=r"\.avi, \.mkv, \.dat and \.tar\.gz"):
+        open_recording(other)
+
+
+def test_a_damaged_video_is_refused_with_what_to_do(tmp_path):
+    path = tmp_path / "depth.avi"
+    path.write_bytes(b"RIFF" + b"\0" * 100)
+    with pytest.raises(RecordingError) as raised:
+        open_recording(path)
+    assert "could not be opened as a video" in raised.value.message and "copy it again" in raised.value.fix
+
+
+def _real(kind):
+    path = REAL[kind]
+    if not path.exists():
+        pytest.skip(f"the real {kind} recording {path} is not on this machine")
+    return open_recording(path)
+
+
+def test_a_real_kinect_avi_reads_30_frames_from_the_start_and_from_frame_100():
+    recording = _real("avi")
+    assert (recording.width, recording.height, recording.n_frames, recording.fps) == (512, 424, 35964, 30.0)
+    head = _read(recording, 0, 30)
+    later = _read(recording, 100, 103)
+    assert head.shape == (30, 424, 512) and 600 < np.median(head[head > 0]) < 700
+    np.testing.assert_array_equal(_read(recording, 25, 30), head[25:])
+    assert later.shape == (3, 424, 512)
+
+
+def test_a_real_dat_reads_30_frames_and_samples_20():
+    recording = _real("dat")
+    assert (recording.width, recording.height, recording.n_frames) == (512, 424, 900)
+    head = _read(recording, 0, 30)
+    indices, sampled = recording.sample(20)
+    np.testing.assert_array_equal(sampled[0], head[0])
+    assert len(indices) == 20 and indices[-1] == 899
+
+
+def test_a_real_azure_mkv_reads_its_raw_depth_track_and_calibration():
+    recording = _real("mkv")
+    assert (recording.width, recording.height, recording.depth_mode) == (640, 576, "NFOV_UNBINNED")
+    assert recording.calibration and b"CALIBRATION_CameraPurposeDepth" in recording.calibration
+    head = _read(recording, 0, 30)
+    assert head.shape == (30, 576, 640) and 300 < np.median(head[head > 0]) < 2500
+    indices, sampled = recording.sample(10)
+    assert len(indices) == 10 and sampled.shape == (10, 576, 640)
+
+
+def test_a_real_tarball_reads_the_same_frames_as_its_unpacked_dat():
+    recording = _real("tar")
+    unpacked = _real("dat")
+    np.testing.assert_array_equal(_read(recording, 0, 30), _read(unpacked, 0, 30))

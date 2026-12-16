@@ -1,0 +1,13 @@
+"""The depth extraction: finds the animal in each frame of a depth recording and crops it.
+
+Stage 1 runs once per recording: ``reader`` opens the recording and samples frames across it,
+``intrinsics`` resolves the camera's lens and checks the depth units, ``background`` builds the
+empty arena from the samples, ``geometry`` finds the floor plane and the arena, ``roi3d`` and
+``grid`` build the 3D arena membership test and the segmenter's grid, and ``stage1`` puts them
+together. Per frame, ``drift`` tracks the floor's slow depth drift and ``heights`` turns the depth
+frame into signed heights above the background. ``models`` holds the trained networks, whose fixed
+constants are in ``model_contract``; ``timestamps`` reads each frame's time. ``types`` holds the
+records the stages pass to one another.
+
+Importing this package imports none of its modules, so it has no side effects.
+"""

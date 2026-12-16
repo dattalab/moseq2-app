@@ -1,0 +1,163 @@
+"""Each frame's time, in milliseconds, and the gaps where the camera dropped frames.
+
+``find`` reads a recording's timestamps: its timestamp file (``depth_ts.txt``,
+``<name>_ts.txt``, ``timestamps.csv``, or another ``*depth*_ts.txt`` that is not an infrared
+one, beside the recording or inside its ``.tar.gz``), or for an ``.mkv`` without one, the time the
+container stamps on each frame. A recording with neither stops with the error every extraction
+gives for it.
+
+``parse`` reads the first column of a timestamp file. Columns are separated by whitespace (by
+commas in a ``.csv``), a field with one comma and no point is a decimal comma, a first line that is
+words is a header, and lines starting with ``#`` are comments. The unit follows from the median
+step between lines: under 1 is seconds, over 5,000 is microseconds, anything else milliseconds.
+
+``align`` matches the timestamps to the frames the video holds: a longer list is cut to the frames,
+and a shorter one is extended one median step at a time, with the number added returned for the
+record. ``nominal_interval_ms`` is the camera's frame interval and ``gaps`` marks every frame that
+follows an interval of more than ``GAP_INTERVALS`` of them: one dropped frame or more.
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import numpy as np
+
+from moseq2_common.records import InputError
+
+from moseq2_extract.helpers.data import _no_timestamps_error
+
+__all__ = ["GAP_INTERVALS", "align", "find", "gaps", "nominal_interval_ms", "parse"]
+
+#: A frame interval longer than this many nominal intervals is a gap: at least one frame was dropped.
+GAP_INTERVALS = 1.75
+#: The median frame interval is the nominal one when it falls in this range, in ms.
+_PLAUSIBLE_INTERVAL_MS = (5.0, 200.0)
+_DEFAULT_FPS = 30.0
+
+
+def _field(line: str, csv: bool) -> str:
+    if csv:
+        return line.split(",")[0].strip()
+    first = line.split()[0]
+    if "," in first and "." not in first:
+        whole, _, fraction = first.partition(",")
+        if "," not in fraction and whole.lstrip("+-").isdigit() and fraction.isdigit():
+            return f"{whole}.{fraction}"
+        return whole
+    return first.split(",")[0]
+
+
+def parse(source, name: str | None = None) -> np.ndarray:
+    """The timestamps in ``source`` (a path, or a timestamp file's bytes), in ms; see the module docstring.
+
+    ``name`` is the file as a message names it (``source`` itself for a path). Returns an empty array
+    for a file with no timestamps; raises ``InputError`` for a line whose first field is not a number.
+    """
+    if isinstance(source, (bytes, bytearray)):
+        text = io.StringIO(bytes(source).decode("utf-8-sig", errors="replace"))
+        name = name or "the timestamp file"
+    else:
+        path = Path(source)
+        name = name or str(path)
+        text = open(path, encoding="utf-8-sig", errors="replace")
+    csv = str(name).lower().endswith(".csv")
+    values = []
+    with text:
+        for number, line in enumerate(text, start=1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            field = _field(line, csv)
+            try:
+                values.append(float(field))
+            except ValueError:
+                if number == 1 and any(c.isalpha() for c in field):
+                    continue
+                raise InputError(
+                    f"Could not read a timestamp from line {number} of {name}: column 0 holds {field!r}, "
+                    f'which is not a number. Each line should hold whitespace-separated numbers, such as '
+                    f'"674717230.8241 0".',
+                    fix="check that the file is the recording's own timestamp file and is not damaged.") from None
+    found = np.asarray(values, dtype=np.float64)
+    if found.size >= 2:
+        step = float(np.median(np.diff(found)))
+        if 0.0 < step < 1.0:
+            found = found * 1000.0
+        elif step > 5000.0:
+            found = found / 1000.0
+    return found
+
+
+def _beside(path: Path) -> list[Path]:
+    folder = path.parent
+    named = [folder / "depth_ts.txt", folder / f"{path.stem}_ts.txt", folder / "timestamps.csv"]
+    others = sorted(p for p in folder.glob("*depth*_ts.txt")
+                    if not p.name.lower().startswith(("ir_", "ir-")) and "_ir_" not in p.name.lower())
+    return list(dict.fromkeys(named + others))
+
+
+def find(recording) -> tuple[np.ndarray, str]:
+    """``(timestamps_ms, source)`` for an open ``reader.Recording``; ``source`` names where they were read.
+
+    Raises the extraction's ``TimestampsError`` when no source holds any.
+    """
+    path = recording.path
+    if recording.kind == "tar":
+        looked_in = [f"{member} inside {path}" for member in ("depth_ts.txt", "timestamps.csv")]
+        for member, place in zip(("depth_ts.txt", "timestamps.csv"), looked_in):
+            if member in recording.text_files:
+                found = parse(recording.text_files[member], name=member)
+                if found.size == 0:
+                    raise _no_timestamps_error(path, looked_in, empty=place, where="inside the tarball")
+                return found, place
+        raise _no_timestamps_error(path, looked_in, where="inside the tarball")
+    candidates = _beside(path)
+    looked_in = [str(p) for p in candidates[:3]]
+    for candidate in candidates:
+        if candidate.is_file():
+            found = parse(candidate)
+            if found.size == 0:
+                raise _no_timestamps_error(path, looked_in, empty=candidate)
+            return found, str(candidate)
+    if recording.kind == "mkv":
+        place = f"the frame timestamps inside {path}"
+        found = recording.container_timestamps_ms()
+        if found is not None and found.size:
+            return found, place
+        looked_in.append(place)
+    raise _no_timestamps_error(path, looked_in)
+
+
+def align(timestamps_ms: np.ndarray, n_frames: int) -> tuple[np.ndarray, int]:
+    """``(timestamps, n_added)``: ``timestamps_ms`` cut or extended to ``n_frames``; see the module docstring."""
+    found = np.asarray(timestamps_ms, dtype=np.float64)
+    if found.size >= n_frames:
+        return found[:n_frames].copy(), 0
+    if found.size == 0:
+        raise ValueError("align needs at least one timestamp to extend")
+    step = float(np.median(np.diff(found))) if found.size >= 2 else 1000.0 / _DEFAULT_FPS
+    added = n_frames - found.size
+    return np.concatenate([found, found[-1] + step * np.arange(1, added + 1, dtype=np.float64)]), added
+
+
+def nominal_interval_ms(timestamps_ms: np.ndarray, fps: float | None = None) -> float:
+    """The camera's frame interval in ms: the median interval between timestamps when it is between 5 and
+    200 ms, otherwise one over ``fps`` (the rate the video declares), otherwise one over 30 frames a second."""
+    found = np.asarray(timestamps_ms, dtype=np.float64)
+    if found.size >= 2:
+        step = float(np.median(np.diff(found)))
+        if _PLAUSIBLE_INTERVAL_MS[0] <= step <= _PLAUSIBLE_INTERVAL_MS[1]:
+            return step
+    return 1000.0 / max(float(fps or _DEFAULT_FPS), 1.0)
+
+
+def gaps(timestamps_ms: np.ndarray, nominal_ms: float) -> np.ndarray:
+    """Bool per frame: True where the interval since the previous frame exceeds ``GAP_INTERVALS`` nominal ones.
+    The first frame is never a gap."""
+    found = np.asarray(timestamps_ms, dtype=np.float64)
+    out = np.zeros(found.size, dtype=bool)
+    if found.size >= 2:
+        out[1:] = np.diff(found) > GAP_INTERVALS * float(nominal_ms)
+    return out
