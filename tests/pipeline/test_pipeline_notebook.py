@@ -1,16 +1,14 @@
 """The version 2 pipeline notebook, the one notebook a person runs from recordings to comparing their groups.
 
-``MoSeq2-Pipeline.ipynb`` is the Welcome cell and then, for each of the ten
+``MoSeq2-Pipeline.ipynb`` is the Welcome cell and then, for each of the nine
 steps in order, its header and a two-line cell: the step's import from
-``moseq2_app.notebook`` and its call. After the ten comes Apply model, the cell
+``moseq2_app.notebook`` and its call. After the nine comes Apply model, the cell
 a person runs for recordings added after the fit, with a header of its own and
-no step number. Beside it in ``notebooks/`` is only the Flip-Classifier-Training
-notebook; the 1.x Extract-Modeling, Analysis and Apply notebooks are removed.
-The notebooks carry one version.
+no step number. It is the only notebook in ``notebooks/``.
 
 Every header is drawn in its step's phase colour, the colour ``kit.css`` gives
 the step's GUI, and no phase colour can be taken for a status colour (red,
-amber, green). The Welcome lists the ten steps, under a drawing that is there
+amber, green). The Welcome lists the nine steps, under a drawing that is there
 as decoration.
 
 Four steps share their name with the module that defines them in
@@ -36,7 +34,6 @@ PIPELINE = "MoSeq2-Pipeline.ipynb"
 #: Each step's function, its module in ``moseq2_app.notebook``, and the title its header gives it, in order.
 STEPS = (
     ("setup", "setup", "Setup"),
-    ("arena_tool", "arena", "Arena tool"),
     ("extract", "extract", "Extract"),
     ("diagnostics", "diagnostics", "Extraction diagnostics"),
     ("train_pca", "pca", "Train PCA"),
@@ -46,7 +43,7 @@ STEPS = (
     ("assign_groups", "groups", "Assign groups"),
     ("analysis", "analysis", "Analysis"),
 )
-#: The cell after the ten steps, the same way.
+#: The cell after the nine steps, the same way.
 APPLY = ("apply_model", "apply", "Apply model")
 #: Each GUI phase as the headers name it.
 PHASE_NAMES = {"extraction": "Extraction", "pca": "PCA", "modeling": "Modeling", "analysis": "Analysis"}
@@ -109,8 +106,8 @@ def test_each_step_cell_is_two_lines():
     assert _code() == [f"from moseq2_app.notebook import {step}\n{step}()" for step, _, _ in (*STEPS, APPLY)]
 
 
-def test_the_steps_are_numbered_1_to_10_in_order():
-    """After the Welcome cell, each step's header comes right before its cell, says which of the ten it is, and
+def test_the_steps_are_numbered_1_to_9_in_order():
+    """After the Welcome cell, each step's header comes right before its cell, says which of the nine it is, and
     carries its number and the title ``moseq2 show-status`` gives the step (``moseq2_app.status.STEPS``)."""
     from moseq2_app.status import STEPS as STATUS_STEPS
 
@@ -122,11 +119,11 @@ def test_the_steps_are_numbered_1_to_10_in_order():
     assert len(cells) == 1 + 2 * (len(STEPS) + 1) and len(pairs) == len(STEPS) + 1
     for number, ((step, _, title), (header, code)) in enumerate(zip(STEPS, pairs), start=1):
         assert header["cell_type"] == "markdown" and code["cell_type"] == "code", step
-        assert re.search(rf", step {number} of 10 {number} {re.escape(title)} ", _text(header)), _text(header)
+        assert re.search(rf", step {number} of {len(STEPS)} {number} {re.escape(title)} ", _text(header)), _text(header)
         assert "".join(code["source"]).endswith(f"{step}()"), step
 
 
-def test_apply_model_is_the_last_cell_after_the_ten_steps():
+def test_apply_model_is_the_last_cell_after_the_nine_steps():
     """Apply model comes last, after Analysis: its header names it, takes no step number, and links the help page
     that says when to run it."""
     header, code = _cells()[-2:]
@@ -175,7 +172,7 @@ def test_no_phase_colour_reads_as_a_status_colour():
         assert _delta_e(ca, cb) >= 15, (a, ca, b, cb, _delta_e(ca, cb))
 
 
-def test_the_welcome_lists_the_ten_steps_in_order():
+def test_the_welcome_lists_the_nine_steps_in_order():
     welcome = _text(_cells()[0])
     position = 0
     for number, (_, _, title) in enumerate(STEPS, start=1):
@@ -196,9 +193,8 @@ def test_the_welcome_anchor_is_decoration():
     assert 'title="syllable' not in source
 
 
-def test_only_the_pipeline_and_flip_notebooks_ship():
-    assert sorted(path.name for path in NOTEBOOKS.glob("*.ipynb")) == [
-        "Flip-Classifier-Training-Notebook.ipynb", PIPELINE]
+def test_only_the_pipeline_notebook_ships():
+    assert sorted(path.name for path in NOTEBOOKS.glob("*.ipynb")) == [PIPELINE]
 
 
 def test_the_notebook_version_matches_the_others():

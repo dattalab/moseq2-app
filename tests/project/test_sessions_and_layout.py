@@ -6,10 +6,9 @@ of a session straight into that session's folder in ``aggregate_results/``,
 named from its key (``saline_example_0``), and nothing beside or into the
 recording; it lists every recording it plans as a session in
 ``moseq2-project.yaml`` before it extracts any, and copies nothing. Output
-names carry no arena-mask index
-(``results.h5``, ``results.mp4``), so re-extracting a recording, with the same
-settings or another arena mask, replaces its session: the same key, the same
-uuid, one entry and one file.
+names are the same for every extraction (``results.h5``, ``results.mp4``), so
+re-extracting a recording, with the same settings or others, replaces its
+session: the same key, the same uuid, one entry and one file.
 
 A recording without a ``metadata.json`` is extracted with an empty subject name
 and its folder's name as its session name, held in memory: no ``metadata.json``
@@ -29,11 +28,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import h5py
-import numpy as np
 import pytest
 from click.testing import CliRunner
 
-from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_common.yaml import read_yaml
 
 #: The two recordings the projects here are built from, one per condition.
 RECORDINGS = ("saline_example_0", "amphetamine_example_0")
@@ -65,16 +63,13 @@ def moseq2_cli():
 
 
 def new_project(root, raw_sessions, recordings=RECORDINGS, *, metadata=True):
-    """A project folder holding ``recordings`` (each in its folder, as the fixtures have them) and a config.yaml
-    naming the fixture's head/tail classifier, so nothing is downloaded."""
+    """A project folder holding ``recordings`` (each in its folder, as the fixtures have them) and the config.yaml
+    ``moseq2 setup`` writes."""
     root.mkdir(parents=True)
     for name in recordings:
         shutil.copytree(raw_sessions / name, root / name,
                         ignore=None if metadata else shutil.ignore_patterns("metadata.json"))
     ok(moseq2_cli(), "setup", cwd=root)
-    config = read_yaml(str(root / "config.yaml"))
-    config["extract"]["flip_classifier"] = str(raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz")
-    write_yaml(config, str(root / "config.yaml"))
     return root
 
 
@@ -122,25 +117,6 @@ def test_reextracting_a_recording_replaces_its_session(tmp_path, raw_sessions):
         uuid = f["metadata/uuid"][()]
     assert (uuid.decode() if isinstance(uuid, bytes) else uuid) == first[KEY]["uuid"]
     assert h5s_in(root / "aggregate_results") == [h5]
-
-
-def test_reextracting_with_another_arena_mask_replaces_the_session(tmp_path, raw_sessions):
-    """The arena mask is a setting of the session, not part of its outputs' names: extracting with the
-    second mask the arena search finds replaces the session's file (1.5.0 wrote ``results_01`` beside
-    ``results_00``, and aggregation copied both)."""
-    root = new_project(tmp_path / "project", raw_sessions, (RECORDINGS[0],))
-    ok(moseq2_cli(), "extract", "--num-frames", 30, cwd=root)
-    with h5py.File(session_h5(root), "r") as f:
-        first_roi = f["metadata/extraction/roi"][()]
-
-    ok(moseq2_cli(), "extract", KEY, "--bg-roi-index", 1, cwd=root)
-
-    assert list(sessions(root)) == [KEY]
-    h5 = session_h5(root)
-    assert h5s_in(root / "aggregate_results") == [h5]
-    with h5py.File(h5, "r") as f:
-        assert not np.array_equal(f["metadata/extraction/roi"][()], first_roi)
-    assert not any(h5.parent.glob("results_0*"))
 
 
 # ------------------------------------------------------------ metadata.json
@@ -193,30 +169,20 @@ def test_a_recording_without_metadata_gets_one_subject_name_on_both_front_ends(t
 
 @pytest.fixture(scope="module")
 def notebook_chain(tmp_path_factory, raw_sessions):
-    """The notebooks' steps on two recordings: config, the arena tool (Save and move on, for each),
-    the Extract GUI, Extraction diagnostics, the preview list; then one recording again with ``moseq2 extract``.
+    """The notebooks' steps on two recordings: config, the Extract GUI, Extraction diagnostics, the preview
+    list; then one recording again with ``moseq2 extract``.
 
     Returns the project folder and the listing of each recording's folder before the first cell.
     """
-    import panel as pn
-
     from moseq2_app.notebook import diagnostics
     from moseq2_app.roi.sessions import extraction_movies
-    from moseq2_app.roi.widget import ArenaMaskWidget
 
     from configs import edit_config
-    from widgets import buttons_of, click
 
     root = new_project(tmp_path_factory.mktemp("chain") / "project", raw_sessions)
     before = {name: listing(root / name) for name in RECORDINGS}
     with edit_config(str(root / "config.yaml"), section="extract") as extract:
         extract["num_frames"] = 60
-
-    pn.extension()
-    widget = ArenaMaskWidget(str(root))
-    buttons = buttons_of(widget.view)
-    for _ in widget.sessions:
-        click(buttons["Save session parameters and move to next"])
 
     extract_in_the_gui(root)
     with working_in(root):

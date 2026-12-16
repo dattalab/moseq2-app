@@ -12,18 +12,15 @@ naming the project folder and what the job works on. It sits in a session's or
 the models' folder, so a step run from it takes its project from the block,
 never from where the file is.
 
-Per-recording settings live in ``session_config.yaml`` (``SESSION_CONFIG_NAME``)
-in the project folder, found without a pointer in ``config.yaml``. Its entries
-are keyed by session: the recording's path relative to the project folder, with
-``/`` between folders on every system (``session_key``), so a project moved or
-copied elsewhere still finds them.
+A session is keyed by its recording's path relative to the project folder,
+with ``/`` between folders on every system (``session_key``), so a project moved
+or copied elsewhere still finds its sessions.
 
 Groups are a setting: ``config.yaml``'s top-level ``groups`` maps each session
 key to its group, and its ``exclude`` lists the sessions every step after
 extraction leaves out. ``write_groups`` is their one writer, used by
-``moseq2 assign-groups`` and the notebook's Assign groups step. A key in ``groups``, ``exclude``
-or ``session_config.yaml`` that names no session of the project is a warning
-(``check_session_names``), never an error.
+``moseq2 assign-groups`` and the notebook's Assign groups step. A key in ``groups`` or ``exclude``
+that names no session of the project is a warning (``check_session_names``), never an error.
 
 What the project holds and where each step's outputs are is in its bookkeeping
 file, ``moseq2-project.yaml`` (``moseq2_common.bookkeeping``).
@@ -78,7 +75,7 @@ from moseq2_common.clock import time_of_day
 from moseq2_common.errors import INLINE_UP_TO, LIST_INDENT, ExpectedError, StepRunning, in_sentence, with_list
 from moseq2_common.yaml import read_yaml, write_config
 
-__all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
+__all__ = ["CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
            "OldProjectError", "OutOfDateEarlier", "OutdatedNotebookError", "OverwriteNeeded", "Project",
            "check_not_old", "earlier_out_of_date", "find_project", "going_ahead", "is_job_file",
            "old_project_message", "outdated_names", "outdated_notebook_message", "check_session_names",
@@ -86,8 +83,6 @@ __all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded
            "lock_holder", "step_lock", "StepStatus", "process_running", "started_from", "write_groups"]
 
 CONFIG_NAME = "config.yaml"
-#: The file holding each recording's arena-tool settings, in the project folder.
-SESSION_CONFIG_NAME = "session_config.yaml"
 
 
 class OldProjectError(ExpectedError):
@@ -183,15 +178,13 @@ class Project:
     folder: Path
     config_file: Path
     bookkeeping_file: Path
-    session_config_file: Path
 
     @classmethod
     def at(cls, folder: str | os.PathLike) -> Project:
         """The project in ``folder``: its files' paths only, nothing read."""
         folder = Path(folder)
         return cls(folder=folder, config_file=folder / CONFIG_NAME,
-                   bookkeeping_file=folder / "moseq2-project.yaml",
-                   session_config_file=folder / SESSION_CONFIG_NAME)
+                   bookkeeping_file=folder / "moseq2-project.yaml")
 
 
 def session_key(project: Project, recording: str | os.PathLike) -> str:
@@ -225,11 +218,7 @@ def _job_project(config_file: str | os.PathLike):
 
 
 def is_job_file(config_file: str | os.PathLike | None) -> bool:
-    """Whether ``config_file`` is a job settings file (it has a ``job:`` block).
-
-    A job's settings already hold its recording's ``session_config.yaml`` entry,
-    so a step run from one does not lay the entry over them again.
-    """
+    """Whether ``config_file`` is a job settings file (it has a ``job:`` block)."""
     return bool(config_file) and _job_project(config_file) is not None
 
 
@@ -304,15 +293,11 @@ def exclude_note(keys: Iterable[str]) -> str:
 
 
 def check_session_names(project: Project, sessions: Iterable[str] | None = None) -> list[str]:
-    """A warning for each key in ``groups`` or ``exclude`` that is not a session, and each key in
-    ``session_config.yaml`` with no recording at that path in the project.
+    """A warning for each key in ``groups`` or ``exclude`` that is not a session.
 
     ``sessions`` are the keys of the project's sessions; None reads them from its
     bookkeeping file. Before any session is listed there is nothing to compare
-    with, and no warning. A ``session_config.yaml`` entry for a recording not
-    aggregated yet (not extracted, a SLURM job still queued) is extraction's, and
-    not named. A ``session_config.yaml`` that cannot be read is not judged here;
-    extraction reads it and names the problem.
+    with, and no warning.
     """
     if sessions is None:
         from moseq2_common.bookkeeping import load
@@ -322,14 +307,6 @@ def check_session_names(project: Project, sessions: Iterable[str] | None = None)
     if not sessions:
         return []  # nothing aggregated yet to compare the names with
     named = [(project.config_file, key) for key in [*read_groups(project), *read_exclude(project)]]
-    if Path(project.session_config_file).is_file():
-        try:
-            entries = read_yaml(str(project.session_config_file))
-        except Exception:  # noqa: BLE001 -- extraction reports an unreadable session_config.yaml
-            entries = None
-        if isinstance(entries, Mapping):
-            named += [(project.session_config_file, str(key)) for key in entries
-                      if not (Path(project.folder) / str(key)).exists()]
     return [f"{file} names {key}, which is not a recording in this project. It is ignored; correct or delete "
             "the entry if the recording moved."
             for file, key in named if key not in sessions]
@@ -349,11 +326,10 @@ def write_groups(project: Project, groups: Mapping[str, str], exclude: Iterable[
     write_config(data, str(project.config_file))
 
 
-def settings_files(project: Project, *, session_config: bool = True) -> list[Path]:
-    """The settings files a step in ``project`` reads, for its record's inputs: ``config.yaml``, then
-    ``session_config.yaml`` unless ``session_config`` is False, each only when it is a file."""
-    files = [project.config_file, project.session_config_file] if session_config else [project.config_file]
-    return [path for path in files if Path(path).is_file()]
+def settings_files(project: Project) -> list[Path]:
+    """The settings files a step in ``project`` reads, for its record's inputs: ``config.yaml``, when it is a
+    file."""
+    return [path for path in [project.config_file] if Path(path).is_file()]
 
 
 #: W60: a step's note when the step it runs on is out of date, or running, beside its button in the GUI and first in

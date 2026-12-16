@@ -1,9 +1,9 @@
 """
 Find the depth recordings in a project.
 
-The arena tool and extraction (the notebook's Extract step and ``moseq2
-extract``) list a project's recordings through ``find_recordings``, so they
-agree on what a recording is.
+Setup and extraction (the notebook's Extract step and ``moseq2 extract``) list
+a project's recordings through ``find_recordings``, so they agree on what a
+recording is.
 
 A recording is one file per session folder whose name ends in one of the
 extensions the caller asks for (``.dat``, ``.avi``, ``.mkv``, ``.tar.gz``), at
@@ -355,20 +355,17 @@ class SessionOutputs:
     folder: Path
     #: The extraction (``results.h5``); a session is extracted when this exists.
     h5: Path
-    #: The extraction's preview movie (``results.mp4``).
+    #: The extraction's movie of the arena (``results.mp4``).
     movie: Path
-    #: The images extraction writes: ``background``, ``first_frame``, and with their settings
-    #: ``plane_background`` and ``graduated_background``.
-    images: dict
+    #: The extraction's contact sheet of crops with their confidence (``results_qc.png``).
+    qc: Path
 
 
 def outputs_in(folder) -> SessionOutputs:
     """The names extraction writes in ``folder``."""
     folder = Path(folder)
     h5 = folder / SESSION_FILE
-    return SessionOutputs(folder=folder, h5=h5, movie=h5.with_suffix(".mp4"), images={
-        "background": folder / "bground.tiff", "first_frame": folder / "first_frame.tiff",
-        "plane_background": folder / "plane_bground.tiff", "graduated_background": folder / "new_bg.tiff"})
+    return SessionOutputs(folder=folder, h5=h5, movie=h5.with_suffix(".mp4"), qc=folder / f"{h5.stem}_qc.png")
 
 
 def project_keys(project: Project, max_depth: int = DEFAULT_MAX_DEPTH) -> list:

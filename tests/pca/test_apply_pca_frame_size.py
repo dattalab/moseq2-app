@@ -2,7 +2,7 @@
 
 Each trained component is one value per pixel of a frame, so a PCA trained on
 80 x 80 extractions can only score 80 x 80 frames. Applied to frames of
-another size (extractions made with another ``crop_size``), the projection
+another size (extractions an earlier version wrote at another crop size), the projection
 fails deep in dask with a shape error that names no session. The check names
 each session that does not match, with its file, UUID and frame size, and the
 size the PCA expects.
@@ -81,20 +81,21 @@ def test_sessions_of_another_size_stop_before_scoring(tmp_path, no_dask):
     assert "64 x 64" in message
     assert "6400" in message and "80 x 80" in message
     assert pca_file in message
-    assert "crop_size" in message
-    assert "crop_size in config.yaml, or --crop-size on the command line" in e.value.fix
+    assert "written by an earlier version" in message
+    assert e.value.fix.startswith("extract every session again with this version (`moseq2 extract`, or the "
+                                  "notebook's Extract step), then train PCA again")
 
 
-def test_sessions_of_different_sizes_say_where_crop_size_is_set(tmp_path):
-    """The crop size is the same for every recording: config.yaml's, or the one typed as ``--crop-size``, which
-    the fix names. No recording's entry in session_config.yaml sets it, so neither the message nor the fix sends
-    anyone there."""
+def test_sessions_of_different_sizes_say_to_extract_again(tmp_path):
+    """No setting of this version decides the frame size, so the fix names no setting: it says to extract the
+    sessions again with this version."""
     paths = make_sessions(tmp_path / "input", {"uuid-a": (80, 80), "uuid-b": (64, 64)})
     with pytest.raises(ValueError) as e:
         check_frame_shapes(list(paths.values()), [{"uuid": uuid} for uuid in paths])
-    assert "crop_size" in str(e.value)
-    assert "crop_size in config.yaml, or --crop-size on the command line" in e.value.fix
-    assert "session_config.yaml" not in str(e.value) and "session_config.yaml" not in e.value.fix
+    assert "written by an earlier version" in str(e.value)
+    assert e.value.fix == ("extract every session again with this version (`moseq2 extract`, or the notebook's "
+                           "Extract step), then run PCA again.")
+    assert "crop_size" not in str(e.value) and "crop_size" not in e.value.fix
 
 
 def test_only_the_mismatching_sessions_are_listed(tmp_path, no_dask, monkeypatch):

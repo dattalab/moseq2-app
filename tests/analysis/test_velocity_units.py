@@ -21,7 +21,7 @@ import numpy as np
 import moseq2_app
 import moseq2_extract
 import moseq2_viz
-from moseq2_extract.util import scalar_attributes
+from moseq2_extract.depth.output import SCALAR_DESCRIPTIONS
 
 #: Every package whose text a user reads.
 PACKAGES = (moseq2_app, moseq2_extract, moseq2_viz)
@@ -38,8 +38,14 @@ PER_SECOND_ALLOWED = {"fingerprint_classifier.py"}
 #: Lines elsewhere allowed to, with what makes each true: the fingerprint's
 #: speed panel (``moseq2_viz.steps.FINGERPRINT_PANELS``) labels the numbers
 #: ``fingerprint_data`` takes from ``create_fingerprint_dataframe``, which
-#: are the frames' velocity times 30.
-PER_SECOND_LINES = {("steps.py", '("velocity_2d_mm", "Speed", "Speed (mm/s)"),')}
+#: are the frames' velocity times 30; Name syllables' page (``moseq2_viz.names.Page``)
+#: shows ``speed_mm_s``, which ``moseq2_viz.syllable_results`` computes as
+#: ``velocity_2d_mm`` times the recording's frame rate.
+PER_SECOND_LINES = {
+    ("steps.py", '("velocity_2d_mm", "Speed", "Speed (mm/s)"),'),
+    ("names.py", "#: usage the share of bouts (0 to 1), the median bout duration in seconds, the mean speed (mm/s) "
+                 "and height (mm)"),
+}
 
 
 def test_velocity_is_the_centroid_displacement_between_consecutive_frames(moseq_df):
@@ -73,7 +79,7 @@ def test_velocity_is_the_centroid_displacement_between_consecutive_frames(moseq_
 
 def test_extraction_describes_velocity_per_frame():
     """The descriptions extraction stores beside each scalar."""
-    attributes = scalar_attributes()
+    attributes = SCALAR_DESCRIPTIONS
     for key in ("velocity_2d_mm", "velocity_3d_mm"):
         assert "(mm / frame)" in attributes[key], attributes[key]
     for key in ("velocity_2d_px", "velocity_3d_px"):

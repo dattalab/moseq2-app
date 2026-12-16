@@ -4,9 +4,7 @@
 working folder (``moseq2_extract.project.extract``): every recording that needs
 it, or the recordings named whatever their plan. Settings typed as flags are
 saved to the project before the run, as the notebook's Extract step saves its
-own; an arena setting typed with no recording named does not reach a recording
-that keeps its own value for it, and one line names those recordings
-(``not_reached_lines``). On a SLURM cluster it submits the jobs and says how to
+own. On a SLURM cluster it submits the jobs and says how to
 follow them (W17); run again, it says where each job stands and submits only
 what is neither done nor in progress; ``--wait`` follows the jobs until they end
 (``moseq2_extract.project.follow``) and ``--stop`` cancels them
@@ -37,30 +35,18 @@ from moseq2_extract.options import EXTRACT_STAGE, ConvertOptions, CopySliceOptio
 
 ORDER = 30
 
-#: The extraction settings ``moseq2 extract`` takes, in its help's order: the arena, the extraction, the
-#: recordings, then where it runs.
-_ARENA = ("use_plane_bground", "noise_tolerance", "erode_iterations", "bg_roi_erode", "dilate_iterations",
-          "bg_sort_roi_by_position_max_rois", "bg_sort_roi_by_position", "bg_roi_fill_holes",
-          "bg_roi_gradient_kernel", "bg_roi_gradient_threshold", "bg_roi_gradient_filter", "bg_roi_depth_range",
-          "manual_set_depth_range", "camera_type", "bg_roi_weights", "bg_roi_index", "bg_roi_shape",
-          "bg_roi_dilate")
-_EXTRACTION = ("mapping", "delete", "chunk_size", "compress_chunk_size", "compress", "frame_trim",
-               "model_smoothing_clips", "angle_hampel_sig", "angle_hampel_span", "centroid_hampel_sig",
-               "centroid_hampel_span", "pixel_format", "movie_dtype", "frame_dtype", "write_movie", "chunk_overlap",
-               "temporal_filter_size", "spatial_filter_size", "tail_filter_shape", "tail_filter_size",
-               "tail_filter_iters", "cable_filter_size", "cable_filter_shape", "cable_filter_iters",
-               "tracking_model_init", "tracking_model_segment", "tracking_model_ll_clip", "use_tracking_model",
-               "use_cc", "widen_radius", "graduate_walls", "flip_classifier_smoothing", "flip_classifier",
-               "compute_raw_scalars", "detected_true_depth", "max_height", "min_height", "num_frames", "crop_size")
+#: The extraction settings ``moseq2 extract`` takes, in its help's order: the extraction, the recordings, then
+#: where it runs.
+_EXTRACTION = ("tethered", "frame_trim", "num_frames", "compress", "compress_chunk_size")
 _RECORDINGS = ("extensions", "max_depth")
 _COMPUTING = ("cluster_type", "cores", "partition", "memory", "wall_time", "prefix")
 #: The video utilities' settings, in their help's order.
 _AVI_ORDER = ("mapping", "threads", "delete", "fps", "chunk_size")
 #: The one-run switches ``moseq2 standalone extract`` adds.
-_SWITCHES = ("progress_bar", "threads", "compress_threads")
+_SWITCHES = ("threads", "compress_threads")
 #: ``moseq2 standalone extract``'s extraction settings: ``_EXTRACTION`` with ``--skip-completed``, which
 #: ``moseq2 extract`` does without because its plan decides which recordings are left as they are.
-_STANDALONE_EXTRACTION = (*_EXTRACTION[:3], "skip_completed", *_EXTRACTION[3:])
+_STANDALONE_EXTRACTION = (*_EXTRACTION, "skip_completed")
 
 #: What ``moseq2 extract`` says when Ctrl-C stops it (W9).
 STOPPED_LINE = ("Stopped. Recordings that hadn't finished keep what they had before; run `moseq2 extract` to "
@@ -108,48 +94,6 @@ def _job_ids(run) -> list[str]:
                       for job_file in run.jobs.values())
 
 
-def _words(value) -> str:
-    """A setting's value as it is typed after its flag."""
-    if isinstance(value, (list, tuple)):
-        return " ".join(_words(v) for v in value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
-
-
-def _typed(param: click.Parameter, value) -> str:
-    """The flag ``param`` with ``value``, as typed."""
-    flag = max((opt for opt in param.opts if opt.startswith("--")), key=len)
-    return flag if getattr(param, "is_flag", False) else f"{flag} {_words(value)}"
-
-
-def not_reached_lines(ctx: click.Context, project, settings) -> list[str]:
-    """One line for each arena setting in ``settings`` (typed with no recording named, so saved to config.yaml)
-    that included recordings keep their own value for, naming them with their values and how to give them the
-    typed one."""
-    from moseq2_extract.project import included_recordings
-    from moseq2_extract.session_config import ARENA_TOOL_SETTINGS, own_values, read_entries
-
-    names = [name for name in settings if name in ARENA_TOOL_SETTINGS]
-    if not names:
-        return []
-    keys = [key for key, _ in included_recordings(project)]
-    params = {param.name: param for param in ctx.command.params}
-    lines = []
-    for name, held in own_values(read_entries(project), keys, names).items():
-        typed = _typed(params[name], settings[name])
-        if len(held) == 1:
-            (key, value), = held.items()
-            lines.append(f"{typed} doesn't reach {key}, which keeps its own value ({_words(value)}). To give it this "
-                         f"one too, run `moseq2 extract {typed} {key}`.")
-        else:
-            listed = [f"{key} ({_words(value)})" for key, value in held.items()]
-            which = in_sentence(listed, below="the {n} recordings listed below")
-            lines.append(with_list(f"{typed} doesn't reach {which}, which keep their own value. To give one this "
-                                   f"value too, run `moseq2 extract {typed} RECORDING`.", listed))
-    return lines
-
-
 def _end(failed: dict) -> None:
     """Exit as a run with ``failed`` recordings ends: 3 when any failed with a bug (each traceback shown,
     then the bug line), 1 when every failure was an expected one; nothing when none failed."""
@@ -168,7 +112,7 @@ def _end(failed: dict) -> None:
 
 @click.command("extract", short_help="Extract the recordings that need it: new ones, and ones whose settings changed.")
 @click.argument("recordings", nargs=-1, type=click.Path(exists=True), metavar="[RECORDING]...")
-@settings_flags(*_CLASSES, names=(*_ARENA, *_EXTRACTION, *_RECORDINGS, *_COMPUTING))
+@settings_flags(*_CLASSES, names=(*_EXTRACTION, *_RECORDINGS, *_COMPUTING))
 @click.option("--wait", is_flag=True, default=False,
               help="On a cluster, follow the jobs until every one has ended, saying as each starts and ends.")
 @click.option("--stop", "stop_jobs", is_flag=True, default=False,
@@ -179,10 +123,10 @@ def _end(failed: dict) -> None:
 def extract(ctx, recordings, wait, stop_jobs, quiet, debug, **_):
     """Extract the project's recordings: the mouse in every frame, centered and facing the same way.
 
-    Run it in the project folder. Every included recording that is new, or whose settings or arena changed
-    since it was extracted, is extracted; one named as RECORDING is extracted whatever its state. Settings
-    typed as options are saved to the project first: arena settings typed with recordings named go to those
-    recordings, everything else to the project's settings.
+    Run it in the project folder. Every included recording that is new, or whose settings changed since it was
+    extracted, is extracted; one named as RECORDING is extracted whatever its state. Settings typed as options
+    are saved to the project's settings first. The first time it sees a recording it measures the animal in it,
+    and every recording of the project is cut at the scale its largest animal needs.
 
     On a cluster each recording is a job, and the command returns once the jobs are submitted. Run it again to
     see where they stand: a recording whose job is queued or running is left to it, and one whose job failed
@@ -199,9 +143,6 @@ def extract(ctx, recordings, wait, stop_jobs, quiet, debug, **_):
             ids = extraction.stop(project, keys)
             reporter.status(cancelled_line(ids) if ids else NOTHING_TO_STOP)
             return extraction.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
-        if not recordings:
-            for line in not_reached_lines(ctx, project, settings):
-                reporter.status(line)
         try:
             run = extraction.extract(project, recordings=list(recordings) or None, settings=settings,
                                      reporter=reporter)
@@ -253,11 +194,11 @@ def files_from(list_file: str | Path) -> list[str]:
               help="A text file listing recordings to extract, one path per line; lines starting with # and blank "
                    "lines are ignored, and a relative path is relative to the file's folder.")
 @click.option("--config-file", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="A settings file in config.yaml's shape; its extract section and camera_type are the settings, "
+              help="A settings file in config.yaml's shape; its extract section and tethered are the settings, "
                    "under any typed as options.")
 @click.option("--output-dir", type=click.Path(), default=None,
               help="The folder for the outputs of the one recording named, relative to the recording's folder.")
-@settings_flags(ExtractOptions, names=(*_SWITCHES, *_ARENA, *_STANDALONE_EXTRACTION))
+@settings_flags(ExtractOptions, names=(*_SWITCHES, *_STANDALONE_EXTRACTION))
 @common_options
 @click.pass_context
 def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quiet, debug, **_):
@@ -266,7 +207,7 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
     The settings are --config-file's, then the options typed. No project file is read or written.
     """
     from moseq2_extract import steps
-    from moseq2_extract.helpers.extract import STANDALONE_AGAIN, extraction_summary, failure_lines
+    from moseq2_extract.steps import STANDALONE_AGAIN, extraction_summary, failure_lines
 
     typed = typed_settings(ctx, (ExtractOptions,))
     named = list(recordings)

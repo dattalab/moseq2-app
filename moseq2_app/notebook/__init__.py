@@ -1,7 +1,7 @@
 """The pipeline notebook's steps: each cell is ``from moseq2_app.notebook import <step>`` then ``<step>()``.
 
 Each function opens its step's GUI on the project in the kernel's working folder,
-where the notebook sits: ``setup``, ``arena_tool``, ``extract``, ``diagnostics``,
+where the notebook sits: ``setup``, ``extract``, ``diagnostics``,
 ``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``name_syllables``,
 ``assign_groups`` and ``analysis``, and ``apply_model``, which labels recordings
 added to the project after the model was fitted. Running a cell only opens the
@@ -35,7 +35,6 @@ import types
 #: Each step's function and the module defining it.
 _STEPS = {
     "setup": "setup",
-    "arena_tool": "arena",
     "extract": "extract",
     "diagnostics": "diagnostics",
     "train_pca": "pca",

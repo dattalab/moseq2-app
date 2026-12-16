@@ -4,20 +4,17 @@ Every check at the top of a step raises one kind of error
 (``moseq2_common.records.StepInputError``): a missing or unreadable input
 (``InputError``), a bookkeeping file that lists no sessions or cannot be read
 (``BookkeepingError``), PCA components trained with other settings than
-``config.yaml``'s (``TrainedSettingsError``), a flip classifier that is missing,
-unreadable or trained for another crop size, and an extraction whose
-frames and timestamps disagree in number. A command (``ProjectCommand``) prints
+``config.yaml``'s (``TrainedSettingsError``), a recording with no frame
+timestamps (``TimestampsError``), and an extraction whose frames and timestamps
+disagree in number. A command (``ProjectCommand``) prints
 its message and exits 1, so the person reads what to do instead of the last line
 of a Python traceback.
 """
 
 from __future__ import annotations
 
-import types
-
 import click
 import h5py
-import joblib
 import numpy as np
 import pytest
 from click.testing import CliRunner
@@ -53,24 +50,13 @@ def untrained_components(tmp_path):
     read_trained_settings(str(tmp_path / "pca.h5"))
 
 
-def missing_classifier(tmp_path):
-    from moseq2_extract.helpers.wrappers import validate_flip_classifier
+def recording_without_timestamps(tmp_path):
+    from moseq2_extract.depth.reader import open_recording
+    from moseq2_extract.depth.timestamps import find
 
-    validate_flip_classifier({"flip_classifier": str(tmp_path / "flip.p"), "crop_size": (80, 80)})
+    from extract_projects import walking_recording
 
-
-def unreadable_classifier(tmp_path):
-    from moseq2_extract.helpers.wrappers import validate_flip_classifier
-
-    (tmp_path / "flip.p").write_bytes(b"not a classifier")
-    validate_flip_classifier({"flip_classifier": str(tmp_path / "flip.p"), "crop_size": (80, 80)})
-
-
-def classifier_for_other_crop_size(tmp_path):
-    from moseq2_extract.helpers.wrappers import validate_flip_classifier
-
-    joblib.dump(types.SimpleNamespace(training_settings={"crop_size": [20, 20]}), tmp_path / "flip.p")
-    validate_flip_classifier({"flip_classifier": str(tmp_path / "flip.p"), "crop_size": (80, 80)})
+    find(open_recording(walking_recording(tmp_path / "session", "avi", 5, timestamps=False)))
 
 
 def frames_without_timestamps(tmp_path):
@@ -82,8 +68,7 @@ def frames_without_timestamps(tmp_path):
     check_frame_counts([str(tmp_path / "results.h5")])
 
 
-@pytest.mark.parametrize("check", [no_sessions, untrained_components, missing_classifier, unreadable_classifier,
-                                   classifier_for_other_crop_size,
+@pytest.mark.parametrize("check", [no_sessions, untrained_components, recording_without_timestamps,
                                    frames_without_timestamps])
 def test_an_unusable_input_prints_as_a_message(tmp_path, monkeypatch, check):
     from moseq2_common.records import StepInputError

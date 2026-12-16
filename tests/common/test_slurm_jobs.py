@@ -8,8 +8,8 @@ step from a settings file of its own (``moseq2_common.slurm.job_settings_file``)
 which ``moseq2 run-job`` reads: a session's in its folder in
 ``aggregate_results/``, and a fit's in ``models/``. The file holds the step's
 settings in ``config.yaml``'s shape and a ``job:`` block naming the project and
-the session (with the uuid the submitter gave it, its recording and the cores
-the job asks for) or the fit's recordings, so a later edit to ``config.yaml``
+the session (with the uuid the submitter gave it, its recording, the cores the
+job asks for and the project's crop) or the fit's recordings, so a later edit to ``config.yaml``
 does not change a queued job. Every path in a ``--wrap`` command is quoted for the
 shell, so a project under ``C:\\Users\\Jane Doe\\OneDrive`` or
 ``/home/jane doe`` reaches the job whole.
@@ -29,13 +29,13 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-import moseq2_extract.steps as extract_steps
 from moseq2_app.cli import cli as moseq2_cli
 from moseq2_common import slurm
 from moseq2_common.bookkeeping import load
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_yaml
-from extract_projects import recorded_extraction
+from moseq2_extract.depth import run as depth_run
+from extract_projects import cache_probe, recorded_extraction
 from slurm_fakes import fake_slurm, submitted_lines  # noqa: F401 -- the fixture
 
 WINDOWS_PROJECT = r"C:\Users\Jane Doe\OneDrive\proj"
@@ -69,34 +69,40 @@ def _run(cli, *args, cwd=None):
 
 @pytest.fixture
 def project(tmp_path):
-    """A project in a folder with a space in its name: two recordings and a config.yaml set to SLURM."""
+    """A project in a folder with a space in its name: two recordings, their probes cached, and a config.yaml set
+    to SLURM."""
     folder = tmp_path / "jane doe" / "my project"
     for name in ("session 1", "session_2"):
         session = folder / name
         session.mkdir(parents=True)
         (session / "depth.avi").write_bytes(b"\0")  # a placeholder: the work functions are stubbed, and an empty input stops a step
         (session / "metadata.json").write_text("{}")
-    (folder / "flip.npz").write_bytes(b"\0")  # a placeholder head/tail classifier, so nothing is downloaded
     config = folder / "config.yaml"
     _run(moseq2_cli, "setup", cwd=folder)
     data = read_yaml(str(config))
-    data["extract"].update(crop_size=[90, 90], flip_classifier=str(folder / "flip.npz"))
+    data["extract"].update(frame_trim=[2, 3])
     # a time per job given, since `auto` reads each placeholder recording's length
     data["computing"]["extract"].update(cluster_type="slurm", wall_time="3:00:00")
     write_yaml(data, str(config))
-    return Project.at(folder)
+    project = Project.at(folder)
+    for name in ("session 1", "session_2"):
+        cache_probe(project, f"{name}/depth.avi")
+    return project
 
 
 @pytest.fixture
 def received(monkeypatch, fake_slurm):
-    """Each job run in the test: the settings and uuid its extraction was given. Submitted jobs stay queued."""
+    """Each job run in the test: the options, uuid and crop its extraction was given. Submitted jobs stay
+    queued."""
     fake_slurm.hold()
     runs = []
-    monkeypatch.setattr(
-        extract_steps, "extract_wrapper",
-        lambda f, out, config, num_frames=None, skip=False, uuid=None, record=None:
-        runs.append({"recording": f, "folder": out, "config": config, "uuid": uuid}),
-    )
+
+    def record(path, folder, options, *, uuid, pixel_size_mm=None, crop_size_px=None, **kwargs):
+        runs.append({"recording": path, "folder": folder, "options": options, "uuid": uuid,
+                     "crop": (pixel_size_mm, crop_size_px)})
+        return Path(folder) / "results.h5"
+
+    monkeypatch.setattr(depth_run, "extract", record)
     return runs
 
 
@@ -148,7 +154,6 @@ def test_slurm_commands_quote_paths_with_spaces(project, received, tmp_path):
 
 def test_job_files_are_written_only_for_submitted_recordings(project, received):
     """A recording the plan leaves as it is, up to date, gets no job and no job file."""
-    write_yaml({"session 1/depth.avi": {"max_height": 110}}, str(project.session_config_file))
     recorded_extraction(project, "session_2/depth.avi")
 
     lines = _extract(project)
@@ -158,7 +163,7 @@ def test_job_files_are_written_only_for_submitted_recordings(project, received):
         slurm.job_settings_file(_session_folder(project, "session 1/depth.avi"), "extract")]
     assert list(Path(project.folder).rglob("config.yaml")) == [project.config_file]
     job = read_yaml(str(slurm.job_settings_file(_session_folder(project, "session 1/depth.avi"), "extract")))
-    assert job["extract"]["max_height"] == 110
+    assert job["extract"]["frame_trim"] == [2, 3]
     assert job["job"]["project"] == str(Path(project.folder).absolute())
     assert job["job"]["session"] == "session 1/depth.avi"
 
@@ -166,32 +171,37 @@ def test_job_files_are_written_only_for_submitted_recordings(project, received):
 def test_a_queued_job_is_unaffected_by_a_later_config_edit(project, received):
     lines = _extract(project)
     data = read_yaml(str(project.config_file))
-    data["extract"]["crop_size"] = [70, 70]
+    data["extract"]["frame_trim"] = [7, 7]
     write_yaml(data, str(project.config_file))
 
     for line in lines:
         _run_job(line)
 
     assert len(received) == 2
-    assert [tuple(run["config"]["crop_size"]) for run in received] == [(90, 90), (90, 90)]
+    assert [tuple(run["options"].frame_trim) for run in received] == [(2, 3), (2, 3)]
 
 
 def test_a_submitted_session_has_its_uuid_before_the_job_runs(project, received, fake_slurm):
     """The submitter gives each session its uuid in moseq2-project.yaml and its job file; the job extracts with it."""
     lines = _extract(project)
 
+    from moseq2_extract.project import project_crop
+
+    crop = project_crop(project)
     sessions = load(project).sessions
     assert sorted(sessions) == ["session 1/depth.avi", "session_2/depth.avi"]
     for key, session in sessions.items():
         job = read_yaml(str(slurm.job_settings_file(_session_folder(project, key), "extract")))
         assert job["job"] == {"project": str(Path(project.folder).absolute()), "session": key,
-                              "uuid": session.uuid, "recording": key, "cpus": 4}
+                              "uuid": session.uuid, "recording": key, "cpus": 4,
+                              "pixel_size_mm": crop.pixel_size_mm, "crop_size_px": crop.crop_size_px}
 
     for line in lines:
         _run_job(line)
     by_recording = {Path(run["recording"]).parent.name: run["uuid"] for run in received}
     assert by_recording == {"session 1": sessions["session 1/depth.avi"].uuid,
                             "session_2": sessions["session_2/depth.avi"].uuid}
+    assert {run["crop"] for run in received} == {(crop.pixel_size_mm, crop.crop_size_px)}
 
     # submitting again, once the jobs have failed, keeps each session's uuid
     for job_id in fake_slurm.jobs():

@@ -12,27 +12,24 @@ two compute the same thing.
 (``moseq2_common.project.step_lock``), it:
 
 1. saves the settings it was given (``settings=``) where they belong: the
-   ``extract`` section of ``config.yaml``, the ``computing.extract`` block, and,
-   for an arena setting given with recordings named, those recordings' entries
-   in ``session_config.yaml``. A setting saved to ``config.yaml`` reaches every
-   recording whose entry holds no value of its own for it;
-2. makes sure the project's head/tail detection is at hand
-   (``ensure_head_tail_detection``), downloading the published classifier into
-   the project folder the first time it is needed;
+   ``extract`` section of ``config.yaml`` (``tethered`` at its top level) and
+   the ``computing.extract`` block;
+2. measures the startup probe of every included recording that has none yet
+   (``measure_probes``), each cached in the project folder (``PROBES_FOLDER``),
+   so the project's output crop (``project_crop``) is decided from all of them
+   before any recording is extracted;
 3. decides what the run will do (``plan``): every included recording is new,
-   up to date, or to be redone and why. A recording whose entry holds a crop
-   size other than ``config.yaml``'s is warned about (``crop_size_warning``):
-   the crop size is the same for every recording, so it is extracted at the
-   project's;
+   up to date, or to be redone and why;
 4. lists every planned recording as a session in ``moseq2-project.yaml``
    before any extraction starts, so no separate step lists them afterwards;
 5. extracts what the plan says on this computer, one recording at a time with
-   ``threads`` and ``compress_threads`` set to the cores it may use, a failure
-   recorded and the rest extracted; or, on a SLURM cluster, writes each
-   recording's job settings file in its session folder and submits one job per
-   recording (``moseq2_common.slurm.submit``), each asking for ``JOB_CPUS``
-   cores and running ``moseq2 run-job`` (``run_job``) through the Python that
-   submitted it, and records the submission beside the recording's outputs
+   ``threads`` and ``compress_threads`` set to the cores it may use, each with
+   its cached probe and the project's crop, a failure recorded and the rest
+   extracted; or, on a SLURM cluster, writes each recording's job settings file
+   in its session folder and submits one job per recording
+   (``moseq2_common.slurm.submit``), each asking for ``JOB_CPUS`` cores and
+   running ``moseq2 run-job`` (``run_job``) through the Python that submitted
+   it, and records the submission beside the recording's outputs
    (``SUBMITTED_FILE``: the job's id, when, the ``sbatch`` line run, the job's
    settings file and its log, ``JOB_LOG``). It returns once the jobs are
    submitted.
@@ -48,18 +45,30 @@ reports each job's changes until every one has ended. Nothing depends on the
 process that submitted the jobs staying alive: a notebook opened later, or
 ``moseq2 extract`` run again, reads the same records.
 
-Head/tail detection (``head_tail_detection``) is, in order: the classifier
-``extract.flip_classifier`` names; the one trained in the project
-(``TRAINED_FLIP_CLASSIFIER``); the published one for the project's ``animals``
-and camera. ``extract_recording`` extracts one recording in the project, as a
-job does, and ``find_roi`` finds one recording's arena.
+**The startup probe** (``moseq2_extract.depth.probe``) measures a recording's
+animal: its size, the segmenter's scale, whether it is a pup, and whether a
+cable shows. It runs once per recording and is cached under ``PROBES_FOLDER``
+in a file named by the recording's fingerprint (``probe_file``), so a moved or
+renamed recording keeps its probe and a changed one is measured again. Setup
+and Extract read the cache (``cached_probe``).
+
+**The project's output crop** (``project_crop``) is the largest pixel size any
+included recording's probe asks for, at the probe's crop size: every session of
+a project is cut at one scale, so its frames are comparable in PCA. A change to
+it makes every extracted recording read out of date.
+
+**The cable suggestion** (``suggest_cable``, ``cable_suggestion``) is what
+Setup's Animals setting defaults to and the message under it: from every
+included recording's probe, whether the animals wear a cable, how sure that is,
+and whether the project's ``tethered`` agrees.
+
+``extract_recording`` extracts one recording in the project, as a job does.
 
 ``set_up(folder)`` is the Setup step, which ``moseq2 setup`` and the notebook's
 Setup step call: it writes the folder's ``config.yaml`` when there is none,
 making the folder a project, and saves the project's own settings (the camera,
-the animals and the recordings left out). ``recordings_info`` lists every
-recording with its camera and length, and ``head_tail_line`` says which
-head/tail detection extraction will use, as Setup shows them.
+``tethered`` and the recordings left out). ``recordings_info`` lists every
+recording with its camera and length, as Setup shows them.
 
 ``generate_config`` takes the project's config file rather than a ``Project``,
 since writing it is what makes a folder a project and it may have any name. It
@@ -76,13 +85,12 @@ from __future__ import annotations
 import math
 import os
 import shlex
+import statistics
 import time
-import urllib.request
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import datetime
-from os.path import abspath, basename, dirname
+from os.path import abspath, dirname
 from pathlib import Path
 from uuid import uuid4
 
@@ -91,19 +99,19 @@ import h5py
 from moseq2_common.bookkeeping import Session, load, relative_path, resolve_path, update
 from moseq2_common.computing import available_cores, gigabytes, hours
 from moseq2_common.errors import INLINE_UP_TO, ExpectedError, StepStopped, in_sentence, listed_last, with_list
-from moseq2_common.options import arena_fields, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields, setting_named, unknown_names
-from moseq2_common.project import Project, check_not_old, lock_holder, read_exclude, session_key, settings_files, \
-    step_lock
+from moseq2_common.options import check_top_level, read_config, read_settings, save_settings, setting_fields, \
+    setting_named, unknown_names
+from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, lock_holder, read_exclude, session_key, \
+    settings_files, step_lock
 from moseq2_common.reading import once
-from moseq2_common.records import start_record
+from moseq2_common.records import fingerprint, start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting, working_on
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
 from moseq2_common.up_to_date import CHANGES_BELOW, Judged, Output, Reason, Setting, Step, Walk, named, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
-from moseq2_extract.helpers.extract import EXTRACTION_BAR, extraction_summary, failure_lines
+from moseq2_extract.depth.loop import BAR as EXTRACTION_BAR
 from moseq2_extract.options import (
     EXTRACT_STAGE,
     DiagnosticsOptions,
@@ -111,23 +119,18 @@ from moseq2_extract.options import (
     ExtractOptions,
     ProjectOptions,
     RecordingsOptions,
-    RoiOptions,
 )
 from moseq2_extract.recordings import find_recordings, project_keys, session_outputs
-from moseq2_extract.session_config import PROJECT_WIDE, extract_settings, own_values, read_entries, \
-    recording_entry, recording_options, save_entry
-from moseq2_extract.setup import CAMERA_PRESETS, project_camera
-from moseq2_extract.util import camera_for, filter_warnings
+from moseq2_extract.setup import CAMERA_TYPE, project_camera
+from moseq2_extract.steps import extraction_summary, failure_lines
+from moseq2_extract.util import filter_warnings
 
-__all__ = ["AZURE_NOTE", "DOWNLOAD_LINE", "IMPLANTS", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROGRESS_FILE",
-           "SETTING_LINE", "STALLED_AFTER", "SUBMITTED_FILE", "TRAINED_FLIP_CLASSIFIER", "TRAINED_LINE", "ExtractRun",
-           "HeadTail", "HeadTailDownloadError", "PlannedRecording", "RecordingInfo", "RecordingRun", "cluster_runs",
-           "crop_size_warning", "detection_line", "ensure_head_tail_detection", "extract", "extract_recording",
-           "find_roi", "follow", "generate_config", "head_tail_detection", "head_tail_line", "included_recordings",
-           "plan", "published_classifier", "recording_keys", "recordings_info", "run_job", "set_up", "stop"]
-
-#: The head/tail classifier trained in a project (the flip-classifier notebook), in the project folder.
-TRAINED_FLIP_CLASSIFIER = "flip_classifier_trained.pkl"
+__all__ = ["CABLE_HIGH", "CABLE_THRESHOLD", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROBES_FOLDER", "PROGRESS_FILE",
+           "STALLED_AFTER", "SUBMITTED_FILE", "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun",
+           "PlannedRecording", "RecordingInfo", "RecordingRun", "cable_line", "cable_suggestion", "cached_probe",
+           "cluster_runs", "extract", "extract_recording", "follow", "generate_config", "included_recordings", "job_hours",
+           "measure_probes", "plan", "probe_file", "project_camera", "project_crop", "recording_keys",
+           "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
 
 #: The CPU cores each extraction job on a cluster asks for; its reading and compressing threads follow.
 JOB_CPUS = 4
@@ -147,152 +150,238 @@ JOB_NAME = "moseq2-extract"
 #: Seconds after which the progress file of a job no longer in the queue, not rewritten since, counts as stopped.
 STALLED_AFTER = 600
 
+#: How many times its recording's length a cluster job asks for with ``wall_time: auto``, by ``tethered``: the
+#: slowest time per frame measured on ``JOB_CPUS`` cores, end to end on a 30 frames a second recording (93 ms a
+#: frame without a cable, 2.8 times real time; 305 ms with one, 9.1 times), with room to spare.
+WALL_TIME_FACTOR = {False: 5, True: 15}
 
-# ------------------------------------------------------------------------------- head/tail detection
+
+# ------------------------------------------------------------------------------- the startup probe
+
+
+#: Where a project keeps each recording's startup probe, below its folder.
+PROBES_FOLDER = Path(LOCK_FOLDER) / "probes"
+
+#: What a step says while it measures a recording's animal, the first time the recording is seen (Claude's draft).
+PROBE_LINE = "{key}: measuring the animal (first time only)…"
+
+
+def probe_file(project: Project, recording: str | os.PathLike) -> Path:
+    """Where ``project`` keeps the startup probe of ``recording``: a file named by the recording's fingerprint
+    (``moseq2_common.records.fingerprint``: its size and the SHA-256 of its first and last 1 MB)."""
+    print_ = fingerprint(recording)
+    return Path(project.folder) / PROBES_FOLDER / f"{print_['sha256'][:24]}-{print_['size']}.yaml"
+
+
+def cached_probe(project: Project, recording: str | os.PathLike):
+    """The startup probe ``project`` cached for ``recording``; None when there is none, the recording is gone, or
+    the cached file cannot be read (it is then measured again)."""
+    from moseq2_extract.depth.probe import ProbeFileError, read_probe
+
+    try:
+        path = probe_file(project, recording)
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    try:
+        return read_probe(path)
+    except ProbeFileError:
+        return None
+
+
+def recording_probe(project: Project, recording: str | os.PathLike, *, threads: int = 2):
+    """The startup probe of ``recording``: the one ``project`` cached, else measured now and cached
+    (``moseq2_extract.depth.run.measure_probe``), written through a temporary name renamed into place."""
+    from moseq2_extract.depth.probe import write_probe
+    from moseq2_extract.depth.run import measure_probe
+
+    probe = cached_probe(project, recording)
+    if probe is not None:
+        return probe
+    probe = measure_probe(recording, threads=threads)
+    path = probe_file(project, recording)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.name}.partial")
+    write_probe(probe, partial)
+    os.replace(partial, path)
+    return probe
+
+
+def measure_probes(project: Project, *, recordings: Sequence[tuple[str, Path]] | None = None,
+                   reporter: Reporter | None = None, threads: int | None = None) -> dict:
+    """The startup probe of each of ``recordings`` (session key, path; every included recording when None), by
+    key: cached ones read, the rest measured and cached, each with a status line. A recording whose probe cannot
+    be measured (it is missing, or unreadable) is left out; extracting it says what is wrong."""
+    with reporting(reporter) as reporter:
+        threads = threads or min(JOB_CPUS, available_cores())
+        out = {}
+        for key, recording in (included_recordings(project) if recordings is None else recordings):
+            if not Path(recording).is_file():
+                continue
+            probe = cached_probe(project, recording)
+            if probe is None:
+                reporter.status(PROBE_LINE.format(key=key))
+                try:
+                    probe = recording_probe(project, recording, threads=threads)
+                except StepStopped:
+                    raise
+                except Exception:  # noqa: BLE001 -- extracting the recording raises it again, with what to do
+                    continue
+            out[key] = probe
+            checkpoint()
+        return out
 
 
 @dataclass(frozen=True)
-class HeadTail:
-    """The head/tail detection a project's extractions use."""
+class Crop:
+    """The output crop a project's frames are cut at: ``crop_size_px`` pixels square at ``pixel_size_mm`` mm a
+    pixel."""
 
-    #: ``setting`` (``extract.flip_classifier``), ``trained`` (``TRAINED_FLIP_CLASSIFIER``) or ``published``.
-    source: str
-    #: The classifier file; a published one may not be downloaded yet.
-    path: Path
-    #: What it detects, as messages name it: ``adult C57 mice``, ``your trained classifier``.
-    label: str
-    #: Where a published classifier downloads from; None for the others.
-    url: str | None = None
+    pixel_size_mm: float
+    crop_size_px: int
 
 
-#: The published classifier for each camera and ``animals``. Other animals get adult C57 detection, and an
-#: Azure camera gets its one classifier for every choice.
-_PUBLISHED = {
-    ("kinect", "c57"): "adult male c57s (K2)",
-    ("kinect", "other"): "adult male c57s (K2)",
-    ("kinect", "fiber"): "large mice with fibers (K2)",
-    ("kinect", "inscopix"): "mice with Inscopix cables (K2)",
-    ("azure", "c57"): "adult male c57s (Azure)",
-    ("azure", "other"): "adult male c57s (Azure)",
-    ("azure", "fiber"): "adult male c57s (Azure)",
-    ("azure", "inscopix"): "adult male c57s (Azure)",
+def project_crop(project: Project, probes: Mapping | None = None) -> Crop | None:
+    """``project``'s output crop: the largest pixel size the probes of its included recordings ask for, at their
+    crop size. ``probes`` (by key) are those probes when given, else the ones cached; None when no included
+    recording has one."""
+    if probes is None:
+        probes = {key: probe for key, recording in included_recordings(project)
+                  if Path(recording).is_file() and (probe := cached_probe(project, recording)) is not None}
+    else:
+        included = {key for key, _ in included_recordings(project)}
+        probes = {key: probe for key, probe in probes.items() if key in included}
+    if not probes:
+        return None
+    pixel = max(float(probe.pixel_size_mm) for probe in probes.values())
+    size = max(int(probe.crop_size_px) for probe in probes.values())
+    return Crop(pixel_size_mm=pixel, crop_size_px=size)
+
+
+# ------------------------------------------------------------------------------- the cable suggestion
+
+
+#: A recording's cable score from which the probe flags a cable, and from which the flag is sure.
+CABLE_THRESHOLD = 0.25
+CABLE_HIGH = 0.50
+
+#: What Setup says under Animals, by what the probes found (Claude's drafts, for John). ``{n}`` recordings in all,
+#: ``{flagged}`` with a cable showing, ``{rats}`` rat-sized.
+CABLE_MESSAGES = {
+    "not applicable": "The recordings show rats, and the cable repair is for mice, so they are extracted without "
+                      "it.",
+    "mixed species": "{rats} of the {n} recordings show rats and the rest mice. The cable repair is for mice only, "
+                     "so the project is extracted without it. A project holding rats and mice is cut at the "
+                     "rats' scale.",
+    "high": "A cable or implant shows in {flagged} of the {n} recordings.",
+    "moderate cable": "A cable or implant shows in {flagged} of the {n} recordings.",
+    "mixed": "A cable or implant shows in only {flagged} of the {n} recordings. If some animals wear one and some "
+             "don't, extract them in separate projects.",
+    "none": "No cable or implant shows in any of the {n} recordings. A thin dark cable can go unseen; pick Cable "
+            "or implant if your animals wear one.",
 }
-
-#: The animals each ``animals`` choice detects, as messages name them.
-_DETECTS = {"c57": "adult C57 mice", "other": "adult C57 mice", "fiber": "large mice with fiber implants",
-            "inscopix": "mice with Inscopix cables"}
+#: The line after it when the project's setting disagrees with the suggestion (Claude's draft, for John).
+CABLE_DISAGREES = "Animals is set to {setting}, so the recordings are extracted as that says."
 
 
-#: The published head/tail classifier could not be downloaded (W18), as the file layer's download raises it too.
-HeadTailDownloadError = steps.HeadTailDownloadError
+@dataclass(frozen=True)
+class CableSuggestion:
+    """What the probes say about cables in a project (``suggest_cable``)."""
 
-#: What a step says while it downloads the published head/tail classifier, the first time one is needed.
-DOWNLOAD_LINE = "Getting head/tail detection for {label} (first time only)…"
+    #: The suggested ``tethered``.
+    tethered: bool
+    #: ``high``, ``moderate``, ``mixed``, ``mixed species`` or ``not applicable``.
+    confidence: str
+    #: The recordings judged, the rat-sized ones among them, and the mouse-sized ones with a cable showing and
+    #: with one surely showing.
+    n_recordings: int
+    n_rats: int
+    n_flagged: int
+    n_high: int
+    #: The median combined cable score of the mouse-sized recordings.
+    score: float
+    #: What Setup says under the setting (``CABLE_MESSAGES``).
+    message: str
+
+    def agrees(self, tethered: bool) -> bool:
+        """Whether the project's ``tethered`` is the suggested one."""
+        return bool(tethered) == self.tethered
+
+    def line(self, tethered: bool) -> str:
+        """The message, with ``CABLE_DISAGREES`` after it when ``tethered`` is not the suggestion."""
+        if self.agrees(tethered):
+            return self.message
+        from moseq2_extract.options import CABLES
+
+        setting = dict(CABLES)[bool(tethered)]
+        return f"{self.message} {CABLE_DISAGREES.format(setting=setting)}"
 
 
-def head_tail_detection(project: Project) -> HeadTail:
-    """The head/tail detection ``project``'s extractions use; nothing is downloaded.
+def suggest_cable(probes: Sequence) -> CableSuggestion | None:
+    """Whether the animals of the recordings whose startup probes are ``probes`` wear a cable, from every one of
+    them; None for no probes.
 
-    ``extract.flip_classifier`` when set (a relative path is relative to the project folder); else the
-    project's trained classifier, ``TRAINED_FLIP_CLASSIFIER``, when it exists; else the published classifier
-    for the project's ``animals`` and camera (``camera_type``, or the camera its recordings show when that is
-    ``auto``), in the project folder under its published name.
+    A rat-sized recording (``Probe.grid_scale`` below 1) is never flagged. Over the mouse-sized ones, a recording
+    whose ``Probe.cable_score`` is ``CABLE_THRESHOLD`` or more shows a cable, and ``CABLE_HIGH`` or more surely
+    shows one. Every recording rat-sized: no cable (``not applicable``); some: no cable (``mixed species``).
+    Otherwise, with half the mouse recordings or more showing a cable (or, with at most two, one surely
+    showing): cable, ``high`` when four in five or more show one and the median combined score is 0.40 or more,
+    else ``moderate``; with some but fewer than half: cable when two or more surely show one, else no cable
+    (``mixed``); with none: no cable (``moderate``).
     """
-    config = extract_settings(project.config_file) if Path(project.config_file).is_file() else {}
-    given = config.get("flip_classifier")
-    if given:
-        path = Path(given)
-        if not path.is_absolute() and (Path(project.folder) / path).exists():
-            path = Path(project.folder) / path
-        return HeadTail("setting", path, path.name)
-    trained = Path(project.folder) / TRAINED_FLIP_CLASSIFIER
-    if trained.is_file():
-        return HeadTail("trained", trained, "your trained classifier")
-    camera, animals = _camera_and_animals(project)
-    url = steps.FLIP_CLASSIFIERS[published_classifier(camera, animals)]
-    return HeadTail("published", Path(project.folder) / basename(url), _DETECTS[animals], url)
+    from moseq2_extract.depth.model_contract import GRID_SCALE_MOUSE
+
+    probes = list(probes)
+    if not probes:
+        return None
+    n = len(probes)
+    mice = [probe for probe in probes if probe.grid_scale >= GRID_SCALE_MOUSE]
+    rats = n - len(mice)
+    flagged = sum(probe.cable_score >= CABLE_THRESHOLD for probe in mice)
+    high = sum(probe.cable_score >= CABLE_HIGH for probe in mice)
+    score = float(statistics.median(probe.cable_score_combined for probe in mice)) if mice else 0.0
+    if not mice:
+        tethered, confidence, key = False, "not applicable", "not applicable"
+    elif rats:
+        tethered, confidence, key = False, "mixed species", "mixed species"
+    elif flagged / len(mice) >= 0.5 or (len(mice) <= 2 and high >= 1):
+        tethered = True
+        confidence = "high" if flagged / len(mice) >= 0.8 and score >= 0.40 else "moderate"
+        key = "high" if confidence == "high" else "moderate cable"
+    elif flagged:
+        tethered, confidence, key = high >= 2, "mixed", "mixed"
+    else:
+        tethered, confidence, key = False, "moderate", "none"
+    message = CABLE_MESSAGES[key].format(n=n, flagged=flagged, rats=rats)
+    return CableSuggestion(tethered=tethered, confidence=confidence, n_recordings=n, n_rats=rats,
+                           n_flagged=flagged, n_high=high, score=score, message=message)
 
 
-def published_classifier(camera: str, animals: str) -> str:
-    """The published head/tail classifier for ``camera`` (``kinect`` or ``azure``; ``k2`` and ``realsense`` count
-    as ``kinect``) and ``animals``: its name in ``moseq2_extract.steps.FLIP_CLASSIFIERS``."""
-    return _PUBLISHED[({"k2": "kinect", "realsense": "kinect"}.get(camera, camera), animals)]
+def cable_suggestion(project: Project, *, measure: bool = True,
+                     reporter: Reporter | None = None) -> CableSuggestion | None:
+    """``suggest_cable`` over the probes of every included recording of ``project``, measuring and caching those
+    it has none of yet (``measure_probes``); with ``measure`` False, over those cached only. None when no
+    included recording has a probe."""
+    if measure:
+        probes = measure_probes(project, reporter=reporter)
+    else:
+        probes = {key: probe for key, recording in included_recordings(project)
+                  if Path(recording).is_file() and (probe := cached_probe(project, recording)) is not None}
+    return suggest_cable(list(probes.values()))
+
+
+def cable_line(project: Project, *, measure: bool = True, reporter: Reporter | None = None) -> str | None:
+    """What Setup says under Animals: ``cable_suggestion``'s message, with ``CABLE_DISAGREES`` after it when the
+    project's ``tethered`` is not the suggestion; None when no included recording has a probe."""
+    suggestion = cable_suggestion(project, measure=measure, reporter=reporter)
+    return None if suggestion is None else suggestion.line(_project_settings(project).tethered)
 
 
 def _project_settings(project: Project) -> ProjectOptions:
     """The project's own settings (``config.yaml``'s top level); their defaults without a ``config.yaml``."""
     return ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions, stage_classes=())
                                   if Path(project.config_file).is_file() else {})
-
-
-def _camera_and_animals(project: Project) -> tuple[str, str]:
-    """The camera head/tail detection is picked for (``kinect`` or ``azure``: ``camera_type``, or the camera the
-    recordings show when that is ``auto``) and the project's ``animals``."""
-    settings = _project_settings(project)
-    camera = {"k2": "kinect", "realsense": "kinect"}.get(settings.camera_type, settings.camera_type)
-    if camera == "auto":
-        camera = project_camera(project.folder)
-    return camera, settings.animals
-
-
-#: The animals with implants, which have no head/tail detection of their own for an Azure camera.
-IMPLANTS = ("fiber", "inscopix")
-
-#: Head/tail detection's line when the project's trained classifier is used in place of the Animals choice (W19).
-TRAINED_LINE = "Head/tail detection: your trained classifier, used in place of the Animals choice."
-
-#: Head/tail detection's line when ``extract.flip_classifier`` names the classifier.
-SETTING_LINE = ("Head/tail detection: the classifier the extraction settings name, used in place of the Animals "
-                "choice.")
-
-#: What Setup says of implant animals on an Azure camera, for which no classifier of their own is published.
-AZURE_NOTE = ("There's no version of this for Azure Kinect or Orbbec Femto cameras yet, so MoSeq2 would use the "
-              "one for adult C57 mice.")
-
-
-def detection_line(animals: str) -> str:
-    """Head/tail detection's line for the published classifier of ``animals``."""
-    return f"Head/tail detection: {_DETECTS[animals]}."
-
-
-def head_tail_line(project: Project) -> str:
-    """What Setup says about ``project``'s head/tail detection: the trained classifier or the setting used in place
-    of the Animals choice; for implant animals on an Azure camera, that there is no version for that camera
-    (``AZURE_NOTE``); else the animals the published classifier detects."""
-    detection = head_tail_detection(project)
-    if detection.source == "trained":
-        return TRAINED_LINE
-    if detection.source == "setting":
-        return SETTING_LINE
-    camera, animals = _camera_and_animals(project)
-    if camera == "azure" and animals in IMPLANTS:
-        return AZURE_NOTE
-    return detection_line(animals)
-
-
-def ensure_head_tail_detection(project: Project, *, reporter: Reporter | None = None) -> HeadTail:
-    """``head_tail_detection(project)``, downloading a published classifier into the project folder when it is
-    not there yet. A download that fails raises ``HeadTailDownloadError`` and leaves nothing behind."""
-    with reporting(reporter) as reporter:
-        detection = head_tail_detection(project)
-        if detection.source != "published" or detection.path.is_file():
-            return detection
-        reporter.status(DOWNLOAD_LINE.format(label=detection.label))
-        partial = detection.path.with_name(f".{detection.path.name}.partial")
-        try:
-            urllib.request.urlretrieve(detection.url, partial)
-            os.replace(partial, detection.path)
-        except Exception as error:  # noqa: BLE001 -- every failed download is the same problem to the person
-            if partial.exists():
-                partial.unlink()
-            raise HeadTailDownloadError(
-                f"The download didn't finish ({error}). The arena tool's previews and extraction can't run "
-                "without it.",
-                title=f"Couldn't get head/tail detection for {detection.label}",
-                fix="check this computer's internet connection, then run this cell again.",
-                command_line_fix="check this computer's internet connection and run the command again.",
-                help_page="Why do you need to know what my animals are?") from error
-        return detection
 
 
 # ------------------------------------------------------------------------------- what a run will do
@@ -307,7 +396,7 @@ class PlannedRecording:
     recording: Path
     #: ``new`` (not extracted), ``redo``, ``done`` (up to date) or ``in progress``.
     plan: str
-    #: Why it is redone, as its row says it ("its arena was adjusted"); empty otherwise.
+    #: Why it is redone, as its row says it ("its networks changed"); empty otherwise.
     reason: str = ""
     #: The settings that changed, when that is the reason, for a row's tooltip and the command line.
     changed: tuple = ()
@@ -353,44 +442,31 @@ def _find(project: Project):
     return find_recordings(str(project.folder), extensions=opts.extensions, max_depth=opts.max_depth)
 
 
-def _same(a, b) -> bool:
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) \
-            and not isinstance(b, bool):
-        return float(a) == float(b)
-    return a == b
+def _extract_options(project: Project) -> ExtractOptions:
+    """Extraction's settings in ``project`` now: ``config.yaml``'s, their defaults without one."""
+    config = read_settings(project.config_file, ExtractOptions, stage_classes=EXTRACT_STAGE) \
+        if Path(project.config_file).is_file() else {}
+    return ExtractOptions.resolve(config)
 
 
-def _plain(value):
-    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+#: Settings never compared with a record: what happens to a ``.dat`` recording afterwards changes no extraction.
+_NOT_COMPARED = ("compress", "compress_chunk_size")
+
+#: How a reason shows the project's crop (Claude's drafts, for John).
+CROP_SHOWN = {"pixel_size_mm": "the project's crop scale (mm a pixel)",
+              "crop_size_px": "the project's crop size (pixels)"}
 
 
-#: The settings the camera sets when ``camera_type`` is ``auto`` (``moseq2_extract.util.CAMERA_DEFAULTS``).
-_CAMERA_SET = ("camera_type", "bg_roi_weights", "pixel_format", "movie_dtype")
-
-#: Settings never compared with a record: those a run sets itself (the head/tail classifier, compared as
-#: detection, and the skip a project's extraction always turns off), and those that change no extraction (the
-#: check movie written beside it, and what happens to a ``.dat`` recording afterwards). ``chunk_size`` is
-#: compared: extraction filters each chunk on its own, so another size can change the frames at chunk edges.
-_NOT_COMPARED = ("flip_classifier", "skip_completed", "write_movie", "compress", "compress_chunk_size", "delete")
-
-
-def _compared(resolved: ExtractOptions, recorded: Mapping, entry: Mapping) -> list[Setting]:
+def _compared(resolved: ExtractOptions, crop: Crop | None) -> list[Setting]:
     """The settings an extraction is compared on (``moseq2_common.up_to_date.Setting``), as ``resolved`` holds them
-    now, leaving out the one-run switches and what extraction detects: the floor's depth range unless it is set by
-    hand, and the camera's settings when the camera is told from the recording (``auto``, or a recording that
-    showed another camera than the one stated). A setting the recording's arena entry holds is shown as the
-    arena's."""
-    names = [name for name in setting_fields(ExtractOptions) if name not in _NOT_COMPARED]
-    if not resolved.manual_set_depth_range:
-        names.remove("bg_roi_depth_range")
-    if resolved.camera_type == "auto" or recorded.get("camera_type") not in (None, resolved.camera_type):
-        names = [name for name in names if name not in _CAMERA_SET]
+    now, leaving out the one-run switches and ``_NOT_COMPARED``, and the project's crop when it is decided."""
     values = resolved.as_dict()
-    return [Setting(name, ARENA_SHOWN.format(name=name) if name in entry else setting_named(ExtractOptions, name),
-                    values[name])
-            for name in names]
+    out = [Setting(name, setting_named(ExtractOptions, name), values[name])
+           for name in setting_fields(ExtractOptions) if name not in _NOT_COMPARED]
+    if crop is not None:
+        out += [Setting("pixel_size_mm", CROP_SHOWN["pixel_size_mm"], float(crop.pixel_size_mm)),
+                Setting("crop_size_px", CROP_SHOWN["crop_size_px"], int(crop.crop_size_px))]
+    return out
 
 
 def _recorded_input(record: Mapping, path: Path) -> Mapping | None:
@@ -401,14 +477,13 @@ def _recorded_input(record: Mapping, path: Path) -> Mapping | None:
     return None
 
 
-def _detection_changed(record: Mapping, detection: HeadTail, walk: Walk) -> bool:
-    used = (record.get("options") or {}).get("flip_classifier")
-    if not used or Path(str(used)).name != detection.path.name:
-        return True
-    entry = _recorded_input(record, Path(str(used)))
-    if entry is None or not detection.path.is_file() or not isinstance(entry.get("fingerprint"), Mapping):
-        return False
-    return not walk.unchanged(entry, detection.path)
+def _networks_changed(record: Mapping) -> bool:
+    """Whether the networks the extraction ran on (their SHA-256s, in its record's options) differ from those its
+    track runs on now. The track is the record's own ``tethered``: a change of track is a change of setting."""
+    from moseq2_extract.depth.run import model_fingerprints
+
+    options = record.get("options") or {}
+    return options.get("models") != model_fingerprints(bool(options.get("tethered", False)))
 
 
 def _recording_changed(record: Mapping, recording: Path, walk: Walk) -> bool:
@@ -420,42 +495,39 @@ def _recording_changed(record: Mapping, recording: Path, walk: Walk) -> bool:
     return not walk.unchanged(entry, recording)
 
 
-def _redo_reason(changed: Sequence[str], entry: Mapping) -> str:
-    if changed and all(name in entry for name in changed):
-        return "its arena was adjusted"
+def _redo_reason(changed: Sequence[str]) -> str:
+    if changed and all(name in CROP_SHOWN for name in changed):
+        return "the project's crop changed"
     if len(changed) == 1:
         return f"{changed[0]} changed"
     return f"{len(changed)} settings changed"
 
 
-#: How a reason shows a setting the recording's arena entry holds (Claude's draft).
-ARENA_SHOWN = "the arena's `{name}`"
 #: Why a recording is redone, as its row in "What this run will do" says it.
 RECORDING_CHANGED = "the recording changed since it was extracted"
-DETECTION_CHANGED = "its head/tail detection changed"
+NETWORKS_CHANGED = "the extraction's networks changed"
 #: Extract's reasons, each said of the recordings it holds for, as the steps after it say them (Claude's drafts,
 #: for John). ``{names}`` are the recordings; ``{was}`` is "was" or "were".
 NEW_REASON = "{names} {isnt} extracted yet"
 NO_RECORD_REASON = "nothing records how {names} {was} extracted"
 RECORDING_REASON = "{names} changed since {it} {was} extracted"
-DETECTION_REASON = "the head/tail detection changed since {names} {was} extracted"
+NETWORKS_REASON = "the extraction's networks changed since {names} {was} extracted"
 SETTINGS_REASON = "the extraction settings changed since {names} {was} extracted: {changes}"
 
 
 def _recording_outputs(project: Project, walk: Walk, recordings: Sequence[str] | None = None) -> tuple[dict, list]:
     """Each included recording, with its extraction as the judgement compares it (``moseq2_common.up_to_date``):
-    its ``results.h5`` and its record, against the recording itself, the head/tail detection resolved now and its
-    options as resolved now (``config.yaml``, its entry in ``session_config.yaml``); in progress while its cluster
-    job is queued or running. ``recordings`` (paths or session keys) are listed too when they are not included.
-    With where each recording's cluster job stands (``cluster_runs``). Inside the walk's reading block, so each
-    file is read once (``Walk.reading``)."""
+    its ``results.h5`` and its record, against the recording itself, the networks the track runs on now, its
+    options as resolved now (``config.yaml``) and the project's crop from the probes cached now; in progress while
+    its cluster job is queued or running. ``recordings`` (paths or session keys) are listed too when they are not
+    included. With where each recording's cluster job stands (``cluster_runs``). Inside the walk's reading block,
+    so each file is read once (``Walk.reading``)."""
     with walk.reading():
         return _recording_outputs_read(project, walk, recordings)
 
 
 def _recording_outputs_read(project: Project, walk: Walk, recordings: Sequence[str] | None) -> tuple[dict, list]:
     runs = _runs(project)
-    detection = head_tail_detection(project)
     search = _search(project)
     excluded = set(read_exclude(project))
     listed = {key: path for key, path in _recordings(project, search) if key not in excluded}
@@ -463,26 +535,24 @@ def _recording_outputs_read(project: Project, walk: Walk, recordings: Sequence[s
         key = _key(project, name)
         listed.setdefault(key, Path(project.folder) / key)
     everything = set(listed) | set(once("project keys", abspath(project.folder), lambda: project_keys(project)))
-    config = extract_settings(project.config_file)
-    entries = read_entries(project)
+    resolved = _extract_options(project)
+    crop = once("project crop", abspath(project.folder), lambda: project_crop(project))
+    settings = _compared(resolved, crop)
     outputs = []
     for key, recording in sorted(listed.items()):
-        entry = recording_entry(project, recording, entries, quiet=True)  # the run says what it ignores, once
-        resolved = recording_options(config, entry)
         label = walk.label(key)
 
         def check(record, recording=recording):
             found = []
             if _recording_changed(record, recording, walk):
                 found.append(Reason("recording changed", (), RECORDING_CHANGED, "extract", short=RECORDING_CHANGED))
-            elif _detection_changed(record, detection, walk):
-                found.append(Reason("detection", (), DETECTION_CHANGED, "extract", short=DETECTION_CHANGED))
+            elif _networks_changed(record):
+                found.append(Reason("networks", (), NETWORKS_CHANGED, "extract", short=NETWORKS_CHANGED))
             return found
 
         outputs.append((recording, Output(
             path=session_outputs(project, key, keys=everything).h5, noun=f"the extraction of {label}",
-            since=f"{label} was extracted", name=key, whose="the extraction settings",
-            settings=lambda recorded, resolved=resolved, entry=entry: _compared(resolved, recorded, entry),
+            since=f"{label} was extracted", name=key, whose="the extraction settings", settings=settings,
             check=check, running=key in runs and runs[key].live)))
     return runs, outputs
 
@@ -509,7 +579,7 @@ def _grouped(walk: Walk, key: str, states: Mapping, outputs: Sequence[Output]) -
         words = {"names": names, "was": "was" if one else "were", "isnt": "isn't" if one else "aren't",
                  "it": "it" if one else "they", "changes": in_sentence(changes, below=CHANGES_BELOW)}
         template = {"added": NEW_REASON, "no record": NO_RECORD_REASON, "recording changed": RECORDING_REASON,
-                    "detection": DETECTION_REASON, "settings": SETTINGS_REASON}.get(kind)
+                    "networks": NETWORKS_REASON, "settings": SETTINGS_REASON}.get(kind)
         if template is None:
             continue
         reasons.append(Reason(kind, ("extract", kind, detail, tuple(keys)), template.format(**words), "extract",
@@ -564,14 +634,13 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
     ``in progress`` (its reason says how the job stands): its cluster job is queued or running
     (``cluster_runs``). ``new``: it has no ``results.h5``. ``redo`` (with its reason): its extraction carries
     no readable record (``NO_RECORD``); the recording changed since it was extracted (a recording that is gone
-    is not a change); the head/tail detection now resolved differs from the one it used; or its options as
-    resolved now (``config.yaml``, its entry in ``session_config.yaml``) differ from the record's in a setting
-    that is not detected or a one-run switch. ``done`` otherwise. ``recordings`` (paths or session keys) are
-    listed too when they are not included, as recordings to extract. Nothing is written or downloaded.
+    is not a change); the networks the track runs on differ from those it ran on; or its settings as resolved
+    now (``config.yaml``), or the project's crop from the probes cached now, differ from the record's. ``done``
+    otherwise. ``recordings`` (paths or session keys) are listed too when they are not included, as recordings
+    to extract. Nothing is written or measured.
     """
     walk = walk_for(project)
     runs, outputs = _recording_outputs(project, walk, recordings)
-    entries = read_entries(project)
     out = []
     for recording, output in outputs:
         state = walk.output(output, "extract")
@@ -585,9 +654,7 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
         if first.kind == "no record":
             out.append(PlannedRecording(output.name, recording, "redo", NO_RECORD))
         elif first.kind == "settings":
-            entry = recording_entry(project, recording, entries, quiet=True)
-            out.append(PlannedRecording(output.name, recording, "redo", _redo_reason(first.changed, entry),
-                                        first.changed))
+            out.append(PlannedRecording(output.name, recording, "redo", _redo_reason(first.changed), first.changed))
         else:
             out.append(PlannedRecording(output.name, recording, "redo", first.short))
     return out
@@ -637,38 +704,20 @@ class ExtractRun:
 _SAVED_CLASSES = (ExtractOptions, ExtractComputing, RecordingsOptions, DiagnosticsOptions)
 
 
-def save_extract_settings(project: Project, settings: Mapping, recordings: Sequence[str] | None = None) -> None:
+def save_extract_settings(project: Project, settings: Mapping) -> None:
     """Save ``settings`` typed for a run of extraction: each where it belongs.
 
-    Extraction's settings go to ``config.yaml``'s ``extract`` section (``camera_type`` to its top level), its
-    computing settings to ``computing.extract``. With ``recordings`` named, an arena setting goes instead to
-    each named recording's entry in ``session_config.yaml``, kept with the entry's other settings, and left out
-    of the entry when it equals ``config.yaml``'s (``save_entry``), so the recording follows the project. A typed
-    ``bg_roi_depth_range`` is saved with ``manual_set_depth_range`` on, unless that is typed too, so the range
-    is used as given. One-run switches are not saved. A setting no extraction class declares raises
-    ``TypeError``.
+    Extraction's settings go to ``config.yaml``'s ``extract`` section (``tethered`` to its top level), its
+    computing settings to ``computing.extract``. One-run switches are not saved. A setting no extraction class
+    declares raises ``TypeError``.
     """
     remaining = dict(settings)
-    if "bg_roi_depth_range" in remaining:
-        # a range typed is used as given (moseq2_extract.options, RoiOptions.resolve)
-        remaining.setdefault("manual_set_depth_range", True)
-    if recordings:
-        arena = {name: remaining.pop(name) for name in list(remaining) if name in arena_fields(ExtractOptions)}
-        if arena:
-            entries = read_entries(project)
-            for name in recordings:
-                key = _key(project, name)
-                save_entry(project, key, {**entries.get(key, {}), **_yaml_values(arena)})
     for cls in _SAVED_CLASSES:
         mine = {name: remaining.pop(name) for name in list(remaining) if name in {f.name for f in fields(cls)}}
         if mine:
             save_settings(project, cls, mine)
     if remaining:
         raise unknown_names("Extraction", sorted(remaining))
-
-
-def _yaml_values(values: Mapping) -> dict:
-    return {name: list(value) if isinstance(value, tuple) else value for name, value in values.items()}
 
 
 def _computing(project: Project) -> ExtractComputing:
@@ -713,19 +762,14 @@ def _h5_uuid(h5: Path) -> str | None:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
-def _options(project: Project, targets: Sequence[PlannedRecording], detection: HeadTail, threads: int) -> dict:
-    """Each target's options: ``config.yaml``, its entry, then the run's own: its head/tail detection, no
-    skip, and ``threads`` for reading and compressing."""
-    config = extract_settings(project.config_file)
-    entries = read_entries(project)
-    return {item.key: replace(recording_options(config, recording_entry(project, item.recording, entries)),
-                              flip_classifier=str(detection.path), skip_completed=False, threads=threads,
-                              compress_threads=threads)
-            for item in targets}
+def _options(project: Project, threads: int) -> ExtractOptions:
+    """The run's options: ``config.yaml``'s, then the run's own: no skip, and ``threads`` for reading, the networks
+    and compressing."""
+    return replace(_extract_options(project), skip_completed=False, threads=threads, compress_threads=threads)
 
 
 class _OneRecording:
-    """The run's reporter while one recording is extracted: its chunk bar is the recording's own, labelled
+    """The run's reporter while one recording is extracted: its batch bar is the recording's own, labelled
     with its session key, so a GUI draws it in that recording's row."""
 
     def __init__(self, reporter: Reporter, key: str):
@@ -747,31 +791,34 @@ class _OneRecording:
 
 def extract(project: Project, *, recordings: Sequence[str] | None = None, settings: Mapping | None = None,
             reporter: Reporter | None = None) -> ExtractRun:
-    """Run the Extract step in ``project`` (module docstring): save ``settings``, then extract what the plan
-    says, or every recording in ``recordings`` (paths or session keys) whatever its plan.
+    """Run the Extract step in ``project`` (module docstring): save ``settings``, measure the probes not cached
+    yet, then extract what the plan says, or every recording in ``recordings`` (paths or session keys) whatever
+    its plan.
 
     A recording whose cluster job is queued or running is left to its job, named or not. Locally, a recording
     that fails is recorded in the run's ``failed`` and the rest are extracted, and the last status line is the
-    run's summary. A stop the reporter asks for raises ``StepStopped`` at the next chunk, leaving the recording
-    being extracted as it was. On a cluster, each recording's job is submitted and recorded, and the run
-    returns; a job ``sbatch`` refuses raises ``SubmitError`` (W16), the jobs submitted before it staying
+    run's summary. A stop the reporter asks for raises ``StepStopped`` at the next batch of frames, leaving the
+    recording being extracted as it was. On a cluster, each recording's job is submitted and recorded, and the
+    run returns; a job ``sbatch`` refuses raises ``SubmitError`` (W16), the jobs submitted before it staying
     submitted.
     """
     with reporting(reporter) as reporter:
         check_not_old(project.folder)
         with step_lock(project, "extract"):
             if settings:
-                save_extract_settings(project, settings, recordings)
-            detection = ensure_head_tail_detection(project)
+                save_extract_settings(project, settings)
             search = _search(project)
             for line in search.report().splitlines():
                 if line in search.warnings():
                     reporter.warning(line.removeprefix("Warning: "))
                 else:
                     reporter.status(line)
+            computing = _computing(project)
+            named_paths = [(_key(project, name), Path(_full_path(project, name))) for name in recordings or ()]
+            probes = measure_probes(project, recordings=[*included_recordings(project), *named_paths],
+                                    threads=computing.cores or None)
+            crop = project_crop(project, probes)
             planned = plan(project, recordings=recordings)
-            for line in _project_wide_warnings(project, planned):
-                reporter.warning(line)
             named = {_key(project, name) for name in recordings} if recordings is not None else None
             targets = [p for p in planned if p.plan != "in progress"
                        and (p.key in named if named is not None else p.plan in ("new", "redo"))]
@@ -786,41 +833,19 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
                 reporter.status(extraction_summary(len(up_to_date), len(up_to_date), []))
                 return ExtractRun(extracted=[], failed={}, up_to_date=up_to_date, jobs={})
             uuids = _list_sessions(project, planned)
-            computing = _computing(project)
             if computing.cluster_type == "slurm":
-                return _submit(project, targets, detection, computing, uuids, up_to_date, reporter)
-            return _extract_here(project, targets, detection, computing, up_to_date, reporter)
+                return _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter)
+            return _extract_here(project, targets, probes, crop, computing, up_to_date, reporter)
 
 
-def _by(size) -> str:
-    return " × ".join(str(n) for n in size) if isinstance(size, (list, tuple)) else str(size)
-
-
-def crop_size_warning(project: Project, key: str, held, crop_size) -> str:
-    """What Extract says about recording ``key``, whose entry in ``session_config.yaml`` holds the crop size
-    ``held`` while ``config.yaml``'s, which it is extracted at, is ``crop_size``."""
-    return (f"{key}'s entry in {project.session_config_file} holds a crop size of {_by(held)}, but the crop size is "
-            f"the same for every recording, so it is extracted at the project's {_by(crop_size)}. To fix it, save its "
-            "arena again in the Arena tool, or delete crop_size from that entry.")
-
-
-def _project_wide_warnings(project: Project, planned: Sequence[PlannedRecording]) -> list[str]:
-    """``crop_size_warning`` for each planned recording whose entry holds a crop size other than
-    ``config.yaml``'s."""
-    crop_size = recording_options(extract_settings(project.config_file), None).crop_size
-    held = own_values(read_entries(project), [p.key for p in planned], PROJECT_WIDE).get("crop_size", {})
-    return [crop_size_warning(project, key, value, crop_size) for key, value in held.items()
-            if not _same(_plain(value), _plain(crop_size))]
-
-
-def _extract_here(project, targets, detection, computing, up_to_date, reporter) -> ExtractRun:
+def _extract_here(project, targets, probes, crop, computing, up_to_date, reporter) -> ExtractRun:
     cores = computing.cores or available_cores()
-    options = _options(project, targets, detection, cores)
+    opts = _options(project, cores)
     extracted, failed = [], {}
     for item in targets:
         try:
             with working_on(item.key), reporting(_OneRecording(reporter, item.key)):
-                _extract_recording(project, str(item.recording), options[item.key])
+                _extract_recording(project, str(item.recording), opts, probes.get(item.key), crop)
         except StepStopped:
             raise
         except Exception as error:  # noqa: BLE001 -- recorded, and the rest are extracted
@@ -840,20 +865,20 @@ def _failed(reporter, item, error, failed):
 
 
 @filter_warnings
-def _extract_recording(project, recording, opts):
+def _extract_recording(project, recording, opts, probe, crop):
     """``extract_recording`` with the warning filters a project's extraction runs under."""
-    return extract_recording(project, recording, opts)
+    return extract_recording(project, recording, opts, probe=probe, crop=crop)
 
 
-def job_hours(recording: str | os.PathLike) -> int:
-    """The time a cluster job asks for to extract ``recording``, in whole hours: three times the recording's
-    length, rounded up, at least one. A recording whose length cannot be read gets the one hour, and its job
-    stops early on the problem extraction finds."""
+def job_hours(recording: str | os.PathLike, tethered: bool = False) -> int:
+    """The time a cluster job asks for to extract ``recording``, in whole hours: ``WALL_TIME_FACTOR`` times the
+    recording's length for its track, rounded up, at least one. A recording whose length cannot be read gets the
+    one hour, and its job stops early on the problem extraction finds."""
     try:
         seconds = recording_seconds(recording)
     except Exception:  # noqa: BLE001 -- the job reports what is wrong with the recording
         seconds = 0
-    return max(1, math.ceil(3 * seconds / 3600))
+    return max(1, math.ceil(WALL_TIME_FACTOR[bool(tethered)] * seconds / 3600))
 
 
 #: A Kinect v2 depth frame's size in a ``.dat``, and the frame rate it is recorded at.
@@ -898,9 +923,9 @@ def _refused(key: str, partition: str, answer: str) -> SubmitError:
                        fix=f"{check} press Extract again.", command_line_fix=f"{check} run `moseq2 extract` again.")
 
 
-def _submit(project, targets, detection, computing, uuids, up_to_date, reporter) -> ExtractRun:
+def _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter) -> ExtractRun:
     """Submit one job per target and record it beside the recording's outputs (module docstring, step 5)."""
-    options = _options(project, targets, detection, JOB_CPUS)
+    opts = _options(project, JOB_CPUS)
     folder = str(Path(project.folder).absolute())
     jobs = {}
     everything = {p.key for p in targets} | set(load(project).sessions)
@@ -911,12 +936,14 @@ def _submit(project, targets, detection, computing, uuids, up_to_date, reporter)
         # what an earlier job of this recording left would otherwise speak for the new one
         for earlier in (PROGRESS_FILE, SUBMITTED_FILE):
             (session_folder / earlier).unlink(missing_ok=True)
-        job_file = options[item.key].to_yaml(job_settings_file(session_folder, "extract"), job={
-            "project": folder, "session": item.key, "uuid": uuids[item.key], "recording": item.key,
-            "cpus": JOB_CPUS})
+        job = {"project": folder, "session": item.key, "uuid": uuids[item.key], "recording": item.key,
+               "cpus": JOB_CPUS}
+        if crop is not None:
+            job.update(pixel_size_mm=float(crop.pixel_size_mm), crop_size_px=int(crop.crop_size_px))
+        job_file = opts.to_yaml(job_settings_file(session_folder, "extract"), job=job)
         wall_time = computing.wall_time
         if wall_time == "auto":
-            wall_time = f"{job_hours(item.recording)}:00:00"
+            wall_time = f"{job_hours(item.recording, opts.tethered)}:00:00"
         command = job_command("run-job", job_file) + "; "
         log = session_folder / JOB_LOG
         resources = dict(memory=computing.memory, partition=computing.partition, wall_time=wall_time,
@@ -1242,12 +1269,13 @@ def follow(project: Project, keys: Sequence[str], *, reporter: Reporter | None =
 def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) -> steps.ExtractResult:
     """Extract the recording a cluster job's settings file names, as the job does (``moseq2 run-job``).
 
-    The file's ``extract`` section and ``camera_type`` are the recording's settings; its ``job:`` block names
-    the project, the recording (relative to the project) and the cores the job asked for, which reading and
-    compressing use. The outputs go into the recording's session folder with the uuid
-    ``moseq2-project.yaml`` lists for it. What it does is reported to ``reporter`` (the job's log) and, through
-    a ``ProgressFileReporter``, into ``PROGRESS_FILE`` beside the settings file, its chunks counted and how it
-    ended said, an expected error's message and fix included.
+    The file's ``extract`` section and ``tethered`` are the recording's settings; its ``job:`` block names the
+    project, the recording (relative to the project), the cores the job asked for, which reading, the networks
+    and compressing use, and the project's crop. The recording's probe is the one the project cached. The
+    outputs go into the recording's session folder with the uuid ``moseq2-project.yaml`` lists for it. What it
+    does is reported to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
+    ``PROGRESS_FILE`` beside the settings file, its batches counted and how it ended said, an expected error's
+    message and fix included.
     """
     with reporting(reporter) as reporter:
         progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=EXTRACTION_BAR, also=reporter)
@@ -1263,7 +1291,9 @@ def _run_job(job_file):
     cpus = int(job.get("cpus") or JOB_CPUS)
     opts = ExtractOptions.resolve(config=read_settings(job_file, ExtractOptions, stage_classes=EXTRACT_STAGE),
                                   explicit={"threads": cpus, "compress_threads": cpus})
-    return extract_recording(project, str(Path(job["project"]) / job["recording"]), opts)
+    recording = str(Path(job["project"]) / job["recording"])
+    crop = Crop(float(job["pixel_size_mm"]), int(job["crop_size_px"])) if job.get("pixel_size_mm") else None
+    return extract_recording(project, recording, opts, probe=cached_probe(project, recording), crop=crop)
 
 
 # ------------------------------------------------------------------------------- one recording
@@ -1279,44 +1309,29 @@ def _full_path(project: Project, name: str | os.PathLike) -> str:
     return abspath(path)
 
 
-def find_roi(project: Project, input_file: str, opts: RoiOptions, *,
-             output_dir: str | None = None, reporter: Reporter | None = None) -> steps.FindRoiResult:
-    """Find the arena and background of ``input_file`` in ``project``; write the background and arena images.
-
-    ``input_file`` is the recording's path from the working folder, or its path in the project (its session
-    key); the file layer is given its full path. The images go into ``output_dir`` when given, else into the
-    recording's session folder in the project's ``aggregate_results/``, where ``extract`` writes its outputs.
-    The record lists the recording, then the project's ``config.yaml`` and ``session_config.yaml``. A MoSeq2
-    1.5.0 project stops with ``OldProjectError`` before anything is written.
-    """
-    check_not_old(project.folder)
-    input_file = _full_path(project, input_file)
-    record = start_record("find-roi", opts, [input_file, *settings_files(project)], project=project)
-    if output_dir is None:
-        output_dir = str(session_outputs(project, session_key(project, input_file)).folder)
-    return steps.find_roi(input_file, output_dir, opts, record=record, reporter=reporter)
-
-
 def _session_uuid(project, input_file):
     """The uuid moseq2-project.yaml gave the recording's session; None before it lists the session."""
     listed = load(project).sessions.get(session_key(project, input_file))
     return listed.uuid if listed is not None else None
 
 
-def extract_recording(project: Project, input_file: str, opts: ExtractOptions, *,
-                      output_dir: str | None = None, reporter: Reporter | None = None) -> steps.ExtractResult:
+def extract_recording(project: Project, input_file: str, opts: ExtractOptions, *, output_dir: str | None = None,
+                      reporter: Reporter | None = None, probe=None, crop: Crop | None = None) -> steps.ExtractResult:
     """Extract ``input_file`` in ``project`` with ``opts``, as given.
 
     Its outputs go into ``output_dir`` when given (relative to the recording's folder), else into its
     session's folder in the project's ``aggregate_results/`` (``session_outputs``). A session
-    ``moseq2-project.yaml`` lists keeps its uuid. The record lists the project's ``config.yaml`` and
-    ``session_config.yaml``, then what the extraction reads.
+    ``moseq2-project.yaml`` lists keeps its uuid. ``probe`` is the recording's startup probe (``cached_probe``;
+    measured by the extraction when None) and ``crop`` the project's output crop (``project_crop``; the
+    recording's own when None). The record lists the project's ``config.yaml``, then what the extraction reads.
     """
     record = start_record("extract", opts, settings_files(project), project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)
     return steps.extract(input_file, output_dir, opts, uuid=_session_uuid(project, input_file), record=record,
-                         reporter=reporter)
+                         reporter=reporter, probe=probe,
+                         pixel_size_mm=crop.pixel_size_mm if crop is not None else None,
+                         crop_size_px=crop.crop_size_px if crop is not None else None)
 
 
 # ------------------------------------------------------------------------------- Setup
@@ -1328,7 +1343,7 @@ class RecordingInfo:
 
     #: The session key: the recording's path in the project.
     key: str
-    #: The camera the recording shows (``kinect``, ``azure`` or ``realsense``); None when it cannot be told.
+    #: The camera the recording shows (``kinect`` or ``azure``); None when it cannot be told.
     camera: str | None
     #: About how long the recording is, in minutes; None when it cannot be measured.
     minutes: float | None
@@ -1355,15 +1370,25 @@ def recordings_info(project: Project) -> list[RecordingInfo]:
 
 
 def _recording_camera(recording: Path) -> str | None:
-    """The camera ``recording`` shows, as extraction tells it with ``camera_type: auto``."""
-    if str(recording).endswith((".tar.gz", ".tgz")):
+    """The camera ``recording`` shows: a ``.dat`` or ``.tar.gz`` is a Kinect v2's, an ``.mkv`` an Azure Kinect's
+    or Orbbec Femto's, and an ``.avi`` the camera its frame size belongs to
+    (``moseq2_extract.depth.intrinsics.KNOWN_CAMERAS``)."""
+    name = str(recording)
+    if name.endswith((".tar.gz", ".tgz", ".dat")):
         return "kinect"
+    if name.endswith(".mkv"):
+        return "azure"
+    from moseq2_extract.depth.intrinsics import KNOWN_CAMERAS
+    from moseq2_extract.depth.reader import open_recording
+
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return camera_for({"camera_type": "auto"}, str(recording))
+        opened = open_recording(recording)
     except Exception:  # noqa: BLE001 -- a recording that cannot be read shows no camera
         return None
+    camera = KNOWN_CAMERAS.get((opened.width, opened.height), (None, ""))[1]
+    if camera == "kinect_v2":
+        return "kinect"
+    return "azure" if camera.startswith("azure") else None
 
 
 def recording_keys(project: Project, names: Sequence[str]) -> list[str]:
@@ -1388,11 +1413,10 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
     then save ``settings``, ``ProjectOptions`` settings, at its top level.
 
     A new ``config.yaml`` is written by ``generate_config`` for the camera ``settings`` names (``auto`` when it
-    names none, or one with no preset), so it holds that camera's preset settings. ``settings["exclude"]`` is the
-    whole list of recordings left out, by session key; one that is no recording of the project, unless it was
-    left out already, stops the step before anything is written (``recording_keys``). A folder holding a 1.5.0
-    project stops with ``OldProjectError``. Nothing else is written, and nothing is
-    downloaded.
+    names none, or one ``generate_config`` does not take). ``settings["exclude"]`` is the whole list of
+    recordings left out, by session key; one that is no recording of the project, unless it was left out
+    already, stops the step before anything is written (``recording_keys``). A folder holding a 1.5.0 project
+    stops with ``OldProjectError``. Nothing else is written, and nothing is measured.
     """
     project = Project.at(Path(folder))
     check_not_old(project.folder)
@@ -1406,7 +1430,7 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
         settings["exclude"] = list(dict.fromkeys(keys.get(name, name) for name in named))
     if not Path(project.config_file).is_file():
         camera = settings.get("camera_type", "auto")
-        generate_config(str(project.config_file), camera if camera in CAMERA_PRESETS else "auto", overwrite=False)
+        generate_config(str(project.config_file), camera if camera in CAMERA_TYPE else "auto", overwrite=False)
     save_settings(project, ProjectOptions, settings)
     return project
 

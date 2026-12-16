@@ -1,7 +1,7 @@
 """Apply model, as a GUI: labelling new recordings with the project's own model.
 
 ``apply_model()`` opens it on the project in the notebook's folder; it is the
-notebook's last cell, after the ten steps, which the help page "How do I Apply a
+notebook's last cell, after the steps, which the help page "How do I Apply a
 MoSeq Model to New Data?" has a person run after extracting new recordings into
 the project.
 Opening it reads the project and writes nothing. "Status" is

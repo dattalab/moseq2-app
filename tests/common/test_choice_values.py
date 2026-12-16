@@ -108,5 +108,4 @@ def test_text_that_is_not_a_choice_is_kept_as_sent():
 
     assert from_gui(ExtractComputing, {"partition": "12", "wall_time": "soon"}) == \
         {"partition": "12", "wall_time": "soon"}
-    assert from_gui(ProjectOptions, {"camera_type": "realsense", "animals": "fiber"}) == \
-        {"camera_type": "realsense", "animals": "fiber"}
+    assert from_gui(ProjectOptions, {"camera_type": "realsense"}) == {"camera_type": "realsense"}

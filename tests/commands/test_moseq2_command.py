@@ -122,8 +122,9 @@ def test_outside_a_project_a_step_says_how_to_start_one(tmp_path):
 #: The packages whose messages are read: the six, at their source in this checkout.
 SOURCES = [PACKAGES / "moseq2_app", *(PACKAGES / "packages").glob("moseq2-*/moseq2_*")]
 
-#: Words after a package's name in prose ("moseq2-extract writes milliseconds"), not commands.
-PROSE = {"writes", "reads", "command", "commands", "packages"}
+#: Words after a package's name in prose ("moseq2-extract writes milliseconds", "this version of moseq2-extract
+#: was made with"), not commands.
+PROSE = {"writes", "reads", "was", "command", "commands", "packages"}
 
 _NAMED = re.compile(r"\bmoseq2(?:-(?P<package>extract|pca|model|viz))? (?P<word>[a-z][a-z0-9-]*)"
                     r"(?: (?P<sub>[a-z][a-z0-9-]*))?")

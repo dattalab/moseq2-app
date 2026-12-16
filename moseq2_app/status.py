@@ -3,7 +3,7 @@
 ``step_status(project, step)`` is a step's ``StepStatus``: ``none`` (not run
 yet), ``current`` (up to date), ``stale`` (out of date, and why), ``blocked``
 (waiting: nothing to run on yet) or ``running`` (a run of it in progress). The
-steps are the ten of the pipeline notebook, keyed as their GUIs name themselves
+steps are the nine of the pipeline notebook, keyed as their GUIs name themselves
 (``STEPS``). ``project_status(project)`` is every step's, in the notebook's
 order, as ``moseq2 show-status`` prints them (W57).
 
@@ -15,11 +15,10 @@ before it is out of date or running carries that step (``StepStatus.earlier``),
 which its GUI names beside its button. ``analysis_status`` gives Analysis's status with each
 of its parts' own, which its GUI lists.
 
-Setup, the Arena tool and Assign groups write settings, not outputs, and their
-GUIs show no status line of their own, so their status says what the GUI shows,
-in a line (W57): Setup the camera, the animals and how many recordings are
-included and left out; the Arena tool how many recordings have arena settings
-of their own (``session_config.yaml``); Assign groups the groups and how many
+Setup and Assign groups write settings, not outputs, and their GUIs show no
+status line of their own, so their status says what the GUI shows, in a line
+(W57): Setup the camera, whether the animals wear a cable and how many
+recordings are included and left out; Assign groups the groups and how many
 recordings each holds.
 
 Nothing here computes a step's output or writes to the project.
@@ -36,15 +35,11 @@ from moseq2_common.up_to_date import NOT_RUN, STEPS, one_walk, step_status as ju
 
 __all__ = ["STEPS", "analysis_status", "gui_labels", "project_status", "step_status"]
 
-#: W57: Setup's line ("Kinect v2 (detected), adult C57 mice; 20 recordings included, none left out.").
+#: W57: Setup's line ("Kinect v2 (detected), no cable; 20 recordings included, none left out.").
 SETUP = "{camera}, {animals}; {included} included, {left_out} left out."
 #: Setup's camera when ``camera_type`` is ``auto``: the camera the recordings show, or none found (Claude's drafts).
 DETECTED = "{cameras} (detected)"
 NOT_DETECTED = "camera detected from each recording"
-#: W57: the Arena tool's line.
-ARENA_NONE = "every recording uses the project's arena settings."
-ARENA_ONE = "1 recording with its own arena settings."
-ARENA_SOME = "{n} recordings with their own arena settings."
 #: W57: Assign groups' line; with no recording included (Claude's draft).
 GROUPS_DEFAULT = "every recording is in group default."
 GROUPS = "{n} in {k} ({counts})."
@@ -82,17 +77,17 @@ def _camera(camera_type: str, cameras) -> tuple[str, list[str]]:
     return DETECTED.format(cameras=in_sentence(found, below="the {n} cameras listed below")), found
 
 
-def _animals(animals: str) -> str:
-    """Setup's Animals choice, as a sentence names it ("adult C57 mice")."""
-    from moseq2_extract.options import ANIMALS
+def _animals(tethered: bool) -> str:
+    """Setup's Animals choice, as a sentence names it ("no cable")."""
+    from moseq2_extract.options import CABLES
 
-    name = dict(ANIMALS).get(animals, animals)
-    return "other animals" if animals == "other" else name[:1].lower() + name[1:]
+    name = dict(CABLES)[bool(tethered)]
+    return name[:1].lower() + name[1:]
 
 
 def _setup_status(project: Project, label) -> StepStatus:
-    """Setup's line (W57): the camera, the animals, and the recordings found included and left out, as its GUI lists
-    them (``moseq2_extract.project.recordings_info``)."""
+    """Setup's line (W57): the camera, whether the animals wear a cable, and the recordings found included and left
+    out, as its GUI lists them (``moseq2_extract.project.recordings_info``)."""
     from moseq2_common.options import read_settings
     from moseq2_common.project import read_exclude
     from moseq2_extract import project as extraction
@@ -105,22 +100,10 @@ def _setup_status(project: Project, label) -> StepStatus:
     excluded = set(read_exclude(project))
     left_out = sum(1 for info in recordings if info.key in excluded)
     camera, cameras = _camera(opts.camera_type, [info.camera for info in recordings])
-    text = SETUP.format(camera=camera, animals=_animals(opts.animals),
+    text = SETUP.format(camera=camera, animals=_animals(opts.tethered),
                         included=_plural(len(recordings) - left_out, "recording", "recordings"),
                         left_out=left_out or "none")
     return StepStatus("current", with_list(text, cameras))
-
-
-def _arena_status(project: Project, label) -> StepStatus:
-    """The Arena tool's line (W57): how many included recordings have an entry in ``session_config.yaml`` holding
-    an arena setting of their own."""
-    from moseq2_extract.project import included_recordings
-    from moseq2_extract.session_config import ARENA_TOOL_SETTINGS, read_entries
-
-    entries = read_entries(project)
-    n = sum(1 for key, _ in included_recordings(project)
-            if any(setting in ARENA_TOOL_SETTINGS for setting in entries.get(key, {})))
-    return StepStatus("current", ARENA_NONE if n == 0 else ARENA_ONE if n == 1 else ARENA_SOME.format(n=n))
 
 
 def _groups_status(project: Project, label) -> StepStatus:
@@ -148,7 +131,6 @@ def _groups_status(project: Project, label) -> StepStatus:
 #: The status of each step that writes settings, by step; every other step's is the judgement's.
 _SETTINGS_STEPS = {
     "setup": _setup_status,
-    "arena": _arena_status,
     "assign-groups": _groups_status,
 }
 

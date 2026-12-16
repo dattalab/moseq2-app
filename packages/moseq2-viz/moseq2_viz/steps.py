@@ -1,8 +1,8 @@
 """The analysis steps on files named: the file layer.
 
 Each function here computes one part of Analysis from the files it is given,
-with one set of settings, and reads no ``config.yaml``, ``session_config.yaml``
-or ``moseq2-project.yaml``. The project layer (``moseq2_viz.project``) calls them
+with one set of settings, and reads no ``config.yaml`` or
+``moseq2-project.yaml``. The project layer (``moseq2_viz.project``) calls them
 with the project's files, which is how ``moseq2 analyze`` and the notebook's
 Analysis step run them. From a script::
 

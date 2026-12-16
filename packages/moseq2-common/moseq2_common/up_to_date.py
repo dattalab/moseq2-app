@@ -7,7 +7,7 @@ An output is up to date when three things hold:
    a file no step writes (a raw recording), by its size and content, never by
    file time;
 2. the settings that change it still match its record: the step's own, as
-   ``config.yaml`` (and ``session_config.yaml`` for the arena) sets them now,
+   ``config.yaml`` sets them now,
    against those the record says it ran with, and the recordings it covers
    against Setup's include and exclude lists (and the groups, where they change
    it);
@@ -66,7 +66,7 @@ the steps after it; each of them says for itself whether it covers the
 recording.
 
 An output with no record was not made by the project's steps; it is out of date,
-and nothing more is read from it. Setup, the Arena tool and Assign groups write
+and nothing more is read from it. Setup and Assign groups write
 settings, not outputs: their settings are what the records are compared against.
 
 Nothing here computes an output or writes to the project.
@@ -97,7 +97,6 @@ __all__ = ["DECLARED", "JOINED", "STEPS", "Input", "Judged", "Output", "OutputSt
 #: header gives it.
 STEPS = {
     "setup": "Setup",
-    "arena": "Arena tool",
     "extract": "Extract",
     "check-extractions": "Extraction diagnostics",
     "train-pca": "Train PCA",
@@ -253,7 +252,7 @@ class Reason:
     recording: str | None = None
     #: What changed, for reasons said of several recordings at once (Extract's settings), else "".
     detail: str = ""
-    #: The reason as a row says it of its own output ("its arena was adjusted"), for a step per recording.
+    #: The reason as a row says it of its own output ("its networks changed"), for a step per recording.
     short: str = ""
     #: The settings that changed, by name, for a row's tooltip.
     changed: tuple = ()

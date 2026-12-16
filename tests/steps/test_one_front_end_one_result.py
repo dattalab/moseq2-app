@@ -77,8 +77,6 @@ def projects(tmp_path_factory, raw_sessions):
         generate_config(str(root / "config.yaml"), "k2", overwrite=True)
         config = read_yaml(str(root / "config.yaml"))
         config["extract"]["num_frames"] = 120
-        # the fixture's head/tail classifier, so nothing is downloaded
-        config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
         config["pca"].update({"dask_cache_path": str(root / "dask_cache")})
         for step in ("train-pca", "scores-and-changepoints"):
             config["computing"][step]["cores"] = 1
@@ -93,13 +91,11 @@ def seeded(monkeypatch):
     """The same random draws on both sides: uuids in extraction order, the SVD's and numpy's global seed."""
     import dask.array.linalg as linalg
 
-    import moseq2_extract.helpers.wrappers as extract_wrappers
     import moseq2_extract.project as extract_project
     import moseq2_pca.util as pca_util
 
     counter = iter(range(10 ** 6))
-    for module in (extract_wrappers, extract_project):
-        monkeypatch.setattr(module, "uuid4", lambda: uuid_module.UUID(int=next(counter)))
+    monkeypatch.setattr(extract_project, "uuid4", lambda: uuid_module.UUID(int=next(counter)))
     svd = linalg.svd_compressed
     monkeypatch.setattr(linalg, "svd_compressed", lambda *a, **k: svd(*a, **{**k, "seed": 0}))
     monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))

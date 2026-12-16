@@ -8,9 +8,7 @@ walls; ``background_mode`` decides only what heights and the floor drift are mea
 - ``"quantile"``: the background itself;
 - ``"plane_over_burn_in"``: the floor plane over the burnt-in patch and the background everywhere
   else, so an animal burnt into the background gets its full height back while objects standing on
-  the floor are still subtracted;
-- ``"plane"``: the floor plane inside the arena and the background outside it, which also gives
-  objects standing on the floor their full height.
+  the floor are still subtracted.
 
 The burnt-in patch (``burnt_in_patch``) is where the background holds something raised that moved
 away during the recording. Inside the arena's static-object mask (background over 15 mm above the
@@ -22,9 +20,8 @@ arena, to take in the animal's lower edge, without reaching into the rest of the
 An object that never moves shows no floor in any sample and stays in the background; so does an
 animal that never left its spot.
 
-``use_floor_plane_over_burn_in`` and ``use_floor_plane_background`` switch a built ``Stage1`` to
-``"plane_over_burn_in"`` and ``"plane"``; the probe makes the first switch when it finds the animal
-burnt in.
+``use_floor_plane_over_burn_in`` switches a built ``Stage1`` to ``"plane_over_burn_in"``; the probe makes
+the switch when it finds the animal burnt in.
 """
 
 from __future__ import annotations
@@ -44,9 +41,9 @@ from moseq2_extract.depth.roi3d import build_roi3d
 from moseq2_extract.depth.types import Arena, Intrinsics, Stage1
 
 __all__ = ["BACKGROUND_MODES", "FLOOR_SEEN_MM", "MIN_PATCH_MM2", "PATCH_GROW_MM", "build_stage1", "burnt_in_patch",
-           "effective_background", "use_floor_plane_background", "use_floor_plane_over_burn_in"]
+           "effective_background", "use_floor_plane_over_burn_in"]
 
-BACKGROUND_MODES = ("quantile", "plane_over_burn_in", "plane")
+BACKGROUND_MODES = ("quantile", "plane_over_burn_in")
 #: A sample frame shows the floor at a pixel when its depth there is within this of the floor plane, in mm.
 FLOOR_SEEN_MM = 10.0
 #: A burnt-in patch needs the floor seen in at least this many sample frames, and this fraction of them.
@@ -63,8 +60,6 @@ def effective_background(background_mm: np.ndarray, arena: Arena, mode: str,
                          burnt_in: np.ndarray | None = None) -> np.ndarray:
     """What heights are measured against under ``mode``; see the module docstring. ``burnt_in`` is the
     burnt-in patch, needed for ``"plane_over_burn_in"``."""
-    if mode == "plane":
-        return np.where(arena.mask, arena.floor_plane_mm, background_mm).astype(np.float32)
     if mode == "plane_over_burn_in":
         if burnt_in is None:
             raise ValueError("background mode 'plane_over_burn_in' needs the burnt-in patch")
@@ -116,11 +111,6 @@ def build_stage1(samples: np.ndarray, intrinsics: Intrinsics, recording: str = "
     return Stage1(intrinsics=intrinsics, background=background, arena=arena, roi3d=roi3d,
                   background_mode=background_mode, effective_background_mm=effective,
                   height_background_mm=height_bg, height_background_valid=height_valid, burnt_in_patch=burnt_in)
-
-
-def use_floor_plane_background(stage1: Stage1) -> Stage1:
-    """``stage1`` with heights and drift measured against the floor plane inside the arena (``"plane"``)."""
-    return _with_mode(stage1, "plane")
 
 
 def use_floor_plane_over_burn_in(stage1: Stage1) -> Stage1:

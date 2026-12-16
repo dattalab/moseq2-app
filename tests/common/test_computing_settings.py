@@ -60,15 +60,16 @@ def test_saved_computing_settings_land_in_their_block(tmp_path):
     from moseq2_extract.options import ExtractComputing, ExtractOptions
 
     project = Project.at(tmp_path)
-    write_config({"camera_type": "auto", "extract": {"crop_size": [80, 80]}, "exclude": []}, str(project.config_file))
+    write_config({"camera_type": "auto", "extract": {"frame_trim": [0, 0]}, "exclude": []}, str(project.config_file))
 
     save_settings(project, ExtractComputing, {"cluster_type": "slurm", "memory": "24GB"})
-    save_settings(project, ExtractOptions, {"crop_size": (100, 100), "camera_type": "kinect"})
+    save_settings(project, ExtractOptions, {"frame_trim": (100, 100), "tethered": True})
 
     data = read_yaml(str(project.config_file))
     assert data["computing"] == {"extract": {"cluster_type": "slurm", "memory": "24GB"}}
-    assert data["extract"] == {"crop_size": [100, 100]}
-    assert data["camera_type"] == "kinect"
+    assert data["extract"] == {"frame_trim": [100, 100]}
+    assert data["tethered"] is True
+    assert data["camera_type"] == "auto"
     assert data["exclude"] == []
 
 

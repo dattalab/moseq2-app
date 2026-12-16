@@ -4,16 +4,15 @@ Every extraction stores its frame times as ``/timestamps`` in milliseconds and
 says so in the dataset's ``unit`` attribute. A Kinect v2 ``depth_ts.txt`` is
 already in milliseconds and is written as read; ``timestamps.csv`` holds
 seconds and is converted on reading; an Azure ``.mkv`` carries its own frame
-times in seconds, which are converted before they are written. Everything
-after extraction (PCA's gap filling, the scalar tables, the validation cell)
-reads ``/timestamps``, so one unit there is what keeps an Azure recording
-from reaching them a thousand times off.
+times, which are written in milliseconds. Everything after extraction (PCA's
+gap filling, the scalar tables, the validation cell) reads ``/timestamps``, so
+one unit there is what keeps an Azure recording from reaching them a thousand
+times off.
+
+The recordings are ``extract_projects.walking_recording``'s synthetic ones.
 """
 
 from __future__ import annotations
-
-import shutil
-from pathlib import Path
 
 import h5py
 import numpy as np
@@ -21,71 +20,45 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_app.cli import cli
-from moseq2_extract.helpers.data import handle_extract_metadata
-from moseq2_extract.io.video import load_timestamps_from_movie
-from moseq2_extract.util import load_timestamps
+from moseq2_extract.depth.reader import open_recording
+from moseq2_extract.depth.timestamps import find, parse
 
-from azure_arena import write_azure_arena_mkv
+from extract_projects import walking_recording
+
+N_FRAMES = 30
 
 
-def extract(recording, *args):
+def extract(recording):
     output_dir = recording.parent / "proc"
-    result = CliRunner().invoke(
-        cli,
-        ["standalone", "extract", str(recording), "--output-dir", str(output_dir), *args],
-    )
+    result = CliRunner().invoke(cli, ["standalone", "extract", str(recording), "--output-dir", str(output_dir)])
     assert result.exit_code == 0, result.output + repr(result.exception)
-    return output_dir / "results.h5"
+    with h5py.File(output_dir / "results.h5", "r") as f:
+        return f["timestamps"][()], f["timestamps"].attrs.get("unit")
 
 
-@pytest.fixture
-def kinect_recording(tmp_path, raw_sessions):
-    """A copy of one fixture Kinect v2 recording, with its depth_ts.txt."""
-    source = Path(raw_sessions) / "saline_example_0"
-    session = tmp_path / "saline_example_0"
-    session.mkdir()
-    for name in ("depth.avi", "depth_ts.txt", "metadata.json"):
-        shutil.copy(source / name, session / name)
-    return session
-
-
-@pytest.fixture
-def azure_recording(tmp_path):
-    """A synthetic Azure recording of a mouse in an arena, with no depth_ts.txt beside it."""
-    session = tmp_path / "azure"
-    session.mkdir()
-    write_azure_arena_mkv(session / "depth.mkv")
-    (session / "metadata.json").write_text("{}")
-    return session
-
-
-def test_a_kinect_extraction_writes_depth_ts_as_it_was_read(kinect_recording):
-    """The values are depth_ts.txt's own, in milliseconds, as before."""
-    h5 = extract(kinect_recording / "depth.avi", "--num-frames", "20")
-    expected = load_timestamps(str(kinect_recording / "depth_ts.txt"))
-    with h5py.File(h5, "r") as f:
-        written = f["timestamps"][()]
-        unit = f["timestamps"].attrs.get("unit")
-    assert written.dtype == expected.dtype
-    np.testing.assert_array_equal(written, expected[: len(written)])
+def test_a_kinect_extraction_writes_depth_ts_as_it_was_read(tmp_path):
+    """The values are depth_ts.txt's own, in milliseconds."""
+    avi = walking_recording(tmp_path / "session", "avi", N_FRAMES)
+    written, unit = extract(avi)
     assert unit == "milliseconds"
+    np.testing.assert_array_equal(written, parse(avi.parent / "depth_ts.txt"))
 
 
-def test_an_azure_extraction_writes_milliseconds(azure_recording):
-    """The container's seconds are written as milliseconds, 33 or 34 ms apart at 30 fps."""
-    mkv = azure_recording / "depth.mkv"
-    seconds = np.asarray(load_timestamps_from_movie(str(mkv)))
-    h5 = extract(mkv, "--camera-type", "azure")
-    with h5py.File(h5, "r") as f:
-        written = f["timestamps"][()]
-        unit = f["timestamps"].attrs.get("unit")
+def test_a_timestamps_csv_in_seconds_is_written_in_milliseconds(tmp_path):
+    avi = walking_recording(tmp_path / "session", "avi", N_FRAMES, timestamps=False)
+    seconds = 1000.0 + np.arange(N_FRAMES) / 30.0
+    (avi.parent / "timestamps.csv").write_text("time\n" + "".join(f"{s:.6f},0\n" for s in seconds))
+    written, unit = extract(avi)
     assert unit == "milliseconds"
-    np.testing.assert_allclose(written, seconds[: len(written)] * 1000)
+    np.testing.assert_allclose(written, seconds * 1000.0)
+
+
+def test_an_azure_extraction_writes_milliseconds(tmp_path):
+    """The container's frame times are written in milliseconds, 33 or 34 ms apart at 30 fps."""
+    mkv = walking_recording(tmp_path / "session", "mkv", N_FRAMES)
+    own, source = find(open_recording(mkv))
+    assert source == f"the frame timestamps inside {mkv}"
+    written, unit = extract(mkv)
+    assert unit == "milliseconds"
+    np.testing.assert_allclose(written, own)
     assert np.median(np.diff(written)) == pytest.approx(1000 / 30, abs=0.5)
-
-
-def test_an_mkv_s_own_timestamps_are_read_in_milliseconds(azure_recording):
-    _, timestamps, _ = handle_extract_metadata(
-        str(azure_recording / "depth.mkv"), str(azure_recording)
-    )
-    assert np.median(np.diff(timestamps)) == pytest.approx(1000 / 30, abs=0.5)

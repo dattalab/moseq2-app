@@ -207,4 +207,6 @@ def test_a_rat_on_the_cabled_track_is_refused_with_what_to_do():
     assert error.title == "The cable repair is for mice only"
     assert error.message.startswith("/data/rats/session_4/depth.avi holds a rat-sized animal (median area 9,123 mm²")
     assert "cable or an implant" in error.message
-    assert error.fix.startswith("in Setup, set Animals to 'no cable' and run Extract again.")
+    assert error.fix.startswith("in Setup, set Animals to No cable and press Extract again.")
+    assert error.command_line_fix.startswith("run `moseq2 setup --no-cable` in the project folder, then "
+                                             "`moseq2 extract` again")

@@ -1,14 +1,15 @@
-"""``moseq2 setup`` in a project folder, and ``moseq2 standalone generate-config`` and ``download-flip-classifier``.
+"""``moseq2 setup`` in a project folder, and ``moseq2 standalone generate-config``.
 
 ``moseq2 setup`` starts a project in the working folder (writing its
 ``config.yaml``) or saves the settings typed to it, then prints the
-installation checks, the recordings found and the head/tail detection
-extraction will use. ``--exclude KEY`` leaves a recording out and ``--include
-KEY`` takes it back, each named by its session key; a key that is no recording
-of the project stops before anything is written. ``moseq2 standalone
-generate-config`` writes the one file named and reads no project file;
-``moseq2 standalone download-flip-classifier`` downloads the published
-classifier for the animals and camera given. Downloads are stood in for.
+installation checks, the recordings found, and what the recordings show about
+cables with whether ``--cable/--no-cable`` agrees: the first time it sees a
+recording it measures the animal in it and caches that in the project
+(``moseq2_extract.project.measure_probes``). ``--exclude KEY`` leaves a
+recording out and ``--include KEY`` takes it back, each named by its session
+key; a key that is no recording of the project stops before anything is
+written. ``moseq2 standalone generate-config`` writes the one file named and
+reads no project file.
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ from click.testing import CliRunner
 
 from moseq2_app.cli import cli
 from moseq2_common.yaml import read_yaml
-from moseq2_extract.steps import FLIP_CLASSIFIERS
-from extract_projects import CLASSIFIER
 from layers import listing, trap_project
 
 TWO = ("saline_example_0", "saline_example_1")
 KEYS = tuple(f"{name}/depth.avi" for name in TWO)
+#: What ``moseq2 setup`` says about cables in the two fixture recordings, which show none.
+NO_CABLE = ("Animals: No cable or implant shows in any of the 2 recordings. A thin dark cable can go unseen; pick "
+            "Cable or implant if your animals wear one.")
 
 
 def _run(args, cwd):
@@ -55,33 +57,36 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
 
     assert result.exit_code == 0, result.output
     data = read_yaml(str(folder / "config.yaml"))
-    assert (data["camera_type"], data["animals"], data["exclude"]) == ("auto", "c57", [])
+    assert (data["camera_type"], data["tethered"], data["exclude"]) == ("auto", False, [])
     assert {"extract", "pca", "computing"} <= set(data)
     lines = result.stderr.splitlines()
     assert f"Started a project in {folder}; its settings are in config.yaml." in lines
     assert "Recordings: 2 found, all included." in lines
-    assert "Head/tail detection: adult C57 mice." in lines
+    assert [line for line in lines if "measuring the animal" in line] == [
+        f"{key}: measuring the animal (first time only)…" for key in KEYS]
+    assert NO_CABLE in lines
     assert any(line.startswith("MoSeq2: ") for line in lines)
     assert not any("Model fitting" in line or "GPU" in line for line in lines)
-    assert sorted(p.name for p in folder.iterdir()) == ["config.yaml", *TWO], "nothing downloaded"
+    assert sorted(p.name for p in folder.iterdir()) == [".moseq2", "config.yaml", *TWO], "nothing downloaded"
+    assert len(list((folder / ".moseq2" / "probes").glob("*.yaml"))) == 2
 
-    again = _run(["setup", "--animals", "fiber", "--camera-type", "kinect"], folder)
+    again = _run(["setup", "--cable", "--camera-type", "kinect"], folder)
     assert again.exit_code == 0, again.output
     data = read_yaml(str(folder / "config.yaml"))
-    assert (data["camera_type"], data["animals"]) == ("kinect", "fiber")
-    assert f"Saved camera_type and animals in {folder / 'config.yaml'}." in again.stderr.splitlines()
-    assert "Head/tail detection: large mice with fiber implants." in again.stderr.splitlines()
+    assert (data["camera_type"], data["tethered"]) == ("kinect", True)
+    lines = again.stderr.splitlines()
+    assert f"Saved camera_type and tethered in {folder / 'config.yaml'}." in lines
+    assert not any("measuring the animal" in line for line in lines), "the probes are cached"
+    assert f"{NO_CABLE} Animals is set to Cable or implant, so the recordings are extracted as that says." in lines
 
 
 #: One command of each module of ``moseq2_app.commands``, as typed.
-EVERY_MODULE = (["setup"], ["standalone", "generate-config"], ["find-roi"], ["standalone", "find-roi"], ["extract"],
-                ["check-extractions"], ["train-pca"], ["standalone", "train-pca"], ["fit-model"],
-                ["standalone", "fit-model"], ["assign-groups"], ["analyze"], ["show-status"], ["print-record"])
+EVERY_MODULE = (["setup"], ["standalone", "generate-config"], ["extract"], ["check-extractions"], ["train-pca"],
+                ["standalone", "train-pca"], ["fit-model"], ["standalone", "fit-model"], ["assign-groups"], ["analyze"], ["show-status"], ["print-record"])
 
 
-@pytest.mark.parametrize("first", ["moseq2_app.commands.setup", "moseq2_app.commands.arena",
-                                   "moseq2_app.commands.extract", "moseq2_app.commands.diagnostics",
-                                   "moseq2_app.commands.pca", "moseq2_app.commands.model",
+@pytest.mark.parametrize("first", ["moseq2_app.commands.setup", "moseq2_app.commands.extract",
+                                   "moseq2_app.commands.diagnostics", "moseq2_app.commands.pca", "moseq2_app.commands.model",
                                    "moseq2_app.commands.groups", "moseq2_app.commands.analysis",
                                    "moseq2_app.commands.status", "moseq2_app.commands.records"])
 def test_every_step_is_a_command_whichever_module_is_imported_first(first):
@@ -137,50 +142,5 @@ def test_standalone_generate_config_writes_only_the_given_file(tmp_path, raw_ses
     assert trap.unchanged()
     assert listing(folder) - before == {folder / "settings.yaml"}
     data = read_yaml(str(folder / "settings.yaml"))
-    assert (data["camera_type"], data["animals"], data["exclude"]) == ("azure", "c57", [])
-    assert data["extract"]["crop_size"] == [120, 120]
-
-
-def test_standalone_download_flip_classifier_downloads_the_animals_one(tmp_path, raw_sessions, monkeypatch):
-    calls = []
-
-    def urlretrieve(url, target):
-        calls.append(url)
-        shutil.copy(Path(raw_sessions) / CLASSIFIER, target)
-
-    monkeypatch.setattr("urllib.request.urlretrieve", urlretrieve)
-
-    result = _run(["standalone", "download-flip-classifier", "classifiers", "--animals", "fiber"], tmp_path)
-
-    assert result.exit_code == 0, result.output
-    assert calls == [FLIP_CLASSIFIERS["large mice with fibers (K2)"]]
-    assert sorted(p.name for p in (tmp_path / "classifiers").iterdir()) == ["flip_classifier_k2_largemicewithfiber.npz"]
-
-    result = _run(["standalone", "download-flip-classifier", "classifiers", "--animals", "inscopix",
-                   "--camera-type", "azure"], tmp_path)
-    assert result.exit_code == 0, result.output
-    assert calls[-1] == FLIP_CLASSIFIERS["adult male c57s (Azure)"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["classifiers"]
-
-
-def test_standalone_download_flip_classifier_without_a_network_says_what_to_do(tmp_path, monkeypatch):
-    """A download that fails (no network, a proxy, the server unreachable) is W18, not a bug, and leaves no
-    half-written file behind."""
-    import urllib.error
-
-    offline = urllib.error.URLError("[Errno -3] Temporary failure in name resolution")
-
-    def urlretrieve(url, target):
-        Path(target).write_bytes(b"half a classifier")
-        raise offline
-
-    monkeypatch.setattr("urllib.request.urlretrieve", urlretrieve)
-
-    result = _run(["standalone", "download-flip-classifier", "classifiers"], tmp_path)
-
-    assert result.exit_code == 1, result.output
-    assert result.stderr == (
-        f"Error: Couldn't get head/tail detection for adult male c57s (K2). The download didn't finish "
-        f"({offline}).\n"
-        "To fix it: check this computer's internet connection and run the command again.\n")
-    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+    assert (data["camera_type"], data["tethered"], data["exclude"]) == ("azure", False, [])
+    assert data["extract"]["frame_trim"] == [0, 0]

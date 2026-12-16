@@ -37,13 +37,7 @@ dependencies = [
     # these rather than through an ffmpeg a user has to install themselves.
     "av>=17.1.0",
     "click>=8.5.0",
-    "cytoolz>=1.2.0",
     "h5py>=3.16.0",
-    # Only for reading a classifier saved before 2026: those are pickles,
-    # and flip_classifier.py hands one to joblib rather than refusing it
-    # outright. The classifiers this package downloads are pickle-free npz
-    # archives read with numpy, and nothing here imports scikit-learn.
-    "joblib>=1.6.0",
     "matplotlib>=3.10.9",
     "numpy>=2.2.6",
     # Runs the extraction's segmenter, flip and cable networks. 1.23.2 is
@@ -51,11 +45,7 @@ dependencies = [
     "onnxruntime>=1.23.2",
     "opencv-python-headless>=5.0.0.93",
     "ruamel.yaml>=0.19.1",
-    "scikit-image>=0.25.2",
     "scipy>=1.15.3",
-    "statsmodels>=0.15.0",
-    "tqdm>=4.70.1",
-    "tifffile>=2025.5.10",
     # Exact pin, not a floor: moseq2-common releases with this package, at the
     # same version, from the same tag.
     "moseq2-common[video]==1.5.0",

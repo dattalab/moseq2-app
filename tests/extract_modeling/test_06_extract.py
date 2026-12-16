@@ -12,8 +12,12 @@ recording as a session in ``moseq2-project.yaml``, and extracts what the plan
 says on this computer or, with ``computing.extract.cluster_type`` set to
 ``slurm``, submits one job per recording. What it leaves behind is a folder for each recording in
 ``aggregate_results/``, named from the recording's path in the project, holding
-the cropped frames, the scalars computed from them, a preview movie and a
-record of the parameters used. Nothing is written beside the recordings.
+the cropped frames, the scalars computed from them, a movie of the recording
+with the animal found, a quality-check contact sheet and a record of the
+settings used. Nothing is written beside the recordings. Before it extracts,
+the step measures each recording's animal once (its startup probe, cached in
+``.moseq2/probes``) and cuts every recording's frames at the project's crop,
+the coarsest pixel any of them needs.
 
 The tests split along that seam. The ones that only need to know which
 recordings were chosen run against a directory of empty files with a stand-in
@@ -42,25 +46,32 @@ from moseq2_common.project import Project
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml, write_config
 
-from test_03_config import plain
-from test_05_arena_mask import RECORDINGS, SESSIONS
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
+
+#: The four recordings' folders.
+RECORDINGS = [
+    "amphetamine_example_0",
+    "amphetamine_example_1",
+    "saline_example_0",
+    "saline_example_1",
+]
+
+#: The four sessions, keyed by recording.
+SESSIONS = [f"{name}/depth.avi" for name in RECORDINGS]
 
 #: An ``extensions`` setting that leaves out ``.mkv``.
 EXTENSIONS = [".avi", ".dat", ".tar.gz"]
 
 #: What extraction writes into every recording's session folder.
 OUTPUTS = (
-    "bground.tiff",
-    "first_frame.tiff",
     "results.h5",
     "results.mp4",
-    "roi_00.tiff",
+    "results_qc.png",
 )
 
-#: The measurements that read zero rather than NaN when no mouse was found,
-#: because they are counted in pixels and nothing is a legitimate zero.
-ZERO_WHEN_EMPTY = ("area_px", "height_ave_mm")
+#: The measurements that read zero rather than NaN when no mouse was found: an
+#: area or a height of nothing is a legitimate zero.
+ZERO_WHEN_EMPTY = ("area_mm", "area_px", "height_ave_mm")
 
 #: The measurements taken between frames, so one frame without a mouse costs
 #: the frame after it as well.
@@ -93,10 +104,6 @@ SCALARS = (
     "width_px",
 )
 
-#: Parameters the h5 records differently from the session config, so comparing
-#: them says nothing about whether the right config was used.
-NOT_COMPARABLE = ("config_file", "num_frames", "output_file", "detected_true_depth")
-
 
 def proc(project, recording):
     """The session folder extraction writes one recording's outputs into."""
@@ -117,8 +124,9 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
 
     The step finds recordings with ``find_recordings``, which decides from
     filenames alone and never opens anything. The config is the one
-    ``generate_config`` writes, naming a head/tail classifier so nothing is
-    downloaded; the stand-in extraction never reads it.
+    ``generate_config`` writes. An empty file has no animal to measure, so the
+    step caches no probe for it and leaves what is wrong to the extraction, which
+    the stand-in replaces.
     """
     from moseq2_extract.project import generate_config
 
@@ -129,7 +137,6 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
         (session / f"depth{extension}").touch()
         (session / "metadata.json").write_text("{}")
     generate_config(str(root / "config.yaml"), "auto", overwrite=True)
-    set_settings(root, "extract", flip_classifier=str(root / "flip_classifier.npz"))
     return root
 
 
@@ -291,34 +298,18 @@ def test_the_extracted_frames_are_a_cropped_movie_of_the_mouse(extracted):
             assert np.all(np.diff(f["timestamps"][:]) > 0), "timestamps go backwards"
 
 
-def test_a_mouse_is_found_in_all_but_the_opening_frames(extracted):
+def test_a_mouse_is_found_in_every_frame(extracted):
     """9. The frames hold a mouse rather than correctly shaped emptiness.
 
-    ``get_bground_im_file`` takes the median of the frames it samples at a
-    stride of 1000, so a 600-frame recording gets a background built from
-    frame 0 alone, carrying that frame's mouse with it. Wherever the mouse has
-    not yet moved away from where it stood in frame 0, it cancels against the
-    background and the extraction finds nothing. That costs the opening three
-    to five frames of each recording, and three more in the middle of one of
-    them where the mouse walked back through the same spot.
-
-    It is a property of recordings this short rather than of the extraction:
-    the walkthrough's 35964-frame recordings build the background from 36
-    frames, where no single pose survives the median.
+    The background is built from frames sampled across the whole recording, so
+    no single pose survives it, and the mouse is found from the first frame on.
     """
     for name in RECORDINGS:
         with h5py.File(proc(extracted, name) / "results.h5") as f:
             found = (f["frames"][:] > 0).sum(axis=(1, 2))
 
-        empty = np.flatnonzero(found == 0)
-        assert len(empty) <= 10, f"{name}: {len(empty)} frames without a mouse"
-        assert empty.max(initial=0) < 60, (
-            f"{name}: a frame is empty at {empty.max()}, past the opening seconds, "
-            "so this is no longer the background carrying frame 0's mouse"
-        )
-        assert found[found > 0].mean() > 100, (
-            f"{name}: mouse averages {found[found > 0].mean():.0f} pixels"
-        )
+        assert (found > 0).all(), f"{name}: no mouse in frames {np.flatnonzero(found == 0)}"
+        assert found.mean() > 100, f"{name}: mouse averages {found.mean():.0f} pixels"
 
 
 def test_every_scalar_is_measured(extracted):
@@ -371,28 +362,25 @@ def test_each_recording_reports_itself_finished(extracted):
         assert not list(folder.glob(".*partial*"))
 
 
-def test_extraction_ran_with_the_parameters_the_widget_saved(extracted, arena):
-    """13. The contract between the arena tool and this step.
+def test_every_recording_is_cut_at_the_project_crop_with_its_own_probe(extracted):
+    """13. What the step settled before extracting, and what each extraction ran with.
 
-    Extraction reads the project's ``session_config.yaml`` and takes the
-    settings the arena widget sets from the entry belonging to the recording,
-    so what a user settled on in the widget is literally what the extraction
-    ran with. The extraction's record holds that set, which is where the two
-    are compared; a depth range the extraction detected (the entry not setting
-    ``manual_set_depth_range``) is the detected one.
+    Each recording's animal is measured once and cached; its extraction runs on
+    that probe, and every recording is cut at the project's crop, so the frames
+    of one recording and another are at the same scale.
     """
-    saved = plain(read_yaml(str(arena)))
+    from moseq2_extract.depth.probe import read_probe
+    from moseq2_extract.project import probe_file, project_crop
+
+    project = Project.at(extracted)
+    crop = project_crop(project)
+    assert crop is not None
     for name in RECORDINGS:
-        used = plain(read_record(proc(extracted, name) / "results.h5")["options"])
-        for key, value in saved[f"{name}/depth.avi"].items():
-            if key in NOT_COMPARABLE or key not in used:
-                continue
-            if key == "bg_roi_depth_range" and not used["manual_set_depth_range"]:
-                continue
-            recorded = used[key]
-            if isinstance(recorded, bytes):
-                recorded = recorded.decode()
-            assert recorded == value, f"{name}: {key} was {recorded!r}, saved {value!r}"
+        used = read_record(proc(extracted, name) / "results.h5")["options"]
+        cached = read_probe(probe_file(project, Path(extracted) / name / "depth.avi"))
+        assert used["probe"]["pixel_size_mm"] == pytest.approx(cached.pixel_size_mm), name
+        assert (used["pixel_size_mm"], used["crop_size_px"]) == (crop.pixel_size_mm, crop.crop_size_px), name
+        assert used["tethered"] is False, name
 
 
 def test_the_preview_movie_is_h264(extracted):

@@ -2,12 +2,13 @@
 
 Running the cell only opens the GUI. Its button starts extraction in the
 background, saving the settings changed on the page first; each recording's row
-follows its extraction (initializing until its first batch, then its batches
+follows its extraction (initializing until its first frame, then its frames
 with the times of the latest), beside its length labelled as a recording length,
-and the run says when the page last heard from it; a problem is a panel saying what happened and the fix,
-or, for a bug, that something unexpected went wrong with the traceback folded
-away. Stop ends a local run at the next chunk, leaving what was extracted before
-as it was, and nothing a run prints reaches the cell.
+and the run says when the page last heard from it; the wall time's hint says how
+long a cluster job asks for these recordings. A problem is a panel saying what
+happened and the fix, or, for a bug, that something unexpected went wrong with
+the traceback folded away. Stop ends a local run at the next frame, leaving what
+was extracted before as it was, and nothing a run prints reaches the cell.
 """
 
 from __future__ import annotations
@@ -55,7 +56,9 @@ def test_running_the_cell_only_opens_the_gui(tmp_path, raw_sessions, in_folder):
 
     assert widget.run["state"] == "idle"
     assert [(r["id"], r["label"], r["plan"]) for r in widget.recordings] == [(f"{n}/depth.avi", n, "new") for n in TWO]
-    assert [s["title"] for s in widget.sections] == ["Where it runs", "More settings"]
+    assert [s["title"] for s in widget.sections] == ["Where it runs"]
+    (wall_time,) = [f for s in widget.sections for f in s["fields"] if f["key"] == "wall_time"]
+    assert wall_time["hint"] == "About 1 hour for these recordings.", "20 s recordings, five times their length"
     assert widget.problem == {}
     assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
 
@@ -64,13 +67,13 @@ def test_start_runs_in_the_background_and_saves_the_settings(tmp_path, raw_sessi
     project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=30)
     widget = _open(project, in_folder)
 
-    widget.start({**widget.saved, "max_height": 110})
+    widget.start({**widget.saved, "partition": "long"})
     assert widget.run["state"] == "running"
     run = widget.wait(300)
 
     assert run["state"] == "finished", widget.problem
     assert run["items"][f"{TWO[0]}/depth.avi"]["state"] == "done", run
-    assert read_yaml(str(project.config_file))["extract"]["max_height"] == 110
+    assert read_yaml(str(project.config_file))["computing"]["extract"]["partition"] == "long"
     assert "cores" not in read_yaml(str(project.config_file))["computing"]["extract"] or \
         read_yaml(str(project.config_file))["computing"]["extract"]["cores"] is None
     assert (Path(project.folder) / "aggregate_results" / TWO[0] / "results.h5").is_file()
@@ -78,7 +81,7 @@ def test_start_runs_in_the_background_and_saves_the_settings(tmp_path, raw_sessi
 
 
 def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
-    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 20})
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=20)
     widget = _open(project, in_folder)
     seen = []
     widget.observe(lambda change: seen.append(dict(change["new"]["items"].get(f"{TWO[0]}/depth.avi", {}))),
@@ -89,14 +92,15 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
 
     assert run["state"] == "finished", widget.problem
     progress = [(item.get("state"), item.get("done"), item.get("total")) for item in seen if item]
-    assert ("running", 0, 3) in progress
-    assert ("running", 1, 3) in progress and ("running", 2, 3) in progress
-    assert progress[-1] == ("done", 3, 3)
+    assert [step for step in progress if step[0] == "running"] == [("running", done, 20) for done in range(21)]
+    assert progress[-1] == ("done", 20, 20)
 
 
-def test_a_recording_reads_initializing_until_its_first_batch_then_keeps_its_batch_times(tmp_path, raw_sessions,
+def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_frame_times(tmp_path, raw_sessions,
                                                                                        in_folder):
-    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 20})
+    from moseq2_common.report import KEPT_STEP_TIMES
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=20)
     widget = _open(project, in_folder)
     seen = []
     widget.observe(lambda change: seen.append(dict(change["new"]["items"].get(f"{TWO[0]}/depth.avi", {}))),
@@ -111,7 +115,7 @@ def test_a_recording_reads_initializing_until_its_first_batch_then_keeps_its_bat
     assert "starting" in states and states.index("starting") < states.index("running")
     assert "waiting" not in states[states.index("starting"):]
     last = [item for item in seen if item.get("state") == "running"][-1]
-    assert [done for _, done in last["step_times"]] == [0, 1, 2, 3]
+    assert [done for _, done in last["step_times"]] == list(range(21))[-KEPT_STEP_TIMES:]
     assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == last["step_times"]
 
 
@@ -195,8 +199,12 @@ def _digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def test_stop_ends_a_local_run_at_the_next_chunk(tmp_path, raw_sessions, in_folder):
-    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 20})
+def test_stop_ends_a_local_run_at_the_next_frame(tmp_path, raw_sessions, in_folder, monkeypatch):
+    """Stop pressed while the first frame of a redo is extracted: the run stops at that frame, and the recording
+    keeps the extraction it had."""
+    from moseq2_extract.depth import loop
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=20)
     widget = _open(project, in_folder)
     widget.start()
     assert widget.wait(300)["state"] == "finished", widget.problem
@@ -204,17 +212,18 @@ def test_stop_ends_a_local_run_at_the_next_chunk(tmp_path, raw_sessions, in_fold
     before = _digest(h5)
 
     data = read_yaml(str(project.config_file))
-    data["extract"]["max_height"] = 100
+    data["extract"]["frame_trim"] = [2, 0]
     write_config(data, str(project.config_file))
     widget.refresh()
     assert [r["plan"] for r in widget.recordings] == ["redo"]
 
-    def stop_after_first_chunk(change):
-        item = change["new"]["items"].get(f"{TWO[0]}/depth.avi", {})
-        if item.get("done", 0) >= 1:
-            widget.stop()
+    real_checkpoint = loop.checkpoint
 
-    widget.observe(stop_after_first_chunk, names="run")
+    def stop_at_the_first_frame():
+        widget.stop()
+        real_checkpoint()
+
+    monkeypatch.setattr(loop, "checkpoint", stop_at_the_first_frame)
     widget.start()
     run = widget.wait(300)
 
@@ -222,8 +231,10 @@ def test_stop_ends_a_local_run_at_the_next_chunk(tmp_path, raw_sessions, in_fold
     assert widget.problem["title"].startswith("Stopped at ")
     assert widget.problem["title"].endswith(". Recordings that hadn't finished keep what they had before.")
     assert widget.problem["fix"] == "press Extract to finish them."
+    assert run["items"][f"{TWO[0]}/depth.avi"]["state"] == "stopped", run
     assert _digest(h5) == before
     assert not list(h5.parent.glob(".*partial*"))
+    assert not (h5.parent / ".results.cache.h5").exists()
 
 
 def test_nothing_a_run_prints_reaches_the_cell(tmp_path, raw_sessions, in_folder, monkeypatch):

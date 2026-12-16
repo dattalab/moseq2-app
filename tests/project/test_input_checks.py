@@ -3,15 +3,13 @@
 Each step checks its inputs before any work (``moseq2_common.records.check_inputs``
 and the step's own checks): a file it needs that does not exist, is empty or
 cannot be read stops it with a message naming the step, the file and what to do,
-and so does an extraction whose frames and timestamps disagree in number. 1.5.0
-went on and failed later, inside a library, with a message naming neither.
+and so does an extraction file whose frames and timestamps disagree in number.
+1.5.0 went on and failed later, inside a library, with a message naming neither.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
-from pathlib import Path
 
 import h5py
 import numpy as np
@@ -101,37 +99,16 @@ def test_a_frame_count_that_disagrees_with_the_timestamps_stops_before_work(proj
 
 
 def moseq2_extract_in(root, raw_sessions):
-    """``moseq2 extract`` run from the project ``root`` after ``moseq2 setup``, its config naming the
-    fixture's head/tail classifier so nothing is downloaded."""
+    """``moseq2 extract`` run from the project ``root`` after ``moseq2 setup``."""
     from moseq2_app.cli import cli as moseq2
 
     before = os.getcwd()
     os.chdir(root)
     try:
         CliRunner().invoke(moseq2, ["setup"])
-        config = read_yaml(str(root / "config.yaml"))
-        config["extract"]["flip_classifier"] = str(Path(raw_sessions) / "flip_classifier_k2_c57_10to13weeks.npz")
-        write_yaml(config, str(root / "config.yaml"))
         return CliRunner().invoke(moseq2, ["extract"])
     finally:
         os.chdir(before)
-
-
-def test_extraction_stops_on_a_frame_count_mismatch_before_writing(tmp_path, raw_sessions):
-    """The recording's video and its timestamps disagree: extraction stops before writing anything into the
-    session's folder."""
-    root = tmp_path / "project"
-    session = root / "saline_example_0"
-    session.mkdir(parents=True)
-    source = Path(raw_sessions) / "saline_example_0"
-    for name in ("depth.avi", "metadata.json"):
-        shutil.copy(source / name, session / name)
-    lines = (source / "depth_ts.txt").read_text().splitlines(keepends=True)
-    (session / "depth_ts.txt").write_text("".join(lines[:-1]))
-    result = moseq2_extract_in(root, raw_sessions)
-    assert result.exit_code != 0, result.output
-    assert f"Frame count mismatch for {session / 'depth.avi'}" in result.stderr, result.stderr
-    assert not (root / "aggregate_results").exists()
 
 
 # ------------------------------------------------------------------ empty and unreadable inputs

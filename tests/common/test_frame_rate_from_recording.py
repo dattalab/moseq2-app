@@ -223,27 +223,3 @@ def test_syllable_durations_use_each_sessions_own_rate(tmp_path):
     assert duration[("slow", 0)] == pytest.approx(30 / RATE)
     assert duration[("fast", 0)] == pytest.approx(1.0)
     assert duration[("slow", 1)] == pytest.approx(10 / RATE)
-
-
-def test_the_flip_preview_movie_plays_at_the_sessions_rate(tmp_path, monkeypatch):
-    """Applying the flip classifier writes each session's flipped preview at the session's own rate."""
-    import moseq2_app.flip.widget as widget
-
-    h5 = tmp_path / "s" / "results.h5"
-    h5.parent.mkdir()
-    with h5py.File(h5, "w") as f:
-        f["frames"] = np.zeros((4, 8, 8), dtype="uint8")
-        f["scalars/angle"] = np.zeros(4)
-        f["metadata/fps"] = float(RATE)
-    rates = []
-
-    def preview(path, frames, *, fps, **kwargs):
-        rates.append(fps)
-
-    monkeypatch.setattr(widget, "write_frames_preview", preview)
-    monkeypatch.setattr(widget, "get_flips", lambda frames, **kwargs: np.zeros(len(frames), dtype=bool))
-    monkeypatch.setattr(widget, "_note_flip_correction", lambda *args, **kwargs: None)
-    flip = widget.FlipClassifierWidget.__new__(widget.FlipClassifierWidget)
-    flip.sessions = {"s": h5}
-    flip.apply_flip_classifier("clf.p", write_movie=True, verbose=False)
-    assert rates == [RATE]

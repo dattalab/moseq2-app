@@ -15,7 +15,9 @@ follows them (``follow``), a GUI opened later picks them up again, and a rerun
 submits nothing for a recording whose job is queued or running.
 
 Every test runs against the stand-ins in ``tests/fake_slurm`` (``slurm_fakes``);
-no SLURM command runs.
+no SLURM command runs. A project's recordings have their startup probes cached
+before it submits (``extract_projects.cache_probe``), so submitting measures
+nothing; the tests whose jobs extract measure the real probes instead.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_config
-from extract_projects import small_project
+from extract_projects import cache_probe, small_project
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -44,11 +46,15 @@ KEYS = tuple(f"{name}/depth.avi" for name in TWO)
 LOG_FIX = "read the job's log, {log}, then press Extract again (`moseq2 extract` on the command line)."
 
 
-def _project(tmp_path, raw_sessions, names=TWO, **computing):
-    project = small_project(tmp_path / "project", raw_sessions, names, num_frames=30)
+def _project(tmp_path, raw_sessions, names=TWO, *, probes=True, num_frames=30, **computing):
+    """A project of ``names`` extracting on the cluster; with ``probes``, each recording's probe is cached."""
+    project = small_project(tmp_path / "project", raw_sessions, names, num_frames=num_frames)
     data = read_yaml(str(project.config_file))
     data["computing"]["extract"].update(cluster_type="slurm", **computing)
     write_config(data, str(project.config_file))
+    if probes:
+        for name in names:
+            cache_probe(project, f"{name}/depth.avi")
     return project
 
 
@@ -289,18 +295,15 @@ def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, r
     from moseq2_extract import project as extraction
 
     fake_slurm.hold()
-    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 10})
-    data = read_yaml(str(project.config_file))
-    data["computing"]["extract"].update(cluster_type="slurm")
-    write_config(data, str(project.config_file))
+    project = _project(tmp_path, raw_sessions, TWO[:1], probes=False, num_frames=20)
     _extract(project)
     monkeypatch.setenv("SLURM_JOB_ID", "1001")
 
     extraction.run_job(_folder(project, TWO[0]) / "extract-job.yaml", reporter=CollectingReporter())
 
     progress = read_progress(_folder(project, TWO[0]) / "extract-progress.json")
-    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, 6, 6)
-    assert [done for _, done in progress["step_times"]] == [3, 4, 5, 6][-KEPT_STEP_TIMES:]
+    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, 20, 20)
+    assert [done for _, done in progress["step_times"]] == [17, 18, 19, 20][-KEPT_STEP_TIMES:]
     stamps = [when for when, _ in progress["step_times"]]
     assert stamps == sorted(stamps)
 
@@ -311,7 +314,7 @@ def test_the_job_reports_through_the_same_reporter_interface(tmp_path, raw_sessi
 
     assert isinstance(ProgressFileReporter(tmp_path / "p.json"), Reporter)
     fake_slurm.hold()
-    project = _project(tmp_path, raw_sessions)
+    project = _project(tmp_path, raw_sessions, probes=False)
     _extract(project)
     monkeypatch.setenv("SLURM_JOB_ID", "1001")
 
@@ -338,7 +341,7 @@ def test_the_job_reports_through_the_same_reporter_interface(tmp_path, raw_sessi
 
 
 def test_wait_follows_the_jobs_until_they_finish(tmp_path, raw_sessions, fake_slurm):
-    project = _project(tmp_path, raw_sessions)
+    project = _project(tmp_path, raw_sessions, probes=False)
 
     result = _run(["extract", "--wait"], project.folder)
 
@@ -613,6 +616,7 @@ def test_a_rerun_while_jobs_are_queued_submits_nothing_for_them(tmp_path, raw_se
     fake_slurm.set("1002", state="FAILED", exit_code="1:0")
     shutil.copytree(Path(raw_sessions) / "amphetamine_example_0", Path(project.folder) / "amphetamine_example_0")
     new = "amphetamine_example_0/depth.avi"
+    cache_probe(project, new)
 
     planned = {p.key: p.plan for p in extraction.plan(project)}
     assert planned == {new: "new", KEYS[0]: "in progress", KEYS[1]: "new"}

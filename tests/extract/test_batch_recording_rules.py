@@ -10,8 +10,8 @@ extraction made as the project would make it now. An extraction carrying no
 such record is redone by both.
 
 Each test builds a project of empty recording files and stands in for the
-extraction of each recording: the list it would have extracted is what it
-found.
+extraction of each recording, and for measuring each one's animal: the list it
+would have extracted is what it found.
 
 When every recording is up to date, both say so in one line; when only some
 are, they extract the rest and say how many they left as they were.
@@ -42,8 +42,7 @@ NOTHING = "Nothing to extract: all 4 recordings are already extracted and up to 
 
 @pytest.fixture
 def project(tmp_path, raw_sessions, monkeypatch):
-    """A project holding one recording of each type and the config.yaml generate_config writes, with the
-    fixture's head/tail classifier."""
+    """A project holding one recording of each type and the config.yaml generate_config writes."""
     project = small_project(tmp_path / "project", raw_sessions, (), num_frames=None)
     root = Path(project.folder)
     for folder, name in RECORDINGS.items():
@@ -56,8 +55,9 @@ def project(tmp_path, raw_sessions, monkeypatch):
 
 @pytest.fixture
 def extracted(monkeypatch):
-    """The recordings the step extracts, in place of extracting them."""
+    """The recordings the step extracts, in place of extracting them; no probe is measured."""
     chosen = []
+    monkeypatch.setattr("moseq2_extract.project.measure_probes", lambda project, **kw: {})
     monkeypatch.setattr(
         "moseq2_extract.project.extract_recording",
         lambda project, input_file, opts, **kw: chosen.append(str(input_file)),

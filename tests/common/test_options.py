@@ -8,8 +8,8 @@ for a ``multiple`` option reached frame cleaning as a scalar, and an option
 typed at its default value lost to ``config.yaml`` (#424, moseq2-extract#24).
 
 A class of ``option`` fields carries each setting's default, flags, type and
-help. ``resolve`` layers class defaults, ``config.yaml``, the session's entry
-and the values passed explicitly, in that order; ``click_options`` writes the
+help. ``resolve`` layers class defaults, ``config.yaml`` and the values passed
+explicitly, in that order; ``click_options`` writes the
 command's options from the class, in the order 1.5.0's help lists them; and
 ``explicit_values`` returns what the user typed, including a value typed at
 its default.
@@ -26,7 +26,6 @@ from click.testing import CliRunner
 from moseq2_common.options import (
     ConfigFileError,
     Options,
-    arena_fields,
     click_options,
     explicit_values,
     option,
@@ -47,7 +46,7 @@ class Demo(Options):
         (0,), "--medfilter-space", type=int, multiple=True, help="Median filter"
     )
     bg_roi_depth_range: tuple = option(
-        (650, 750), "--bg-roi-depth-range", type=(float, float), arena=True,
+        (650, 750), "--bg-roi-depth-range", type=(float, float),
         help="Range to search for floor of arena (in mm)",
     )
 
@@ -57,10 +56,9 @@ ORDER = ("rank", "input_dir", "progressbar", "use_fft", "nworkers",
 INPUT_DIR = click.option("--input-dir", "-i", type=click.Path(), default="", help="Input folder")
 
 
-def test_resolve_takes_defaults_then_config_then_entry_then_explicit():
-    o = Demo.resolve(config={"rank": 30, "nworkers": 2, "use_fft": True},
-                     entry={"rank": 40}, explicit={"nworkers": 3})
-    assert (o.rank, o.nworkers, o.use_fft) == (40, 3, True)
+def test_resolve_takes_defaults_then_config_then_explicit():
+    o = Demo.resolve(config={"rank": 30, "nworkers": 2, "use_fft": True}, explicit={"nworkers": 3})
+    assert (o.rank, o.nworkers, o.use_fft) == (30, 3, True)
 
 
 def test_a_null_in_config_keeps_the_default():
@@ -88,10 +86,6 @@ def test_an_undeclared_explicit_key_is_an_error():
 
 def test_as_dict_holds_every_field_by_name():
     assert list(Demo().as_dict()) == [f.name for f in dataclasses.fields(Demo)]
-
-
-def test_arena_fields_lists_the_fields_marked_arena():
-    assert arena_fields(Demo) == ("bg_roi_depth_range",)
 
 
 def hand_written():

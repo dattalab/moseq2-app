@@ -24,7 +24,7 @@ from moseq2_extract.depth.heights import segmenter_heights, working_heights
 from moseq2_extract.depth.intrinsics import DepthUnitsError
 from moseq2_extract.depth.roi3d import exterior_pixels, with_min_seed_area
 from moseq2_extract.depth.stage1 import (
-    build_stage1, effective_background, use_floor_plane_background, use_floor_plane_over_burn_in)
+    build_stage1, effective_background, use_floor_plane_over_burn_in)
 
 SCENE = Scene()
 
@@ -249,14 +249,12 @@ def test_heights_over_a_window_match_the_whole_frame(stage1):
     np.testing.assert_array_equal(window.mm, whole.mm[y0:y0 + 96, x0:x0 + 96])
 
 
-def test_the_block_is_no_height_against_the_background_and_its_own_against_the_plane(stage1):
+def test_the_block_is_no_height_against_the_background(stage1):
     bx, by, br, bh = SCENE.block
     block = np.hypot(SCENE.rows - by, SCENE.cols - bx) < br - 2
     frame = SCENE.frame([Animal(CX - 40, CY)])
     quantile = segmenter_heights(frame, stage1, 0.0).mm
-    plane = segmenter_heights(frame, use_floor_plane_background(stage1), 0.0).mm
     assert np.abs(quantile[block]).max() < 6.0
-    assert np.median(plane[block]) == pytest.approx(bh, abs=3.0)
 
 
 def test_an_animal_burnt_into_the_background_gets_its_height_back_against_the_plane():
@@ -265,8 +263,8 @@ def test_an_animal_burnt_into_the_background_gets_its_height_back_against_the_pl
     body = still.heights(SCENE.rows, SCENE.cols) > 35
     frame = SCENE.frame([still])
     assert np.median(segmenter_heights(frame, burnt, 0.0).mm[body]) < 10.0
-    plane = use_floor_plane_background(burnt)
-    assert plane.background_mode == "plane"
+    plane = use_floor_plane_over_burn_in(burnt)
+    assert plane.background_mode == "plane_over_burn_in"
     assert np.median(segmenter_heights(frame, plane, 0.0).mm[body]) > 35.0
     assert effective_background(burnt.background.depth_mm, burnt.arena, "quantile") is burnt.background.depth_mm
     with pytest.raises(ValueError):

@@ -1236,7 +1236,7 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
 
 
 def _start_record(project: Project, opts: FitOptions, job: Mapping, scores: Path) -> records.Record:
-    inputs = [*settings_files(project, session_config=False), scores]
+    inputs = [*settings_files(project), scores]
     if job.get("target_duration") is not None and opts.target_duration is None:
         inputs.append(_changepoints_file(project))
     record = records.start_record("fit-model", opts, inputs, project=project)
@@ -1286,7 +1286,7 @@ def _label(project: Project, opts: ApplyOptions, job: Mapping) -> steps.ApplyRes
     scores = _scores_file(project)
     changepoints = _changepoints_file(project)
     model = _path(project, MODEL_FILE)
-    inputs = [*settings_files(project, session_config=False), scores,
+    inputs = [*settings_files(project), scores,
               *([changepoints] if changepoints.is_file() else []), model]
     record = records.start_record(APPLY_STEP, opts, inputs, project=project)
     record.note("sessions", keys)

@@ -26,7 +26,7 @@ from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml
 
 from test_03_config import plain
-from test_05_arena_mask import RECORDINGS
+from test_06_extract import RECORDINGS
 from test_06_extract import OUTPUTS, proc
 
 

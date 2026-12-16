@@ -60,12 +60,9 @@ def check(empty, program, args, expected):
 MOSEQ2 = [
     (["extract"], ["`moseq2 extract` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
     (["standalone", "extract"], ["Name at least one recording", "--files-from"]),
-    (["find-roi"], ["RECORDING", "depth recording", "session_1/depth.avi"]),
-    (["standalone", "find-roi"], ["Name at least one recording", "--files-from"]),
     (["standalone", "convert-raw-to-avi"], ["INPUT_FILE", "depth.dat"]),
     (["standalone", "copy-slice"], ["INPUT_FILE", "depth recording"]),
     (["standalone", "generate-config"], ["OUTPUT", "settings file", "config.yaml's shape"]),
-    (["standalone", "download-flip-classifier"], ["OUTPUT_DIR", "head/tail classifier"]),
     (["print-record"], ["OUTPUT", "aggregate_results", "session key"]),
     (["train-pca"], ["`moseq2 train-pca` runs in a project folder", "{folder} has no config.yaml", "moseq2 setup"]),
     (["scores-and-changepoints"], ["`moseq2 scores-and-changepoints` runs in a project folder",

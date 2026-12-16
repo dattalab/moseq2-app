@@ -273,34 +273,6 @@ def transitions(analysis, covered):
 
 
 @pytest.fixture(scope="session")
-def arena(project, started, configured, flipped):
-    """Cell 5: the per-recording parameters extraction reads.
-
-    The cell opens the arena mask widget on the project folder. Opening it
-    writes nothing: the widget shows each recording's settings, with its
-    camera parameters detected. Clicking "save session parameters and move to
-    next" once per recording is what the walkthrough did; each click saves
-    that recording's arena settings as its entry in ``session_config.yaml``,
-    which is the state the walkthrough's own session config is in. Advancing
-    also computes each recording's arena mask and a short test extraction, so
-    the chain reaches cell 6 having already exercised both.
-    """
-    import panel as pn
-
-    from moseq2_app.roi.widget import ArenaMaskWidget
-
-    from widgets import buttons_of, click
-
-    pn.extension()
-
-    widget = ArenaMaskWidget(str(project))
-    buttons = buttons_of(widget.view)
-    for _ in widget.sessions:
-        click(buttons["Save session parameters and move to next"])
-    return project / "session_config.yaml"
-
-
-@pytest.fixture(scope="session")
 def aggregation(tmp_path_factory, project, started, extracted):
     """The project's sessions, as extraction listed them.
 
@@ -333,7 +305,7 @@ def bookkeeping_as_aggregated(aggregation):
 
 
 @pytest.fixture(scope="session")
-def extracted(project, configured, arena):
+def extracted(project, configured):
     """The notebook's Extract step: extract every recording in the project.
 
     The heaviest step, and the one the rest of the pipeline is built on. The
@@ -355,23 +327,6 @@ def extracted(project, configured, arena):
     if run["state"] != "finished" or any(item["state"] != "done" for item in run["items"].values()):
         raise RuntimeError(f"the Extract step's run ended {run['state']}: {run['items']}; {widget.problem}")
     return project
-
-
-@pytest.fixture(scope="session")
-def flipped(project, configured, raw_sessions):
-    """Cell 4's effect, without the download.
-
-    The cell fetches a flip classifier and writes its path into the config.
-    The classifier it fetches by default ships in the fixture bundle already,
-    so the chain points the config at that copy and reaches the same state
-    offline. Whether the download itself works is cell 4's own network test.
-    """
-    from configs import edit_config
-
-    classifier = raw_sessions / "flip_classifier_k2_c57_10to13weeks.npz"
-    with edit_config(configured, section="extract") as config:
-        config["flip_classifier"] = str(classifier)
-    return classifier
 
 
 #: The group the chain gives the recordings whose name holds each text: the two conditions the fixture

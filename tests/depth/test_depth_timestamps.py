@@ -13,7 +13,7 @@ from depth_scenes import Scene, timestamps_text, write_dat, write_mkv, write_tar
 from moseq2_common.records import InputError
 from moseq2_extract.depth import timestamps
 from moseq2_extract.depth.reader import open_recording
-from moseq2_extract.helpers.data import TimestampsError
+from moseq2_extract.depth.timestamps import TimestampsError
 
 
 def test_a_depth_ts_file_reads_its_first_column_in_milliseconds(tmp_path):
