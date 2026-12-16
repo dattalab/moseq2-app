@@ -138,18 +138,65 @@ from it.
 - ``burn_in``: whether the background had the animal burnt in and was replaced by the floor plane.
 - ``n_frames``: probe frames; ``n_found``, ``n_found_rat_scale``: frames with an animal at grid
   scale 1.0 and 0.45.
+- ``cable_confidence``: how sure ``cable_detected`` is: ``"high"``, ``"moderate"`` or ``"low"``, or
+  ``"not applicable"`` for a rat-scale animal, which is never flagged.
+- ``cable_score_85``: the same fraction counting only pixels 85 mm and higher; with ``cable_score``
+  it makes ``cable_score_combined``, ``0.65 * cable_score + 0.35 * cable_score_85``.
+- ``n_found_zoomed``: frames with an animal in the zoomed probe for pups, 0 when it did not run.
+- ``arena_coverage``: the fraction of the arena floor the grid covers at grid scale 1.0.
+- ``full_arena_scale``: the grid scale of the full-arena pass: ``grid_scale``, or for a mouse in an
+  arena wider than the 1.0 grid, the smaller scale at which the grid covers it.
+
+``Candidate`` (filled by segmentation, read by tracking and the crops): one blob the segmenter
+found, measured at the animal's own depth.
+
+- ``x_px``, ``y_px``: its probability-weighted centroid in the image.
+- ``x_mm``, ``y_mm``: the same point in mm from the optical axis, at ``z_mouse_mm``.
+- ``z_mouse_mm``: the depth of the animal's body: the floor's depth under the centroid less the
+  blob's mean height, at least 150 mm.
+- ``area_mm2``, ``length_mm``, ``width_mm``, ``angle_rad``: its area, and the ellipse of its moments
+  weighted by probability and by height clipped to 5-40 mm (length and width ``4 * sqrt``
+  of the eigenvalues, the long axis's angle in ``(-pi/2, pi/2]`` measured from the image's x axis).
+- ``height_mean_mm``, ``height_p90_mm``, ``height_max_mm``: over its valid pixels with a positive
+  height at or under the ceiling, clipped to the height clip.
+- ``dist_to_wall_mm``: the floor's distance to the arena edge under the centroid.
+- ``valid_fraction``: the fraction of its pixels that held a depth.
+- ``mean_probability``, ``max_probability``: the segmenter's probability over its pixels.
+- ``bbox_px``: ``(x0, y0, x1, y1)``, half-open, the image pixels its grid box covers, plus one.
+- ``box``: ``(u0, v0, u1, v1)``, half-open, its box on the segmenter grid it was found on.
+- ``mask``: bool ``(v1 - v0, u1 - u0)``, its pixels in ``box``.
+- ``grid_to_raw``: ``(ax, tx, ay, ty)``: image ``x = ax * u + tx`` and ``y = ay * v + ty`` for a
+  point ``(u, v)`` on that grid.
 
 ``FrameResult`` (filled by segmentation and tracking, read by heading): one frame's animal.
 
 - ``index``: the frame's index in the recording.
-- ``lost``: no animal was found; the fields below then hold their empty values.
+- ``lost``: no animal was found; the animal's fields then hold their empty values (NaN, zeros,
+  None), and only the pass's (``full_arena_pass``, ``drift_mm``, ``n_blobs``, ``pixel_size_mm``,
+  ``exterior_y``, ``exterior_x``) are filled.
 - ``centroid_px``: ``(x, y)`` of the animal in the image.
 - ``mask``: bool, the animal's pixels on ``crop_mm``'s grid.
-- ``crop_mm``: float32 ``(C, C)``, heights around the centroid at ``Probe.pixel_size_mm``, not
-  rotated.
+- ``crop_mm``: float32 ``(C, C)``, heights around the centroid at ``pixel_size_mm``, not rotated,
+  0 outside ``mask``. Image ``x`` runs along the crop's columns and ``y`` down its rows.
 - ``flip_channels``: float32, the flip crop's raw channels before normalization.
-- ``probability``: the segmenter's probability for the animal.
+- ``probability``: the segmenter's mean probability over the animal's pixels.
 - ``full_arena_pass``: whether this frame ran the full-arena pass.
+- ``candidate``: the ``Candidate`` tracking chose.
+- ``probability_crop``: float32 ``(C, C)``, the segmenter's probability over ``crop_mm``'s window,
+  not masked; under 1e-12 where the pass that found the animal did not reach.
+- ``max_probability``: its highest probability over the animal's pixels.
+- ``filled``: bool ``(C, C)``, the animal's pixels whose height the hole fill supplied.
+- ``filled_fraction``, ``valid_fraction``: the fraction of the animal's pixels (in the image) that
+  the hole fill supplied, and that held a depth.
+- ``axis_angle_rad``: the animal's long axis, kept within 90 degrees of the previous frame's so it
+  does not jump by 180 degrees; no head or tail.
+- ``drift_mm``: the floor drift the frame's heights were corrected by.
+- ``jump_mm``: how far the animal was from where tracking predicted it; after a reacquisition, from
+  its last position (0 for the first frame).
+- ``n_blobs``: the blobs the segmenter's pass found, before any was filtered out.
+- ``pixel_size_mm``: the crop's pixel.
+- ``exterior_y``, ``exterior_x``: int32, the image pixels outside the arena the 3D test accepted in
+  the pass's window.
 """
 
 from __future__ import annotations
@@ -159,8 +206,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["Arena", "ArenaGrid", "Background", "FrameResult", "Heights", "Intrinsics", "Probe", "Roi3D",
-           "Stage1"]
+__all__ = ["Arena", "ArenaGrid", "Background", "Candidate", "FrameResult", "Heights", "Intrinsics", "Probe",
+           "Roi3D", "Stage1"]
 
 
 @dataclass(frozen=True)
@@ -322,6 +369,47 @@ class Probe:
     n_frames: int
     n_found: int
     n_found_rat_scale: int
+    cable_confidence: str = "moderate"
+    n_found_zoomed: int = 0
+    arena_coverage: float = 1.0
+    full_arena_scale: float = 1.0
+    cable_score_85: float = 0.0
+
+    @property
+    def cable_score_combined(self) -> float:
+        """``0.65 * cable_score + 0.35 * cable_score_85``."""
+        return 0.65 * self.cable_score + 0.35 * self.cable_score_85
+
+
+@dataclass
+class Candidate:
+    """One blob the segmenter found (module docstring)."""
+
+    x_px: float
+    y_px: float
+    x_mm: float
+    y_mm: float
+    z_mouse_mm: float
+    area_mm2: float
+    length_mm: float
+    width_mm: float
+    angle_rad: float
+    height_mean_mm: float
+    height_p90_mm: float
+    height_max_mm: float
+    dist_to_wall_mm: float
+    valid_fraction: float
+    mean_probability: float
+    max_probability: float
+    bbox_px: tuple[int, int, int, int]
+    box: tuple[int, int, int, int]
+    mask: np.ndarray
+    grid_to_raw: tuple[float, float, float, float]
+
+    @property
+    def elongation(self) -> float:
+        """``length_mm / width_mm``, the width at least 1 mm."""
+        return self.length_mm / max(self.width_mm, 1.0)
 
 
 @dataclass
@@ -336,3 +424,16 @@ class FrameResult:
     flip_channels: np.ndarray
     probability: float
     full_arena_pass: bool
+    candidate: Candidate | None = None
+    probability_crop: np.ndarray | None = None
+    max_probability: float = 0.0
+    filled: np.ndarray | None = None
+    filled_fraction: float = 0.0
+    valid_fraction: float = 0.0
+    axis_angle_rad: float = math.nan
+    drift_mm: float = 0.0
+    jump_mm: float = math.nan
+    n_blobs: int = 0
+    pixel_size_mm: float = 2.0
+    exterior_y: np.ndarray | None = None
+    exterior_x: np.ndarray | None = None
