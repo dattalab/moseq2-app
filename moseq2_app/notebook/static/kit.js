@@ -211,3 +211,73 @@ function problemPanel(problem, extraClass = "") {
       h("summary", {}, "Details for a bug report"),
       h("pre", { class: "m2-pre" }, problem.details)) : null);
 }
+
+// ---- A run followed live: when the page last heard from it, how long it has left, a list that keeps its place.
+
+// "Last updated" and the time the page last heard how a run stands (Python's `run.checked`), for the top of a
+// live table; nothing before the first.
+function lastUpdated(time) {
+  return time ? h("span", { class: "m2-updated" }, updatedText(time)) : null;
+}
+
+function updatedText(time) {
+  return `Last updated ${time}`;
+}
+
+// Repaint a GUI (`paint`) when its run changes, except when all that moved is when the page last heard from it:
+// then only the "Last updated" under `root` changes, so a setting being typed in or a list open is not rebuilt
+// every few seconds.
+function onRunChange(model, root, paint) {
+  const rest = () => { const { checked, ...others } = model.get("run"); return JSON.stringify(others); };
+  let before = rest();
+  model.on("change:run", () => {
+    const now = rest();
+    if (now !== before) {
+      before = now;
+      paint();
+      return;
+    }
+    const text = updatedText(model.get("run").checked);
+    root.querySelectorAll(".m2-updated").forEach((el) => { el.textContent = text; });
+  });
+}
+
+// How many seconds a counted run has left: the median of its last three steps' durations, times the steps still
+// to do; null until three steps are done. `item.step_times` holds [seconds, steps done] marks, the first when the
+// counting began (moseq2_common.report.mark_step); a mark several steps after the one before counts as that many
+// steps of equal length.
+function timeLeft(item) {
+  const marks = item && item.step_times;
+  if (!marks || item.total === null || item.total === undefined) return null;
+  const durations = [];
+  for (let i = 1; i < marks.length; i++) {
+    const steps = marks[i][1] - marks[i - 1][1];
+    for (let k = 0; k < Math.min(steps, 3); k++) durations.push((marks[i][0] - marks[i - 1][0]) / steps);
+  }
+  if (durations.length < 3) return null;
+  const last = durations.slice(-3).sort((a, b) => a - b);
+  return last[1] * Math.max(0, item.total - item.done);
+}
+
+// The time a counted run has left, in words: "About 3 min left", "About 1 h 20 min left", "Less than a minute
+// left", or "Estimating time left" until three steps are done.
+function timeLeftText(item) {
+  const left = timeLeft(item);
+  if (left === null) return "Estimating time left";
+  if (left < 60) return "Less than a minute left";
+  const minutes = Math.round(left / 60);
+  if (minutes < 60) return `About ${minutes} min left`;
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return rest ? `About ${hours} h ${rest} min left` : `About ${hours} h left`;
+}
+
+// A scroll box that keeps its place when the page rebuilds it: `const keep = scrollKeeper()` once per GUI, then
+// `keep(box)` on each new box as it is built; the new box opens where the one before was scrolled to.
+function scrollKeeper() {
+  let top = 0;
+  return (box) => {
+    box.addEventListener("scroll", () => { top = box.scrollTop; });
+    queueMicrotask(() => { box.scrollTop = top; });
+    return box;
+  };
+}

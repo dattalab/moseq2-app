@@ -6,8 +6,11 @@ job's id beside the recording's outputs (``extract-submitted.yaml``). Each job
 reports through a ``ProgressFileReporter`` into ``extract-progress.json``;
 ``cluster_runs`` reads those files and one ``squeue`` (then one ``sacct`` for the
 jobs gone from the queue) into each recording's state, falling back to the
-progress files where the cluster keeps no accounting. The Extract GUI polls while
-it shows a cluster run, Stop cancels the jobs (``stop``), ``moseq2 extract --wait``
+progress files where the cluster keeps no accounting, and into how far it has
+got: whether its batches have begun (a running job whose batches have not reads
+as initializing in the GUI) and when its latest batches were done. The Extract
+GUI polls while it shows a cluster run, saying when it last heard from the
+jobs, Stop cancels the jobs (``stop``), ``moseq2 extract --wait``
 follows them (``follow``), a GUI opened later picks them up again, and a rerun
 submits nothing for a recording whose job is queued or running.
 
@@ -216,7 +219,7 @@ def test_rows_show_waiting_running_done_from_the_queue_and_progress_files(tmp_pa
     _progress(project, TWO[0], job="1001", state="finished", done=5, total=5)
     fake_slurm.set("1002", state="RUNNING")
     widget.poll()
-    assert _states(widget) == {KEYS[0]: ("done", 5, 5), KEYS[1]: ("running", 0, None)}
+    assert _states(widget) == {KEYS[0]: ("done", 5, 5), KEYS[1]: ("starting", 0, None)}
     assert widget.run["state"] == "running"
 
     fake_slurm.set("1002", state="COMPLETED")
@@ -225,6 +228,81 @@ def test_rows_show_waiting_running_done_from_the_queue_and_progress_files(tmp_pa
     assert widget.run["state"] == "finished"
     assert widget.run["finished_at"]
     assert _states(widget) == {KEYS[0]: ("done", 5, 5), KEYS[1]: ("done", 4, 4)}
+
+
+def test_a_running_job_reads_initializing_until_its_batches_begin(tmp_path, raw_sessions, fake_slurm, monkeypatch):
+    import importlib
+
+    extract_gui = importlib.import_module("moseq2_app.notebook.extract")  # the module, not the function it exports
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, TWO[:1])
+    times = iter(f"9:41:{second:02d} am" for second in range(60))
+    monkeypatch.setattr(extract_gui, "checked_now", lambda: next(times))
+    widget = _open(project, monkeypatch)
+    widget.start()
+    widget.wait(120)
+    assert widget.run["checked"] == "9:41:00 am"
+
+    fake_slurm.set("1001", state="RUNNING")
+    widget.poll()
+    assert _states(widget) == {KEYS[0]: ("starting", 0, None)}, "running, with no progress file yet"
+
+    # the job has started and is finding the background and the arena
+    _progress(project, TWO[0], job="1001", stage="Estimating the background", counting=False, step_times=[])
+    widget.poll()
+    assert _states(widget) == {KEYS[0]: ("starting", 0, None)}
+
+    marks = [[1765800000.0, 0], [1765800021.5, 1], [1765800044.0, 2]]
+    _progress(project, TWO[0], job="1001", done=2, total=12, counting=True, step_times=marks)
+    widget.poll()
+    assert _states(widget) == {KEYS[0]: ("running", 2, 12)}
+    assert widget.run["items"][KEYS[0]]["step_times"] == marks
+    assert widget.run["checked"] == "9:41:03 am", "every poll says when the page heard from the jobs"
+
+
+def test_an_older_progress_file_keeps_the_batch_times_seen_before(tmp_path, raw_sessions, fake_slurm):
+    from moseq2_extract import project as extraction
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, TWO[:1])
+    _extract(project)
+    fake_slurm.set("1001", state="RUNNING")
+    marks = [[100.0, 2], [121.0, 3], [140.0, 4], [162.0, 5]]
+    _progress(project, TWO[0], job="1001", done=5, total=10, counting=True, step_times=marks)
+    runs = extraction.cluster_runs(project)
+    assert (runs[KEYS[0]].counting, runs[KEYS[0]].step_times) == (True, tuple(tuple(m) for m in marks))
+
+    _progress(project, TWO[0], job="1001", seconds_ago=30, counting=False, step_times=[])  # an older copy
+    again = extraction.cluster_runs(project, previous=runs)
+
+    assert (again[KEYS[0]].done, again[KEYS[0]].counting, again[KEYS[0]].step_times) == (
+        5, True, tuple(tuple(m) for m in marks))
+
+    # a file that holds something else as its batch times holds none
+    _progress(project, TWO[0], job="1001", done=6, total=10, counting=True, step_times="garbled")
+    assert extraction.cluster_runs(project, previous=again)[KEYS[0]].step_times == ()
+
+
+def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, raw_sessions, fake_slurm,
+                                                                     monkeypatch):
+    from moseq2_common.report import KEPT_STEP_TIMES, read_progress
+    from moseq2_extract import project as extraction
+
+    fake_slurm.hold()
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 10})
+    data = read_yaml(str(project.config_file))
+    data["computing"]["extract"].update(cluster_type="slurm")
+    write_config(data, str(project.config_file))
+    _extract(project)
+    monkeypatch.setenv("SLURM_JOB_ID", "1001")
+
+    extraction.run_job(_folder(project, TWO[0]) / "extract-job.yaml", reporter=CollectingReporter())
+
+    progress = read_progress(_folder(project, TWO[0]) / "extract-progress.json")
+    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, 6, 6)
+    assert [done for _, done in progress["step_times"]] == [3, 4, 5, 6][-KEPT_STEP_TIMES:]
+    stamps = [when for when, _ in progress["step_times"]]
+    assert stamps == sorted(stamps)
 
 
 def test_the_job_reports_through_the_same_reporter_interface(tmp_path, raw_sessions, fake_slurm, monkeypatch):

@@ -17,8 +17,18 @@ returns at once, running the step's work in a background thread
 (``moseq2_common.capture.in_background``) with a ``GuiReporter``, so the notebook
 stays usable while it runs. ``stop`` asks the work to stop at its next chunk;
 ``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
-``{"state", "where", "items", "finished_at"}``, ``state`` one of ``idle``,
-``running``, ``finished``, ``failed``, ``stopped``.
+``{"state", "where", "items", "checked", "finished_at"}``, ``state`` one of
+``idle``, ``running``, ``finished``, ``failed``, ``stopped``.
+
+Each of ``items`` is one row: ``{"state", "done", "total", "step_times",
+"problem"}``. A row is ``waiting`` until the work on its item begins
+(``moseq2_common.report.working_on``), ``starting`` until its bar begins, then
+``running``, counting its steps with the times of the latest
+(``step_times``, as a progress file keeps them, from which the page estimates
+the time left), and ``done``, ``failed`` or ``stopped``. ``checked`` is when
+the page last heard how the run going on stands (``checked_now``): every
+change to a row, and every time the page asks while it shows the run going on
+(``_checked``), so its "Last updated" moves while the run does.
 
 A step that runs on an earlier step (``moseq2_common.up_to_date``) keeps its
 button live while that step is out of date or running, rather than one that has
@@ -38,6 +48,7 @@ ahead.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 from collections.abc import Mapping, Sequence
@@ -54,9 +65,10 @@ from moseq2_common.bookkeeping import session_labels
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
 from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, Project, StepStatus
-from moseq2_common.report import reporting
+from moseq2_common.report import mark_step, reporting
 
-__all__ = ["GuiReporter", "RunningStep", "StepWidget", "problem_of", "session_labels", "static_text"]
+__all__ = ["GuiReporter", "RunningStep", "StepWidget", "checked_now", "problem_of", "session_labels",
+           "static_text"]
 
 #: The bug panel's title and text (W6); its traceback is folded under "Details for a bug report".
 BUG_TITLE = "Something unexpected went wrong"
@@ -68,6 +80,11 @@ def static_text(*names: str) -> str:
     """The files ``names`` of ``static/``, joined in order."""
     folder = resources.files("moseq2_app.notebook") / "static"
     return "\n".join((folder / name).read_text(encoding="utf-8") for name in names)
+
+
+def checked_now() -> str:
+    """The time now as a live table's "Last updated" shows it: ``2:05:09 pm``."""
+    return time_of_day(datetime.now(), seconds=True)
 
 
 def problem_of(error: BaseException, details: str = "") -> dict:
@@ -180,7 +197,7 @@ class _Row:
 
     def __init__(self, reporter: GuiReporter, key: str, total: int | None):
         self._reporter, self._key = reporter, key
-        reporter.update(key, state="running", done=0, total=total)
+        reporter.update(key, state="running", done=0, total=total, step_times=mark_step([], 0))
 
     def advance(self, n: int = 1) -> None:
         self._reporter.advance(self._key, n)
@@ -229,6 +246,23 @@ class GuiReporter:
 
     def stop_requested(self) -> bool:
         return self._widget._stopping.is_set()
+
+    @contextlib.contextmanager
+    def working_on(self, key: str):
+        """The run's work on its item ``key`` (``moseq2_common.report.working_on``): its row is ``starting`` until
+        its bar begins, and ``failed``, with the problem, or ``stopped`` when the work raises before then."""
+        if key not in self._keys:
+            yield
+            return
+        self.update(key, state="starting")
+        try:
+            yield
+        except StepStopped:
+            self._widget._update_item(key, {"state": "stopped"}, only_from="starting")
+            raise
+        except Exception as error:
+            self._widget._update_item(key, {"state": "failed", "problem": problem_of(error)}, only_from="starting")
+            raise
 
     def update(self, key: str, **values) -> None:
         self._widget._update_item(key, values)
@@ -363,7 +397,7 @@ class RunningStep(StepWidget):
             self._stopping.clear()
             self._finished.clear()
             keys = self._items()
-            self.run = {"state": "running", "where": self._where(settings),
+            self.run = {"state": "running", "where": self._where(settings), "checked": checked_now(),
                         "items": {key: {"state": "waiting", "done": 0, "total": None, "problem": {}} for key in keys}}
         reporter = GuiReporter(self, keys)
         self._thread = capture.in_background(lambda: self._work(settings, reporter), reporter=reporter,
@@ -403,16 +437,29 @@ class RunningStep(StepWidget):
         with self._lock:
             self.lines = [*self.lines[-(self.KEPT_LINES - 1):], {"kind": kind, "text": text}]
 
-    def _update_item(self, key: str, values: Mapping) -> None:
+    def _checked(self) -> None:
+        """Note that the page has just heard how the run going on stands (``run["checked"]``, module docstring)."""
+        with self._lock:
+            if self.run.get("state") == "running":
+                self.run = {**self.run, "checked": checked_now()}
+
+    def _update_item(self, key: str, values: Mapping, *, only_from: str | None = None) -> None:
+        """Update the row of ``key`` with ``values``; with ``only_from``, only while the row's state is that one."""
         with self._lock:
             items = {k: dict(v) for k, v in self.run.get("items", {}).items()}
             item = items.setdefault(key, {"state": "waiting", "done": 0, "total": None, "problem": {}})
+            if only_from is not None and item["state"] != only_from:
+                return
             item.update(values)
             if values.get("state") == "done" and item.get("total"):
                 item["done"] = item["total"]
-            self.run = {**self.run, "items": items}
+            run = {**self.run, "items": items}
+            if run.get("state") == "running":
+                run["checked"] = checked_now()
+            self.run = run
 
     def _advance_item(self, key: str, n: int) -> None:
         with self._lock:
             item = self.run.get("items", {}).get(key, {})
-            self._update_item(key, {"done": item.get("done", 0) + n})
+            done = item.get("done", 0) + n
+            self._update_item(key, {"done": done, "step_times": mark_step(item.get("step_times") or [], done)})
