@@ -35,9 +35,9 @@
   overflow: hidden;
   background: var(--m2-surface);
 }
-.m2.phase-extraction { --m2-phase: #00868c; --m2-phase-tint: rgba(0, 134, 140, 0.09); }
-.m2.phase-pca { --m2-phase: #a9912b; --m2-phase-tint: rgba(169, 145, 43, 0.09); }
-.m2.phase-modeling { --m2-phase: #c35775; --m2-phase-tint: rgba(195, 87, 117, 0.09); }
+.m2.phase-extraction { --m2-phase: #008d98; --m2-phase-tint: rgba(0, 141, 152, 0.09); }
+.m2.phase-pca { --m2-phase: #d96bcc; --m2-phase-tint: rgba(217, 107, 204, 0.09); }
+.m2.phase-modeling { --m2-phase: #2b97ff; --m2-phase-tint: rgba(43, 151, 255, 0.09); }
 .m2.phase-analysis { --m2-phase: #8168be; --m2-phase-tint: rgba(129, 104, 190, 0.09); }
 .m2 * { box-sizing: border-box; }
 
