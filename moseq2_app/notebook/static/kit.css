@@ -74,6 +74,13 @@
 .m2-detail-title { font-weight: 700; margin-bottom: 2px; }
 .m2-detail-fix { margin-top: 6px; font-size: 13.5px; }
 .m2-detail-fix b { font-weight: 600; }
+/* A problem keeps its line breaks, and ends with the list its message refers to, one item per line. */
+.m2-detail-title, .m2-detail-text, .m2-detail-fix { white-space: pre-line; }
+.m2-detail-list {
+  margin-top: 8px; max-height: 200px; overflow-y: auto; padding: 6px 12px; border-radius: 6px;
+  background: var(--m2-wash); font-size: 13px; line-height: 1.55;
+}
+.m2-detail-list > div { overflow-wrap: anywhere; }
 
 /* ---- Sections and rows: a settings page. ---------------------------------------------- */
 .m2-section { padding: 4px 18px 6px 18px; }
@@ -121,6 +128,7 @@
 .m2-count-text { font-weight: 600; font-size: 13.5px; }
 .m2-meter { height: 4px; border-radius: 2px; background: var(--m2-wash); overflow: hidden; }
 .m2-meter > span { display: block; height: 100%; background: var(--m2-navy); border-radius: 2px; }
+.m2-shown-text { font-size: 13px; color: var(--m2-soft); white-space: nowrap; }
 .m2-checklist { border: 1px solid var(--m2-rule); border-radius: 8px; max-height: 300px; overflow-y: auto; background: var(--m2-raised); }
 .m2-check {
   display: grid; grid-template-columns: 20px 1fr auto auto; align-items: center; gap: 12px;
@@ -365,9 +373,20 @@
 }
 .m2-detail.m2-in-row { grid-column: 1 / -1; margin: 6px 0 2px 0; }
 .m2-warnings { display: grid; gap: 6px; margin: 10px 0 2px 0; }
+.m2-warnings .m2-note { white-space: pre-line; }
 
 /* A run followed live: when the page last heard from it, at the right of the summary above its list; under a
    row's name, the item's own note on the left and the time it has left on the right, above its bar. */
 .m2-updated { margin-left: auto; align-self: center; font-size: 12.5px; color: var(--m2-soft); white-space: nowrap; }
 .m2-plan-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; margin-top: -2px; }
 .m2-plan-meta .m2-check-meta { margin-top: 0; }
+
+/* The Export button: a download arrow, then its label; a note beside it when there was nothing to export. */
+.m2-export-wrap { display: inline-flex; align-items: center; gap: 10px; }
+.m2-export { display: inline-flex; align-items: center; gap: 8px; }
+.m2-export::before {
+  content: ""; width: 14px; height: 14px; flex: 0 0 14px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.5v7.5M3.75 5.75L7 9l3.25-3.25M2 12.5h10' fill='none' stroke='%235279c1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center;
+}
+.m2-export:disabled::before { opacity: 0.5; }
+.m2-export-note { font-size: 12.5px; color: var(--m2-soft); }

@@ -50,7 +50,8 @@ function choiceControl(field, value, onChange) {
 }
 
 // Items to include or leave out: a filterable checklist, ticked means included.
-// `value` is the list of item ids left out.
+// `value` is the list of item ids left out. "Include all shown" and "Leave out all shown" act
+// on the items the filter shows, every item when there is no filter.
 const UI = {};  // per-control view state (filter text, scroll) that survives a repaint
 
 function checklistControl(field, value, onChange) {
@@ -58,18 +59,33 @@ function checklistControl(field, value, onChange) {
   const items = field.items;
   const wrap = h("div", {});
   const ui = UI[field.key] || (UI[field.key] = { filter: "", scroll: 0 });
+  const visible = () => items.filter((it) => it.label.toLowerCase().includes(ui.filter));
 
   const countText = h("span", { class: "m2-count-text" });
   const meterFill = h("span", {});
   const count = h("div", { class: "m2-count" }, countText, h("div", { class: "m2-meter" }, meterFill));
+  const shownText = h("span", { class: "m2-shown-text", "aria-live": "polite" });
   const list = h("div", { class: "m2-checklist", role: "group", "aria-label": field.label,
     onscroll: (e) => { ui.scroll = e.target.scrollTop; } });
+  const setShown = (included) => {
+    for (const it of visible()) if (included) off.delete(it.id); else off.add(it.id);
+    paint();
+    onChange([...off]);
+  };
+  const includeShown = h("button", { class: "m2-button quiet", type: "button", onclick: () => setShown(true) },
+    "Include all shown");
+  const leaveShown = h("button", { class: "m2-button quiet", type: "button", onclick: () => setShown(false) },
+    "Leave out all shown");
 
   function paint() {
+    const shownItems = visible();
     countText.textContent = `${items.length - off.size} of ${items.length} included`;
     meterFill.style.width = `${100 * (items.length - off.size) / items.length}%`;
-    list.replaceChildren(...items
-      .filter((it) => it.label.toLowerCase().includes(ui.filter))
+    shownText.textContent = shownItems.length === items.length
+      ? `All ${items.length} shown` : `${shownItems.length} of ${items.length} shown`;
+    includeShown.disabled = !shownItems.some((it) => off.has(it.id));
+    leaveShown.disabled = !shownItems.some((it) => !off.has(it.id));
+    list.replaceChildren(...shownItems
       .map((it) => {
         const included = !off.has(it.id);
         const box = h("input", { class: "m2-box", type: "checkbox", checked: included,
@@ -88,11 +104,9 @@ function checklistControl(field, value, onChange) {
   const search = h("input", { class: "m2-input", type: "search", placeholder: "Filter by name",
     value: ui.filter, "aria-label": `Filter ${field.label.toLowerCase()}`,
     oninput: (e) => { ui.filter = e.target.value.toLowerCase(); paint(); } });
-  const all = h("button", { class: "m2-button quiet", type: "button", disabled: off.size === 0,
-    onclick: () => { off.clear(); onChange([]); } }, "Include all");
 
   paint();
-  wrap.append(h("div", { class: "m2-checklist-bar" }, count, search, all), list);
+  wrap.append(h("div", { class: "m2-checklist-bar" }, count, search, shownText, includeShown, leaveShown), list);
   requestAnimationFrame(() => { list.scrollTop = ui.scroll; });
   return wrap;
 }
@@ -197,16 +211,19 @@ function footer({ changes, savedAt, onRevert, onSave, title }) {
       h("button", { class: "m2-button primary", type: "button", disabled: !dirty, onclick: onSave }, "Save")));
 }
 
-// A problem: what happened, the fix, and a help page. An expected problem has an amber edge; a bug
-// (kind "bug") a red one, with what a bug report needs folded underneath.
+// A problem: what happened, the fix, and a help page, then the list its message refers to (`items`),
+// one per line. Its text keeps its line breaks. An expected problem has an amber edge; a bug (kind
+// "bug") a red one, with what a bug report needs folded underneath.
 function problemPanel(problem, extraClass = "") {
   if (!problem || !problem.title) return null;
   const bug = problem.kind === "bug";
+  const items = problem.items || [];
   return h("div", { class: `m2-detail ${bug ? "crit" : "warn"} ${extraClass}`.trim(), role: "alert" },
     h("div", { class: "m2-detail-title" }, problem.title),
-    problem.text ? h("div", {}, problem.text) : null,
+    problem.text ? h("div", { class: "m2-detail-text" }, problem.text) : null,
     problem.fix ? h("div", { class: "m2-detail-fix" }, h("b", {}, "To fix it: "), problem.fix) : null,
     problem.help ? h("div", { class: "m2-detail-fix" }, docLink(problem.help)) : null,
+    items.length ? h("div", { class: "m2-detail-list" }, items.map((item) => h("div", {}, item))) : null,
     bug && problem.details ? h("details", { class: "m2-fold m2-bug" },
       h("summary", {}, "Details for a bug report"),
       h("pre", { class: "m2-pre" }, problem.details)) : null);
@@ -280,4 +297,60 @@ function scrollKeeper() {
     queueMicrotask(() => { box.scrollTop = top; });
     return box;
   };
+}
+
+// The step's Export button: the numbers behind everything the step shows, as spreadsheet files in
+// one zip, downloaded. Drawn only while the step has exports (`exportable`); a step's own script
+// places it, `exportButton(model)` in its paint. Pressing it asks Python for them (`{action:
+// "export", id}`); they arrive in pieces (`{export: id, name, part, parts}`, each with its bytes) and
+// download once the last has come. `missing` means there was nothing to export; `failed` that
+// zipping failed, which the problem panel explains.
+const EXPORTING = new WeakMap();  // per model: whether an export is on its way, and the button drawn now
+
+function exportButton(model) {
+  if (!model.get("exportable")) return null;
+  const state = EXPORTING.get(model) || { busy: false, note: "" };
+  EXPORTING.set(model, state);
+  state.button = h("button", { class: "m2-button m2-export", type: "button", disabled: state.busy,
+    title: "Download the numbers behind everything this step shows, as spreadsheet files (CSV) in one zip file.",
+    onclick: () => ask() }, state.busy ? "Preparing the export…" : "Export");
+  state.noteEl = h("span", { class: "m2-export-note" }, state.note);
+
+  function show() {
+    state.button.textContent = state.busy ? "Preparing the export…" : "Export";
+    state.button.disabled = state.busy;
+    state.noteEl.textContent = state.note;
+  }
+
+  function ask() {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const parts = [];
+    let received = 0;
+    const done = (note) => {
+      model.off("msg:custom", onMessage);
+      Object.assign(state, { busy: false, note });
+      show();
+    };
+    function onMessage(msg, buffers) {
+      if (!msg || msg.export !== id) return;
+      if (msg.missing) { done("Nothing to export yet."); return; }
+      if (msg.failed) { done(""); return; }
+      parts[msg.part] = buffers[0];
+      received += 1;
+      if (received < msg.parts) return;
+      const url = URL.createObjectURL(new Blob(parts, { type: "application/zip" }));
+      const link = h("a", { href: url, download: msg.name, style: "display: none" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      done("");
+    }
+    Object.assign(state, { busy: true, note: "" });
+    show();
+    model.on("msg:custom", onMessage);
+    model.send({ action: "export", id });
+  }
+
+  return h("span", { class: "m2-export-wrap" }, state.button, state.noteEl);
 }

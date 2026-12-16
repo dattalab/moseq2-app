@@ -95,4 +95,8 @@ path = "moseq2_app/__init__.py"
 # pytest.ini carries xfail_strict, --strict-markers and the default
 # deselection of the network tests. Without it the suite shipped in the
 # sdist runs under different rules than the one the project runs.
-source-includes = ["tests", "pytest.ini"]
+source-includes = ["tests", "pytest.ini", "jupyter-config"]
+# Enables moseq2_app.notebook._saving in every Jupyter server started from the
+# environment, so a saved notebook keeps each step GUI's sentence, not the
+# widget, and a reopened one shows no "model not found" error.
+wheel-data = { data = [{ path = "jupyter-config/etc/jupyter/**/*.json", relative-to = "jupyter-config" }] }
