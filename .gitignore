@@ -5,6 +5,8 @@
 *.json
 # the Jupyter config the wheel installs (pyproject.toml's wheel-data)
 !jupyter-config/**/*.json
+# the head and tail network's calibration, shipped with the extraction's weights
+!packages/moseq2-extract/moseq2_extract/depth/weights/*.json
 
 *.dat
 
