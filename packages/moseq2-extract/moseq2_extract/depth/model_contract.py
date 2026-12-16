@@ -40,7 +40,9 @@ Normalization: heights over ``max(H_med, FLIP_HEIGHT_FLOOR_MM) * FLIP_HEIGHT_GAI
 ``FLIP_MASK_THRESHOLD``; wall ``clip(1 - d_wall / (max(L_med, FLIP_LENGTH_FLOOR_MM) * FLIP_LENGTH_GAIN),
 *FLIP_WALL_RANGE)``; the floor channel kept only where the wall channel is at most
 ``FLIP_FLOOR_MASK_WALL`` or the silhouette is set. One output, a logit, antisymmetric: rotating the
-crop by 180 degrees negates it.
+crop by 180 degrees negates it. Its calibration file (``stage3_hmm_calibration.json``) holds the
+heading model's constants for this network; its ``vel_weight`` must be 0, since the heading model has
+no velocity term.
 """
 
 from __future__ import annotations
@@ -115,6 +117,7 @@ FLIP_CALIBRATION = {
     "out_size": FLIP_OUT_SIZE,
     "mask_floor_arena": True,
     "antisym": True,
+    "vel_weight": 0.0,
 }
 
 #: Each network's input: (channels, height, width), None where the network accepts any size.
