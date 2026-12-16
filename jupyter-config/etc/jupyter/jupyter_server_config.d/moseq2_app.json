@@ -1,0 +1,7 @@
+{
+  "ServerApp": {
+    "jpserver_extensions": {
+      "moseq2_app.notebook._saving": true
+    }
+  }
+}

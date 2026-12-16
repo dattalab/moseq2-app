@@ -3,6 +3,8 @@
 *.avi
 
 *.json
+# the Jupyter config the wheel installs (pyproject.toml's wheel-data)
+!jupyter-config/**/*.json
 
 *.dat
 
