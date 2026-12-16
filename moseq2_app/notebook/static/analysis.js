@@ -270,7 +270,8 @@ function computed(status, parts, run) {
       ? h("div", { class: "m2-status-line", style: "display: flex; align-items: center; gap: 10px" },
         h("span", { class: "m2-spinner", "aria-hidden": "true", style: SPINNER }),
         `Analyzing on ${run.where}: ${done} of ${Object.keys(items).length} parts done. You can keep using the notebook.`)
-      : h("div", { class: "m2-status-line" }, h("span", { class: `m2-symbol-inline ${s.cls}` }, s.symbol), status.text),
+      : h("div", { class: "m2-status-line" }, h("span", { class: `m2-symbol-inline ${s.cls}` }, s.symbol),
+        ...messageParts(status.text)),
     run.state === "stopped" ? h("div", { class: "m2-status-note" }, `Stopped at ${run.finished_at}. The parts done are kept.`) : null,
     parts.length ? h("div", { class: "m2-joblist" }, parts.map((p) => partRow(p, running ? items[p.key] : null))) : null);
 }
@@ -279,7 +280,7 @@ function runWarnings(run, lines) {
   if (run.state !== "running" && run.state !== "finished") return null;
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
-  return h("div", { class: "m2-warnings", style: "padding: 0 18px" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+  return h("div", { class: "m2-warnings", style: "padding: 0 18px" }, seen.map((t) => noteChip(t, true)));
 }
 
 // ---- the tests behind the asterisks
@@ -569,6 +570,14 @@ function transitionMaps(t, v, tips) {
 
 // The tree of how often the syllables were placed together, with the cut that makes the groups, over the matrix of
 // how often each pair was, the groups outlined.
+// The syllables left out of the groups (Claude's draft): one or two in the sentence, more listed under it.
+function leftOutLead(leftOut) {
+  const n = leftOut.length;
+  const which = n > INLINE_UP_TO ? `The ${n} syllables listed below are`
+    : `${n === 1 ? "Syllable" : "Syllables"} ${inSentence(leftOut)} ${n === 1 ? "is" : "are"}`;
+  return withList(`${which} left out of the groups, with no bout long enough to compare.`, leftOut);
+}
+
 function alikeCharts(a, v, tips) {
   const leaves = a.leaves, n = Math.max(leaves.length, 1), names = v.names;
   const W = 760, L = 48, R = 8, T = 12, PH = 170;
@@ -637,7 +646,7 @@ function alikeCharts(a, v, tips) {
     matrix,
     scaleLegend("100%", "How often each pair was placed together; each group is outlined."),
     a.left_out && a.left_out.length
-      ? h("div", { class: "m2-section-lead" }, `Left out of the groups, with no bout long enough to compare: ${a.left_out.join(", ")}.`)
+      ? h("div", { class: "m2-section-lead" }, messageBlock(leftOutLead(a.left_out)))
       : null);
 }
 

@@ -12,7 +12,7 @@ from functools import partial
 from cytoolz import valmap, itemmap
 from collections import OrderedDict, defaultdict
 from jax_moseq.utils import check_for_nans
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.report import checkpoint, current, progress
 
 #: The progress bar of a fit's rounds, as the command line shows it (W31).
@@ -41,7 +41,8 @@ class FitNaNError(ExpectedError):
     """A round of fitting left some of the model's parameters not numbers (NaN), so the fit stopped (W39).
 
     ``round`` is the round that did it, ``total`` the rounds the fit was to run, ``parameter`` what went NaN in
-    words, and ``log`` where the fit's output is, for a report.
+    words (one, or a list of them: more than two are listed last, one per line), and ``log`` where the fit's output
+    is, for a report.
     """
 
     def __init__(self, round, total, parameter, log=None):
@@ -49,18 +50,20 @@ class FitNaNError(ExpectedError):
         self.total = total
         self.parameter = parameter
         self.log = log
+        names = [parameter] if isinstance(parameter, str) else list(parameter)
         where = log or "this command's output"
         report = f"If it stops at the same round, please report it at {ISSUES} with the fit's log, {where}."
         # The fixes' second halves are Claude's drafts, for John: leaving a recording out puts Train PCA, and
         # Scores and changepoints after it, out of date, and Fit model waits for both.
         super().__init__(
-            f"The fit stopped at round {round} of {total}: the model's {parameter} stopped being numbers (NaN). "
-            "The model from before is kept.",
+            f"The fit stopped at round {round} of {total}: the model's "
+            f"{in_sentence(names, below='parameters listed below')} stopped being numbers (NaN). The model from "
+            "before is kept.",
             fix="run Extraction diagnostics and leave out any recording it flags, then run Train PCA and Scores "
                 f"and changepoints again before fitting again. {report}",
             command_line_fix="run `moseq2 check-extractions` and leave out any recording it flags (`moseq2 setup "
                              "--exclude RECORDING`), then run `moseq2 train-pca` and `moseq2 "
-                             f"scores-and-changepoints` again before `moseq2 fit-model`. {report}")
+                             f"scores-and-changepoints` again before `moseq2 fit-model`. {report}", items=names)
 
     def with_log(self, log):
         """The same error, naming ``log`` as the fit's log."""
@@ -86,7 +89,7 @@ def check_model_for_nans(model, sweep, num_iter):
     if not any_nans:
         return
     names = list(dict.fromkeys(_parameter(path) for path, _ in nan_info))
-    raise FitNaNError(sweep, num_iter, " and ".join(names) if len(names) < 3 else ", ".join(names))
+    raise FitNaNError(sweep, num_iter, names)
 
 
 def median_syllable_frames(model):

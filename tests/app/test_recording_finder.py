@@ -226,7 +226,8 @@ def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys)
         assert f"No recordings found under {root}." in out
         assert f"Searched {root} and its folders down to 5 levels below it, following symlinked folders." in out
         assert "IR videos (ir.dat, ir.avi), the NI-DAQ stream (nidaq.dat) and flipped movies" in out
-        assert "A recording is a file ending in .dat, .mkv, .avi or .tar.gz" in out
+        assert "A recording is a file ending in one of the 4 extensions listed below, one per session folder." in out
+        assert "\n  .dat\n  .mkv\n  .avi\n  .tar.gz" in out
 
 
 def test_a_recording_of_a_type_not_asked_for_is_named(callers, tmp_path, capsys):
@@ -238,4 +239,7 @@ def test_a_recording_of_a_type_not_asked_for_is_named(callers, tmp_path, capsys)
 
     assert callers["extraction"](root, exts=("avi", "dat", "tar.gz")) == []
     out = capsys.readouterr().err
-    assert f"{mkv.parent}: holds recording.mkv, but this search looks only for .avi, .dat, .tar.gz" in out
+    assert (f"{mkv.parent}: holds recording.mkv, but this search doesn't look for files ending that way; add the "
+            "extension to the ones searched to include it") in out
+    assert "A recording is a file ending in one of the 3 extensions listed below" in out
+    assert "\n  .avi\n  .dat\n  .tar.gz" in out

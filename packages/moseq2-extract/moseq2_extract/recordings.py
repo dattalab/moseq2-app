@@ -33,6 +33,7 @@ from os.path import abspath, exists, isdir, join, realpath
 from pathlib import Path, PurePosixPath
 
 from moseq2_common.bookkeeping import SESSION_FILE, load, resolve_path
+from moseq2_common.errors import in_sentence, with_list
 from moseq2_common.project import Project, session_key
 
 #: The recording types the pipeline reads, in the order one is preferred over
@@ -85,13 +86,6 @@ def _preference(name):
     return ("depth" not in name.lower(), order, name)
 
 
-def _join_words(items, last="or"):
-    items = list(items)
-    if len(items) <= 1:
-        return "".join(items)
-    return f"{', '.join(items[:-1])} {last} {items[-1]}"
-
-
 @dataclass
 class RecordingSearch:
     """What ``find_recordings`` found under ``root``, and what it passed over.
@@ -102,7 +96,8 @@ class RecordingSearch:
     max_depth (int): how many folders below ``root`` the search went.
     recordings (list): paths of the recordings found, sorted.
     without_metadata (list): session folders holding a found recording but no metadata.json.
-    passed_over (list): (folder, reason) for each folder left out, in the order met.
+    passed_over (list): (folder, reason) for each folder left out, in the order met; a reason naming more than
+        two files ends with them, one per line (``moseq2_common.errors.with_list``).
     extracted (list): (recording, its extraction file) for each recording left out as already extracted.
     too_deep (list): folders whose subfolders lie deeper than ``max_depth`` and were not searched.
     """
@@ -178,11 +173,12 @@ class RecordingSearch:
                 f"Searched {self.root} and its folders down to {self.max_depth} levels below it, "
                 "following symlinked folders."
             )
-        lines.append(
-            f"A recording is a file ending in {_join_words(self.extensions)}, one per session folder. "
-            "IR videos (ir.dat, ir.avi), the NI-DAQ stream (nidaq.dat) and flipped movies "
-            "(*_flipped.*) are not recordings."
-        )
+        extensions = list(self.extensions)
+        ending = (" or ".join(extensions) if len(extensions) <= 2
+                  else f"one of the {len(extensions)} extensions listed below")
+        lines.append(with_list(
+            f"A recording is a file ending in {ending}, one per session folder. IR videos (ir.dat, ir.avi), the "
+            "NI-DAQ stream (nidaq.dat) and flipped movies (*_flipped.*) are not recordings.", extensions))
 
         passed_over = list(self.passed_over)
         passed_over += [
@@ -194,7 +190,7 @@ class RecordingSearch:
         ]
         if passed_over:
             lines.append("Folders passed over:")
-            lines += [f"  {folder}: {reason}" for folder, reason in passed_over]
+            lines += [f"  {folder}: {reason}".replace("\n", "\n  ") for folder, reason in passed_over]
         if extracted_line and not all_extracted:
             lines.append(extracted_line)
         if self.too_deep:
@@ -281,13 +277,15 @@ def find_recordings(
                 search.passed_over.append(
                     (
                         folder,
-                        f"holds {', '.join(other_types)}, but this search looks only for {', '.join(extensions)}; "
-                        "add the extension to the ones searched to include it",
+                        with_list(f"holds {in_sentence(other_types, below='the {n} files listed below')}, but "
+                                  "this search doesn't look for files ending that way; add the extension to the ones "
+                                  "searched to include it", other_types),
                     )
                 )
             elif wanted:
                 search.passed_over.append(
-                    (folder, f"holds only {', '.join(wanted)}, which are not depth recordings")
+                    (folder, with_list(f"holds only {in_sentence(wanted, below='the {n} files listed below')}, "
+                                       "which are not depth recordings", wanted))
                 )
             continue
 
@@ -296,10 +294,12 @@ def find_recordings(
             search.passed_over.append(
                 (
                     folder,
-                    f"holds more than one recording; took {plain[0]} and left out {', '.join(plain[1:])} "
-                    "(a session folder holds one recording: one with \"depth\" in its name is taken first, "
-                    "then .dat, .mkv, .avi in that order). If a file left out is a different recording, "
-                    "move it into a folder of its own",
+                    with_list(
+                        f"holds more than one recording; took {plain[0]} and left out "
+                        f"{in_sentence(plain[1:], below='the {n} listed below')} (a session folder holds one "
+                        "recording: one with \"depth\" in its name is taken first, then .dat, .mkv, .avi in that "
+                        "order). If a file left out is a different recording, move it into a folder of its own",
+                        plain[1:]),
                 )
             )
 

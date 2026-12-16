@@ -57,7 +57,15 @@ function runWarnings(run, lines) {
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
   return h("div", { class: "m2-warnings", style: "padding: 0 18px" },
-    seen.map((t) => h("span", { class: "m2-note warn", style: "white-space: pre-line" }, t)));
+    seen.map((t) => noteChip(t, true)));
+}
+
+// The syllables of a group with no crowd movie (Claude's draft): one or two in the sentence, more listed under it.
+function noMovieNote(without) {
+  const n = without.length;
+  const which = n === 1 ? `syllable ${without[0]}` : n > INLINE_UP_TO ? `the ${n} syllables listed below`
+    : `syllables ${inSentence(without)}`;
+  return withList(`No crowd movie for ${which}: no bout of ${n === 1 ? "it" : "theirs"} suits a movie.`, without);
 }
 
 // A group's title and what it holds (Claude's drafts).
@@ -269,9 +277,8 @@ function render({ model, el }) {
         h("span", { style: "font-weight: 700; font-size: 15px" }, groupTitle(group)),
         h("span", { class: "m2-check-meta" }, groupMeta(group))),
       slot,
-      without.length ? h("div", { class: "m2-check-meta", style: "margin: 0 0 6px 0; white-space: normal" },
-        // Claude's draft
-        `No crowd movie for syllable${without.length === 1 ? "" : "s"} ${without.join(", ")}: no bout of ${without.length === 1 ? "it" : "theirs"} suits a movie.`) : null,
+      without.length ? h("div", { class: "m2-check-meta", style: "margin: 0 0 6px 0" },
+        messageBlock(noMovieNote(without))) : null,
       h("div", { class: "m2-plan", style: "max-height: none; overflow: visible" },
         h("div", { class: "m2-syll-row m2-plan-head", style: COLUMNS },
           ["Syllable", "Name", "Usage", "Median duration", "Speed", "Height"].map((t) => h("span", { style: "white-space: nowrap" }, t))),
@@ -309,7 +316,7 @@ function render({ model, el }) {
           class: i === 0 ? "m2-button primary" : "m2-button", type: "button",
           onclick: () => model.send({ action: c.action }) }, c.label)))) : null,
       page.added_text ? h("div", { style: "margin: 0 0 10px 0" },
-        h("span", { class: "m2-note", style: "white-space: pre-line" }, page.added_text)) : null,
+        noteChip(page.added_text)) : null,
       page.groups.length ? cutRow(page) : null,
       groups.map((g) => groupBlock(g, bySyllable))));
     fillNames();
@@ -339,7 +346,7 @@ function render({ model, el }) {
     }
     foot.replaceChildren(h("div", { class: "m2-footer" },
       status.behind
-        ? h("div", { class: "m2-footer-text" }, h("div", { class: "m2-note warn", style: "margin: 0" }, status.behind))
+        ? h("div", { class: "m2-footer-text" }, h("div", { class: "m2-note warn", style: "margin: 0" }, messageBlock(status.behind)))
         : h("div", { class: "m2-footer-text m2-saved" }, "Computing runs in the background, so you can keep using the notebook."),
       h("div", { class: "m2-buttons" },
         h("button", { class: "m2-button primary", type: "button", disabled: status.state === "running",

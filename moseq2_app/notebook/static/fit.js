@@ -24,7 +24,7 @@ function targetControl(field, value, onChange) {
   return h("div", {},
     segmentedControl(field, own ? "own" : "median", choose),
     own ? h("div", { style: "margin-top: 8px" }, numberControl({ ...field, hint: null }, value, onChange)) : null,
-    field.hint ? h("div", {}, h("span", { class: "m2-note" }, field.hint)) : null);
+    field.hint ? h("div", {}, noteChip(field.hint)) : null);
 }
 CONTROLS.target = targetControl;
 
@@ -72,7 +72,7 @@ function runWarnings(run, lines) {
   if (run.state !== "running" && run.state !== "finished") return null;
   const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
   if (!seen.length) return null;
-  return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
+  return h("div", { class: "m2-warnings" }, seen.map((t) => noteChip(t, true)));
 }
 
 // The lead sentence: how many syllables make up 99% of the times syllables occur (Analysis's count), and how

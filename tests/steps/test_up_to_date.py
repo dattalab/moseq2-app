@@ -579,9 +579,10 @@ def test_a_question_asked_and_refused_refreshes_no_other_page(fitted, tmp_path, 
 # ------------------------------------------------------------------------------- how a reason names things
 
 
-def test_a_long_list_of_recordings_names_the_first_three_and_every_one_is_all_of_them(many, tmp_path):
-    """Past five recordings a reason names the first three and how many more; every recording it could name is all
-    of them. The recordings are named by folder, as the GUIs name them."""
+def test_a_long_list_of_recordings_ends_the_line_and_every_one_is_all_of_them(many, tmp_path):
+    """Past two recordings a reason refers to the list its status line ends with, every one of them, one per line
+    (walkthrough note N11); every recording it could name is all of them. The recordings are named by folder, as
+    the GUIs name them."""
     from moseq2_app.status import gui_labels, step_status
     from moseq2_common.project import Project
 
@@ -590,8 +591,9 @@ def test_a_long_list_of_recordings_names_the_first_three_and_every_one_is_all_of
     keys = [key for key, *_ in MANY]
 
     set_exclude(project, keys[:6])
-    assert step_status(project, "train-pca", label=gui_labels(project)).text == (
-        "Out of date: the PCA includes rec00, rec01, rec02 and 3 more, which Setup now leaves out.")
+    assert step_status(project, "train-pca", label=gui_labels(project)).text.splitlines() == [
+        "Out of date: the PCA includes the 6 recordings listed below, which Setup now leaves out.",
+        *(f"  {label}" for label in ("rec00", "rec01", "rec02", "rec03", "rec04", "rec05"))]
 
     set_exclude(project, [])
     for key, where, *_ in MANY:

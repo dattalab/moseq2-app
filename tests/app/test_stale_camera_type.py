@@ -37,6 +37,8 @@ AZURE = {"bg_roi_weights": [10, 0.1, 1], "pixel_format": "gray16be", "movie_dtyp
 KINECT = {"bg_roi_weights": [1, 0.1, 1], "pixel_format": "gray16le", "movie_dtype": "<u2"}
 
 AZURE_FILTERS = {"gaussfilter_space": [2.25, 1.5], "tailfilter_size": [13, 13]}
+#: The Azure settings the line about an .mkv recording lists after its fix, one per line.
+AZURE_LIST = "config.yaml.\n  bg_roi_weights [10, 0.1, 1]\n  pixel_format gray16be\n  movie_dtype >u2\n"
 
 
 def camera_settings(config):
@@ -102,12 +104,13 @@ def test_the_arena_tool_gives_a_new_mkv_the_azure_settings_and_says_why(tmp_path
     entry = run_arena_cell(tmp_path)
 
     assert camera_settings(entry) == AZURE
-    assert camera_lines(capsys.readouterr().err) == [
+    err = capsys.readouterr().err
+    assert camera_lines(err) == [
         f"{recording} is an .mkv recording, which only Azure Kinect and Orbbec Femto cameras "
-        f"write, but config.yaml says camera_type: {camera_type} (the Kinect v2). Used the Azure "
-        "settings for it: bg_roi_weights [10, 0.1, 1], pixel_format gray16be, movie_dtype >u2. "
-        "Set camera_type: azure in config.yaml."
+        f"write, but config.yaml says camera_type: {camera_type} (the Kinect v2). Used the 3 Azure "
+        "settings listed below for it. To fix it: set camera_type: azure in config.yaml."
     ]
+    assert AZURE_LIST in err
 
 
 def test_the_arena_tool_with_auto_gives_an_mkv_the_azure_settings_quietly(tmp_path, capsys):
@@ -166,10 +169,10 @@ def test_extract_gives_an_mkv_the_azure_settings(tmp_path, detected, camera_type
     if line:
         assert camera_lines(result.stderr) == [
             f"{recording} is an .mkv recording, which only Azure Kinect and Orbbec Femto cameras "
-            "write, but config.yaml says camera_type: k2 (the Kinect v2). Used the Azure "
-            "settings for it: bg_roi_weights [10, 0.1, 1], pixel_format gray16be, movie_dtype >u2. "
-            "Set camera_type: azure in config.yaml."
+            "write, but config.yaml says camera_type: k2 (the Kinect v2). Used the 3 Azure "
+            "settings listed below for it. To fix it: set camera_type: azure in config.yaml."
         ]
+        assert AZURE_LIST in result.stderr
     else:
         assert camera_lines(result.output) == []
 

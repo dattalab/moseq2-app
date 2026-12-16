@@ -170,11 +170,11 @@ def test_standalone_extract_names_an_expected_failure_its_fix_and_the_summary(tm
         "a/depth.avi: the depth video in a/depth.avi is broken\n"
         "To fix it: record the session again.\n"
         "Extracted 1 of 2 recordings; 1 failed.\n"
+        "Fix the problem each error names, then extract the recordings that failed again with "
+        "`moseq2 standalone extract`.\n"
         "Failed:\n"
         "  a/depth.avi\n"
-        "    BrokenRecording: the depth video in a/depth.avi is broken\n"
-        "Fix the problem each error names, then extract the recordings that failed again with "
-        "`moseq2 standalone extract`.\n")
+        "    BrokenRecording: the depth video in a/depth.avi is broken\n")
 
 
 def test_standalone_extract_reports_a_failure_that_looks_like_a_bug(tmp_path, monkeypatch):

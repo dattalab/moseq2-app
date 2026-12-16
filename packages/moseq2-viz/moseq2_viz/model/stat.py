@@ -2,6 +2,8 @@
 Functions for statistical tests for analyzing model results.
 """
 import warnings
+
+from moseq2_common.errors import in_sentence, with_list
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -614,8 +616,9 @@ def _check_groups(df, *groups):
     present = set(df.group.unique())
     for group in groups:
         if group not in present:
-            names = ", ".join(sorted(map(str, present)))
-            raise ValueError(f"Group '{group}' is not in the data. Its groups are: {names}.")
+            names = sorted(map(str, present))
+            raise ValueError(with_list(f"Group '{group}' is not in the data. Its groups are {in_sentence(names)}.",
+                                       names))
 
 
 MannwhitneyuResult = namedtuple("MannwhitneyuResult", ("statistic", "pvalue"))

@@ -348,8 +348,9 @@ def _frame_size(shape):
 
 
 def _frame_size_rows(shapes):
+    """One line per session, its frame size, UUID and file lined up in columns, for the list a message ends with."""
     width = max(len(_frame_size(shape)) for shape, _, _ in shapes)
-    return '\n'.join(f'  {_frame_size(shape):<{width}}  {uuid}  {h5}' for shape, uuid, h5 in sorted(shapes))
+    return [f'{_frame_size(shape):<{width}}  {uuid}  {h5}' for shape, uuid, h5 in sorted(shapes)]
 
 
 #: Where an extraction's crop_size comes from, as the frame-size messages say it.
@@ -409,10 +410,10 @@ def check_frame_shapes(h5s, dicts, h5_path='/frames'):
 
     raise FrameSizeError(
         f'The extracted sessions do not all have the same frame size, so they cannot go into '
-        f'one PCA. Each session\'s frame size in pixels ({h5_path}), UUID and file:\n'
-        f'{_frame_size_rows(shapes)}\n'
-        f'Frames of different sizes come from extracting with different crop_size settings.',
+        f'one PCA. Frames of different sizes come from extracting with different crop_size settings. Each '
+        f'session\'s frame size in pixels ({h5_path}), UUID and file are listed below.',
         fix=f'extract every session again with one crop_size ({CROP_SIZE_SOURCES}), then run PCA again.',
+        items=_frame_size_rows(shapes), table=True,
     )
 
 
@@ -441,11 +442,12 @@ def check_frames_match_pca(h5s, dicts, components, pca_file, h5_path='/frames'):
         f'The PCA in {pca_file} was trained on frames of {trained}, and '
         f'{len(wrong)} session{"s" if len(wrong) != 1 else ""} '
         f'{"have" if len(wrong) != 1 else "has"} frames of another size, so '
-        f'{"they" if len(wrong) != 1 else "it"} cannot be scored with it. Each such session\'s '
-        f'frame size in pixels ({h5_path}), UUID and file:\n{_frame_size_rows(wrong)}\n'
-        f'Frames of different sizes come from extracting with different crop_size settings.',
+        f'{"they" if len(wrong) != 1 else "it"} cannot be scored with it. Frames of different sizes come from '
+        f'extracting with different crop_size settings. Each such session\'s frame size in pixels ({h5_path}), '
+        f'UUID and file are listed below.',
         fix=f'apply a PCA trained on extractions made with the same crop_size as these sessions, or extract these '
             f'sessions again with the crop_size the PCA was trained on ({CROP_SIZE_SOURCES}).',
+        items=_frame_size_rows(wrong), table=True,
     )
 
 

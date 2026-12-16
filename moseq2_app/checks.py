@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 
+from moseq2_common.errors import in_sentence, listed_last
+
 __all__ = ["PARTS", "Check", "installation_checks"]
 
 #: MoSeq2's parts, as they are installed.
@@ -48,6 +50,9 @@ class Check:
     fix: str | None = None
     #: The help page that explains more.
     help: str | None = None
+    #: The list its text ends with, after the fix, one per line (``moseq2_common.errors``); empty when there are
+    #: two or fewer, which the title names.
+    items: tuple = ()
 
 
 def _version(part: str) -> str | None:
@@ -64,9 +69,10 @@ def _moseq2() -> Check:
         (number,) = found
         return Check("moseq2", "good", "MoSeq2", number, f"MoSeq2 {number}",
                      "All of MoSeq2's parts are installed and at the same version.")
-    parts = ", ".join(f"{part} {number}" if number else f"{part} not installed" for part, number in versions.items())
-    return Check("moseq2", "critical", "MoSeq2", "parts differ", f"MoSeq2's parts are at different versions ({parts}).",
-                 "", fix=UPGRADE, help=SETUP_HELP)
+    parts = [f"{part} {number}" if number else f"{part} not installed" for part, number in versions.items()]
+    return Check("moseq2", "critical", "MoSeq2", "parts differ",
+                 f"MoSeq2's parts are at different versions ({in_sentence(parts, below='the {n} listed below')}).",
+                 "", fix=UPGRADE, help=SETUP_HELP, items=tuple(listed_last(parts)))
 
 
 def installation_checks() -> list[Check]:

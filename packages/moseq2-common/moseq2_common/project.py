@@ -75,7 +75,7 @@ from pathlib import Path, PurePath
 from typing import ClassVar
 
 from moseq2_common.clock import time_of_day
-from moseq2_common.errors import ExpectedError, StepRunning
+from moseq2_common.errors import INLINE_UP_TO, LIST_INDENT, ExpectedError, StepRunning, in_sentence, with_list
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = ["CONFIG_NAME", "SESSION_CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
@@ -299,7 +299,8 @@ def exclude_note(keys: Iterable[str]) -> str:
     """The line a step prints when it leaves out the sessions ``keys``, which ``exclude`` lists (Setup's recording
     list)."""
     keys = list(keys)
-    return f"Leaving out the {len(keys)} sessions unticked in Setup's recording list: {', '.join(keys)}."
+    return with_list(f"Leaving out {in_sentence(keys, below='the {n} sessions listed below')}, unticked in Setup's "
+                     "recording list.", keys)
 
 
 def check_session_names(project: Project, sessions: Iterable[str] | None = None) -> list[str]:
@@ -357,7 +358,7 @@ def settings_files(project: Project, *, session_config: bool = True) -> list[Pat
 
 #: W60: a step's note when the step it runs on is out of date, or running, beside its button in the GUI and first in
 #: its question (Claude's drafts, for John). ``why`` is every reason that step is out of date, each said once at its
-#: root (``moseq2_common.up_to_date.Reason``).
+#: root (``moseq2_common.up_to_date.Reason``); the lists they name end the message (``OutOfDateEarlier.items``).
 EARLIER_NOTE = "{earlier} is out of date: {why}."
 EARLIER_RUNNING = "{earlier} is running now."
 EARLIER_QUEUED = "{earlier} is waiting in the cluster's queue."
@@ -389,6 +390,9 @@ class OutOfDateEarlier:
     #: Why ``earlier`` is out of date: each reason said once at its root ("Train PCA was trained again since the
     #: scores were computed (2:05 pm)"), joined; empty while it runs.
     why: str = ""
+    #: The lines a message saying ``why`` ends with: every list its reasons name ("the 4 recordings listed
+    #: below"), one item per line (``moseq2_common.errors.several_lists``); none when they name none.
+    items: tuple[str, ...] = ()
     #: Whether ``earlier`` is running now, with its results from before in place.
     running: bool = False
     #: Whether what runs of ``earlier`` is a job still waiting in the cluster's queue.
@@ -431,10 +435,14 @@ class OutOfDateEarlier:
             return GO_AHEAD_MEANS_RUNNING.format(step=self.step_name, earlier=self.waiting_for_name)
         return GO_AHEAD_MEANS.format(step=self.step_name, earlier=self.earlier_name)
 
+    def ending(self, text: str) -> str:
+        """``text``, a message that says ``note``, then the lists ``note`` names (``items``), one item per line."""
+        return "\n".join([text, *(f"{LIST_INDENT}{item}" for item in self.items)])
+
     @property
     def did_not_run(self) -> str:
-        """The status line of the step told not to go ahead."""
-        return DID_NOT_RUN.format(step=self.step_name, note=self.note)
+        """The status line of the step told not to go ahead, its lists last."""
+        return self.ending(DID_NOT_RUN.format(step=self.step_name, note=self.note))
 
 
 @dataclass(frozen=True)
@@ -494,10 +502,11 @@ class ChoiceNeeded(DecisionNeeded):
         self.choices = dict(choices)
         self.what = what
         self.step = step
-        numbered = ", ".join(f"{index} {label}" for index, label in enumerate(self.choices))
-        super().__init__(
-            f"{step} needs a choice of {what}: {numbered}. Call it again with selection= the number of the one "
-            "to use.")
+        numbered = [f"{index} {label}" for index, label in enumerate(self.choices)]
+        said = (" or ".join(numbered) if len(numbered) <= INLINE_UP_TO
+                else in_sentence(numbered, below="one of the {n} listed below"))
+        super().__init__(with_list(f"{step} needs a choice of {what}: {said}. Call it again with selection= the "
+                                   "number of the one to use.", numbered))
 
 
 class EarlierOutOfDate(DecisionNeeded):
@@ -511,10 +520,10 @@ class EarlierOutOfDate(DecisionNeeded):
 
     def __init__(self, found: OutOfDateEarlier):
         self.found = found
-        super().__init__(
+        super().__init__(found.ending(
             f"{found.note} {found.step_name} goes ahead only when told to. Call it again with "
             f"even_if_out_of_date=True to go ahead with what {found.earlier_name} made before, or "
-            "even_if_out_of_date=False to do nothing.")
+            "even_if_out_of_date=False to do nothing."))
 
 
 def earlier_out_of_date(project: Project, step: str) -> OutOfDateEarlier | None:

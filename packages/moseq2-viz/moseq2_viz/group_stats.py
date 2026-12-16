@@ -39,6 +39,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from moseq2_common.errors import in_sentence, with_list
+
 __all__ = ["CORRECTIONS", "POINTS", "POST_HOCS", "SPREADS", "STARS", "TESTS", "TestResult", "benjamini_hochberg",
            "check_choices", "compare", "correct", "describe", "dunn", "estimate", "holm", "omnibus", "pairwise",
            "post_hocs", "stars", "test_name"]
@@ -142,7 +144,7 @@ def check_choices(point: str, spread: str, test: str, post_hoc: str, correction:
                                  (test, TESTS, "significance test"), (post_hoc, POST_HOCS, "post-hoc test"),
                                  (correction, CORRECTIONS, "correction")):
         if value not in allowed:
-            return f"There is no {what} {value!r}; the {what}s are {', '.join(allowed)}."
+            return with_list(f"There is no {what} {value!r}; the {what}s are {in_sentence(allowed)}.", list(allowed))
     if spread == "sem" and point != "mean":
         return "The standard error is the standard error of the mean, so it goes with the mean, not the median."
     if k > 2 and post_hoc not in post_hocs(test, k):

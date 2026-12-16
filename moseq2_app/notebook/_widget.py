@@ -125,8 +125,9 @@ def no_project(folder: Path) -> ExpectedError:
 
 
 def _question(found: OutOfDateEarlier) -> dict:
-    """"Go ahead anyway?" as the page shows it: what is out of date, and what going ahead means."""
-    return {"title": found.note, "text": found.means}
+    """"Go ahead anyway?" as the page shows it: what is out of date, and what going ahead means, then the lists
+    that names (``messageParts`` in ``static/kit.js`` shows them one per line)."""
+    return {"title": found.note, "text": found.ending(found.means)}
 
 
 class StepWidget(anywidget.AnyWidget):
@@ -410,7 +411,7 @@ class RunningStep(StepWidget):
         if found.earlier is None:
             self._asking = None
             return shown
-        shown["behind"] = found.earlier.note
+        shown["behind"] = found.earlier.ending(found.earlier.note)
         if self._asking is not None:
             shown["question"] = _question(found.earlier)
         return shown
@@ -418,7 +419,8 @@ class RunningStep(StepWidget):
     def _ask(self, found: OutOfDateEarlier, settings: Mapping) -> None:
         """Open "go ahead anyway?" for the step before, ``found``, to start with ``settings`` once answered."""
         self._asking = dict(settings)
-        self.status = {**self.status, "blocked": False, "behind": found.note, "question": _question(found)}
+        self.status = {**self.status, "blocked": False, "behind": found.ending(found.note),
+                       "question": _question(found)}
 
     def _close_question(self) -> dict | None:
         """Close "go ahead anyway?"; the settings it would have started with, None when it was not open."""

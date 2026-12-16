@@ -53,6 +53,7 @@ from moseq2_app.notebook._widget import RunningStep, checked_now, problem_of, se
 from moseq2_common import capture
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
+from moseq2_common.errors import in_sentence, with_list
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_common.project import Project
 
@@ -66,10 +67,6 @@ MORE_SETTINGS = ("crop_size", "max_height", "use_tracking_model")
 OWN_VALUES_HINT = "Some recordings have their own values"
 
 
-def _listed(held) -> str:
-    return ", ".join(f"{label} ({value})" for label, value in held)
-
-
 def own_value_note(held) -> str:
     """The note beside a setting that the recordings ``held`` ((label, value shown) pairs) keep their own value
     for."""
@@ -77,9 +74,10 @@ def own_value_note(held) -> str:
         (label, value), = held
         return (f"{label} keeps its own value, {value}, set in the Arena tool, so this setting doesn't change it. "
                 "To have it follow this setting, give it the same value in the Arena tool and save.")
-    return (f"{len(held)} recordings keep their own value, set in the Arena tool, so this setting doesn't change "
-            f"them: {_listed(held)}. To have one follow this setting, give it the same value in the Arena tool and "
-            "save.")
+    listed = [f"{label} ({value})" for label, value in held]
+    return with_list(f"{in_sentence(listed, below='The {n} recordings listed below')} keep their own value, set in "
+                     "the Arena tool, so this setting doesn't change them. To have one follow this setting, give it "
+                     "the same value in the Arena tool and save.", listed)
 
 
 def unused_crop_note(held) -> str:
@@ -89,8 +87,10 @@ def unused_crop_note(held) -> str:
         (label, value), = held
         return (f"{label} holds its own crop size, {value}, which isn't used: every recording is cropped to this "
                 "setting. Open it in the Arena tool and save to clear it.")
-    return (f"{len(held)} recordings hold their own crop size, which isn't used, since every recording is cropped "
-            f"to this setting: {_listed(held)}. Open each in the Arena tool and save to clear it.")
+    listed = [f"{label} ({value})" for label, value in held]
+    return with_list(f"{in_sentence(listed, below='The {n} recordings listed below')} hold their own crop size, "
+                     "which isn't used, since every recording is cropped to this setting. Open each in the Arena "
+                     "tool and save to clear it.", listed)
 
 
 def _shown(field: Mapping, value) -> str:

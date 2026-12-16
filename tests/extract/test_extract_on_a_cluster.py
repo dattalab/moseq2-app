@@ -558,7 +558,7 @@ def test_stop_cancels_the_recorded_jobs(tmp_path, raw_sessions, fake_slurm, monk
     assert _run(["extract"], project.folder).exit_code == 0
     result = _run(["extract", "--stop"], project.folder)
     assert result.exit_code == 0, result.output
-    assert "Cancelled 2 cluster jobs (1003, 1004)." in result.stderr
+    assert "Cancelled 2 cluster jobs (1003 and 1004)." in result.stderr
     assert fake_slurm.calls("scancel")[-1] == ["1003", "1004"]
 
 

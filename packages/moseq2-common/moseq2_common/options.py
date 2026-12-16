@@ -61,7 +61,7 @@ from click.core import ParameterSource
 from ruamel.yaml import YAMLError
 
 from moseq2_common import report
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import INLINE_UP_TO, ExpectedError, in_sentence, listed_last, several_lists, with_list
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = [
@@ -100,6 +100,7 @@ __all__ = [
     "setting_named",
     "to_gui",
     "typed_exclude",
+    "unknown_names",
     "with_control",
 ]
 
@@ -319,10 +320,8 @@ class Options:
                 values[name] = value
         undeclared = sorted(set(explicit or {}) - set(fields))
         if undeclared:
-            raise TypeError(
-                f"{cls.__name__} has no option {', '.join(map(repr, undeclared))}. "
-                f"Its options are: {', '.join(fields)}. Pass only these names."
-            )
+            raise unknown_names(cls.__name__, undeclared, known=fields, noun="option",
+                                end="Pass only these names.")
         values.update(explicit or {})
         return cls(**values)
 
@@ -354,6 +353,28 @@ class Options:
         write_config(data, str(temporary))
         os.replace(temporary, path)
         return path
+
+
+#: What ``unknown_names`` says (Claude's drafts, for John): the names ``owner`` doesn't have, then the ones it has.
+NO_SUCH_NAME = "{owner} has no {noun} {names}."
+NONE_OF_THESE = "{owner} has none of the {n} {noun}s listed below."
+ITS_NAMES = "Its {noun}s are {names}."
+
+
+def unknown_names(owner: str, unknown: Sequence[str], *, known: Sequence[str] = (), noun: str = "setting",
+                  end: str = "") -> TypeError:
+    """The error for names ``owner`` (a step, an options class) doesn't have, passed to a Python function: each
+    named with ``repr``, then the names it has when ``known`` is given, then ``end``. More than two of either are
+    the lists the message ends with, one per line (``moseq2_common.errors``)."""
+    unknown, known = [repr(name) for name in unknown], [str(name) for name in known]
+    head = (NO_SUCH_NAME.format(owner=owner, noun=noun if len(unknown) == 1 else f"{noun}s", names=in_sentence(unknown))
+            if len(unknown) <= INLINE_UP_TO
+            else NONE_OF_THESE.format(owner=owner, n=len(unknown), noun=noun))
+    parts = [(head, (listed_last(unknown),))]
+    if known:
+        parts.append((ITS_NAMES.format(noun=noun, names=in_sentence(known)), (listed_last(known),)))
+    texts, lines = several_lists(parts)
+    return TypeError(with_list(" ".join([*texts, *([end] if end else [])]), lines))
 
 
 def setting_fields(cls: type[Options]) -> tuple[str, ...]:
@@ -429,10 +450,6 @@ def _stray_keys(data: Mapping) -> list[str]:
     return [key for key in data if key not in SECTIONS and key not in TOP_LEVEL_KEYS]
 
 
-def _ticked(keys) -> str:
-    return ", ".join(f"`{key}`" for key in keys)
-
-
 def _switch_message(config_file, section: str, key: str, field: dataclasses.Field) -> str:
     flags = [flag for flag in _spec(field)["flags"] for flag in flag.split("/") if flag.startswith("--")]
     flag = flags[0] if flags else f"--{key.replace('_', '-')}"
@@ -472,18 +489,18 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
             closest = _closest(key, settings_names - {"camera_type"})
             unknown.append(f"`{key}`" + (f" (did you mean `{closest}`?)" if closest else ""))
     if unknown:
-        messages.insert(0, (
+        messages.insert(0, with_list(
             f"{config_file} has settings in its `{section}` section that no {section} step reads, so they "
-            f"are ignored: {', '.join(unknown)}. Correct or delete those lines to silence this message."
-        ))
+            f"are ignored: {in_sentence(unknown)}. Correct or delete those lines to silence this message.", unknown))
     return ignored, messages
 
 
 def _stray_message(config_file, stray: list[str]) -> str:
-    return (f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
-            f"they are ignored: {_ticked(stray)}. The top level holds only camera_type, groups and exclude; "
-            "move each of those lines into the section of its stage (extract, pca, model or analysis), "
-            "or delete it, to silence this message.")
+    ticked = [f"`{key}`" for key in stray]
+    return with_list(f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
+                     f"they are ignored: {in_sentence(ticked)}. The top level holds only camera_type, groups and "
+                     "exclude; move each of those lines into the section of its stage (extract, pca, model or "
+                     "analysis), or delete it, to silence this message.", ticked)
 
 
 #: The messages about settings each running step's reporter has shown: a step that reads one section for
@@ -891,9 +908,10 @@ def typed_exclude(ctx: click.Context) -> list[str] | None:
     keys = list(ctx.params.get("exclude") or ())
     if ctx.params.get("no_exclude"):
         if keys:
-            raise click.UsageError(
-                f"Both --no-exclude and --exclude ({', '.join(keys)}) were given. --exclude names the sessions to "
-                "leave out of this run, and --no-exclude leaves none out: pick one.", ctx=ctx)
+            raise click.UsageError(with_list(
+                f"Both --no-exclude and --exclude ({in_sentence(keys, below='for the {n} sessions listed below')}) "
+                "were given. --exclude names the sessions to leave out of this run, and --no-exclude leaves none "
+                "out: pick one.", keys), ctx=ctx)
         return []
     return keys or None
 
@@ -1176,7 +1194,7 @@ def save_settings(project, cls: type[Options], values: Mapping) -> None:
     declared = {f.name for f in dataclasses.fields(cls)}
     undeclared = sorted(set(values) - declared)
     if undeclared:
-        raise TypeError(f"{cls.__name__} has no setting {', '.join(map(repr, undeclared))}.")
+        raise unknown_names(cls.__name__, undeclared)
     saved = {name: _yaml_value(value) for name, value in values.items() if name in setting_fields(cls)}
     if not saved:
         return

@@ -89,12 +89,12 @@ def test_the_batch_ends_with_a_summary_of_its_failures(project, monkeypatch):
     failed = recording(project, FAILS)
     assert reporter.statuses[-1] == (
         "Extracted 2 of 3 recordings; 1 failed (1 already extracted and skipped).\n"
+        "Fix the problem each error names, then run the extraction again with `moseq2 extract` (or the "
+        "notebook's Extract step): the recordings extracted already are left as they are.\n"
         "Failed:\n"
         f"  {failed}\n"
         f"    ValueError: the depth video in {failed} is broken\n"
-        "    second line\n"
-        "Fix the problem each error names, then run the extraction again with `moseq2 extract` (or the "
-        "notebook's Extract step): the recordings extracted already are left as they are."
+        "    second line"
     )
     assert list(run.failed) == [key(FAILS)]
     assert sorted(run.extracted) == [key(name) for name in SESSIONS if name not in (FAILS, UP_TO_DATE)]

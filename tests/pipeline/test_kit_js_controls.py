@@ -1,11 +1,13 @@
-"""The page side of two shared controls in ``static/kit.js``, run under Node.js.
+"""The page side of shared controls in ``static/kit.js``, run under Node.js.
 
 Setup's recording list (``checklistControl``): "Include all shown" and "Leave
 out all shown" act on the recordings the filter shows, every recording when
 there is no filter, and the bar says how many are shown. The Export button
 (``exportButton``): drawn only while the step has exports, it asks Python for
 them, joins the pieces that come back in order, downloads them as one file under
-the name Python gave, and says when there was nothing to export.
+the name Python gave, and says when there was nothing to export. A message
+that ends with a list, written as Python's ``with_list`` writes it, shows its
+text and then the list in a box, one item per line (walkthrough note N11).
 
 The tests run ``kit.js`` under Node.js when it is installed and are skipped
 when it is not. A small stand-in for the page (``FAKE_PAGE``) gives ``kit.js``
@@ -174,3 +176,28 @@ def test_the_export_button_downloads_the_pieces_joined_in_order(tmp_path):
     assert seen["missing"] == {"button": "Export", "enabled": True, "note": "Nothing to export yet."}
     assert seen["failed"] == {"button": "Export", "enabled": True, "note": ""}, "the problem panel says why"
     assert seen["listening"] == seen["listeningAtEnd"] == 0, "each press stops listening once answered"
+
+
+def test_a_message_shows_its_text_then_its_list_in_a_box(tmp_path):
+    seen = _node(tmp_path, r"""
+const parts = (n) => ({ cls: n.className, text: n.byClass("m2-message")[0].children[0].textContent,
+  list: n.byClass("m2-detail-list").map((box) => box.children.map((c) => [c.className, c.textContent])) });
+console.log(JSON.stringify({
+  inSentence: [inSentence(["a"]), inSentence(["a", "b"]), inSentence(["a", "b", "c"], "the {n} sessions listed below")],
+  withList: [withList("Left out: a and b.", ["a", "b"]), withList("Left out: the 3 listed below.", ["a", "b", "c"])],
+  one: parts(noteChip("Out of date: the 3 recordings listed below were extracted again.\n  a\n  b\n  c", true)),
+  several: parts(noteChip("Out of date: x.\n  First list:\n    a\n    b\n    c\n  Second list:\n    d\n    e\n    f")),
+  none: parts(noteChip("Up to date.")),
+}));
+""")
+
+    assert seen["inSentence"] == ["a", "a and b", "the 3 sessions listed below"]
+    assert seen["withList"] == ["Left out: a and b.", "Left out: the 3 listed below.\n  a\n  b\n  c"]
+    assert seen["one"] == {"cls": "m2-note warn",
+                           "text": "Out of date: the 3 recordings listed below were extracted again.",
+                           "list": [[["", "a"], ["", "b"], ["", "c"]]]}
+    under = "m2-list-under"
+    assert seen["several"] == {"cls": "m2-note", "text": "Out of date: x.",
+                               "list": [[["", "First list:"], [under, "a"], [under, "b"], [under, "c"],
+                                         ["", "Second list:"], [under, "d"], [under, "e"], [under, "f"]]]}
+    assert seen["none"] == {"cls": "m2-note", "text": "Up to date.", "list": []}

@@ -31,5 +31,5 @@ def test_a_group_the_table_does_not_have_is_named_in_the_error(test_type):
     """'Amph' where the table says 'amph': every test stops and lists the groups there are."""
     df = table({"amph": [0.10, 0.12, 0.14], "saline": [0.30, 0.31, 0.32]})
 
-    with pytest.raises(ValueError, match=r"^Group 'Amph' is not in the data\. Its groups are: amph, saline\.$"):
+    with pytest.raises(ValueError, match=r"^Group 'Amph' is not in the data\. Its groups are amph and saline\.$"):
         run_pairwise_stats(df, "saline", "Amph", test_type=test_type, max_syllable=2)

@@ -22,6 +22,7 @@ from sklearn.cluster import KMeans
 from typing import Iterator, Any, Dict
 from cytoolz.curried import get
 from os.path import join, basename, dirname
+from moseq2_common.errors import LIST_INDENT, in_sentence, with_list
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import InputError
 from moseq2_common.syllables import BY, RENUMBERED, original_numbers, renumbered
@@ -744,9 +745,10 @@ def report_group_changes(model, index, name=None) -> dict:
     current = index_groups(index)
     changes = group_changes(model, {uuid: group for uuid, (_, group) in current.items()})
     if changes:
-        listed = ', '.join(f'{current[uuid][0]} ({then} then, {now} now)' for uuid, (then, now) in changes.items())
-        print(f'{len(changes)} sessions are in a different group now than when {model_path} was fit: {listed}. '
-              'The analysis uses the groups in config.yaml.')
+        listed = [f'{current[uuid][0]} ({then} then, {now} now)' for uuid, (then, now) in changes.items()]
+        said = in_sentence(listed, below='The {n} sessions listed below')
+        print(with_list(f'{said} {"is" if len(listed) == 1 else "are"} in a different group now than when '
+                        f'{model_path} was fit. The analysis uses the groups in config.yaml.', listed))
     return changes
 
 
@@ -946,22 +948,21 @@ def _check_labels_match_scores(mdl, labels, scores_idx, pca_path, index=None):
         else:
             continue
         name = names.get(uuid)
-        problems.append(f'  {uuid}{f" ({name})" if name else ""}: {problem}')
+        problems.append(f'{uuid}{f" ({name})" if name else ""}: {problem}')
     if not problems:
         return
 
     fitted_on = mdl.get('pc_score_path')
     fitted_on = (f'The model records that it was fit on the PCA scores in {fitted_on} '
-                 '(the path as it was when the model was fit).\n') if fitted_on else ''
-    raise ValueError(
+                 '(the path as it was when the model was fit). ') if fitted_on else ''
+    raise ValueError('\n'.join([
         f'The model\'s syllable labels do not line up with the PCA scores in {pca_path} '
-        f'for {len(problems)} of the {len(labels)} sessions the model labels:\n'
-        + '\n'.join(problems) + '\n'
+        f'for {len(problems)} of the {len(labels)} sessions the model labels, listed below. '
         + fitted_on
         + 'Likely cause: the model was fit on PCA scores from a different run, for example PCA was run '
         'again after the model was fit. Compute the PCA scores again with the components the model was fit '
-        'on, or fit the model again on these PCA scores.'
-    )
+        'on, or fit the model again on these PCA scores.',
+        *(f'{LIST_INDENT}{problem}' for problem in problems)]))
 
 
 def prepare_model_dataframe(model_path, pca_path, index=None):

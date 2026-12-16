@@ -33,6 +33,7 @@ from pathlib import Path
 
 from ruamel.yaml import YAMLError
 
+from moseq2_common.errors import in_sentence, with_list
 from moseq2_common.options import ConfigFileError, arena_fields, read_settings
 from moseq2_common.project import find_project, is_job_file, session_key
 from moseq2_common.report import current
@@ -109,10 +110,11 @@ def arena_settings(entry, key="", path="", *, quiet=False):
     entry = entry or {}
     other = [setting for setting in entry if setting not in ARENA_TOOL_SETTINGS and setting not in PROJECT_WIDE]
     if other and not quiet:
-        names = ", ".join(f"`{setting}`" for setting in other)
-        current().status(f"{path}'s entry for {key} sets {names}, which the arena tool does not set, so extraction "
-              "ignores them and takes them from config.yaml's extract section. Delete those lines from the "
-              "entry to silence this message.")
+        names = [f"`{setting}`" for setting in other]
+        current().status(with_list(
+            f"{path}'s entry for {key} sets {in_sentence(names, below='the {n} settings listed below')}, which the "
+            "arena tool does not set, so extraction ignores them and takes them from config.yaml's extract section. "
+            "Delete those lines from the entry to silence this message.", names))
     return {setting: value for setting, value in entry.items() if setting in ARENA_TOOL_SETTINGS}
 
 

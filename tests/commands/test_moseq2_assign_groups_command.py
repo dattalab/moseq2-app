@@ -51,7 +51,10 @@ def test_no_arguments_lists_each_recordings_group(project):
         "amphetamine_example_2/depth.avi  default",
         "saline_example_1/depth.avi       sal",
         "saline_example_2/depth.avi       sal",
-        "4 recordings in 3 groups: amph 1, default 1, sal 2.",
+        "4 recordings in the 3 groups listed below.",
+        "  amph: 1",
+        "  default: 1",
+        "  sal: 2",
     ]
     assert project.config_file.read_bytes() == before
 
@@ -134,10 +137,11 @@ def test_an_unknown_recording_names_the_known_ones(project):
     result = _run(["assign-groups", "saline_example_9/depth.avi", "sal"], project.folder)
 
     assert result.exit_code == 1
-    known = ", ".join(key(name) for name in ("amphetamine_example_1", "amphetamine_example_2", "saline_example_1",
-                                             "saline_example_2", "saline_example_3"))
-    assert result.stderr == (f"Error: saline_example_9/depth.avi is not a recording in this project. Its recordings "
-                             f"are: {known}.\n")
+    known = [key(name) for name in ("amphetamine_example_1", "amphetamine_example_2", "saline_example_1",
+                                    "saline_example_2", "saline_example_3")]
+    assert result.stderr.splitlines() == [
+        "Error: saline_example_9/depth.avi is not a recording in this project. Its recordings are the 5 listed below.",
+        *(f"  {name}" for name in known)]
     assert project.config_file.read_bytes() == before
 
 

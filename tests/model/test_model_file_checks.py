@@ -18,7 +18,9 @@ import pytest
 
 from model_projects import write_scores
 
-ACCEPTED = ".p, .pkl, .z, .mat, .h5"
+#: The extensions a model file may end in, listed last in the error, one per line (walkthrough note N11).
+ACCEPTED = "one of the 5 extensions listed below. Run again with a path that ends in one of them, for example " \
+    "model.p.\n  .p\n  .pkl\n  .z\n  .mat\n  .h5"
 
 
 @pytest.fixture
@@ -83,5 +85,6 @@ def test_apply_model_checks_its_output_file_the_same_way(tmp_path, scores):
     model = tmp_path / "model.p"
     model.write_bytes(b"a model, unread: the output is checked first")
     dest = tmp_path / "applied.txt"
-    with pytest.raises(ValueError, match=r"has '\.txt'.*\.p, \.pkl, \.z, \.mat, \.h5"):
+    listed = r"\n  \.p\n  \.pkl\n  \.z\n  \.mat\n  \.h5$"
+    with pytest.raises(ValueError, match=r"has '\.txt'.* the 5 extensions listed below\..*" + listed):
         steps.apply_model(model, scores, dest, ApplyOptions())

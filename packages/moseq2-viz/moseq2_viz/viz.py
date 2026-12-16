@@ -15,6 +15,7 @@ from os.path import dirname
 import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
 import moseq2_common.frames
+from moseq2_common.errors import in_sentence, listed_last, several_lists, with_list
 from moseq2_viz.model.util import sort_syllables_by_stat, sort_syllables_by_stat_difference
 
 
@@ -55,7 +56,11 @@ def _validate_and_order_syll_stats_params(complete_df, stat='usage', ordering='s
     if isinstance(groups, (list, tuple, np.ndarray)):
         diff = set(groups) - set(unique_groups)
         if len(diff) > 0:
-            warnings.warn(f'Invalid group(s) entered: {", ".join(diff)}. Using all groups: {", ".join(unique_groups)}.')
+            invalid, every = sorted(map(str, diff)), [str(group) for group in unique_groups]
+            texts, lines = several_lists([
+                (f'Invalid group(s) entered: {in_sentence(invalid)}.', (listed_last(invalid),)),
+                (f'Using all groups: {in_sentence(every)}.', (listed_last(every),))])
+            warnings.warn(with_list(' '.join(texts), lines))
             groups = unique_groups
 
     if stat.lower() not in complete_df.columns:

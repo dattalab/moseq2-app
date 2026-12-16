@@ -12,6 +12,7 @@ from sklearn.decomposition import PCA
 from sklearn.pipeline import make_pipeline
 from sklearn.ensemble import RandomForestClassifier
 from moseq2_common.bookkeeping import load, resolve_path, session_h5
+from moseq2_common.errors import with_list
 from moseq2_common.frames import CleaningOptions, cleaning_arguments, odd_kernel
 from moseq2_common.options import read_settings
 from moseq2_common.records import atomic_output, partial_name, read_record
@@ -114,10 +115,12 @@ def _check_extraction(name, h5, cleaning, sources, recording):
               if _plain(value) != _plain(getattr(cleaning, setting))]
     if not differ:
         return
-    listed = "; ".join(f"{setting} {_show(then)} at extraction, {_show(now)} now" for setting, then, now in differ)
-    print(f"{name} ({h5}) was extracted with cleaning settings other than the ones it has now, from {sources}: "
-          f"{listed}. Training cleans its frames with the settings it has now. If those are the settings you "
-          f"extract with, re-extract {recording or name} so its frames are cleaned as the classifier will see them.")
+    listed = [f"{setting} {_show(then)} at extraction, {_show(now)} now" for setting, then, now in differ]
+    said = "; ".join(listed) if len(listed) <= 2 else f"the {len(listed)} listed below"
+    print(with_list(f"{name} ({h5}) was extracted with cleaning settings other than the ones it has now, from "
+                    f"{sources}: {said}. Training cleans its frames with the settings it has now. If those are the "
+                    f"settings you extract with, re-extract {recording or name} so its frames are cleaned as the "
+                    "classifier will see them.", listed))
 
 
 def session_cleaning(data_index_path: str, config_file: str | None) -> dict:

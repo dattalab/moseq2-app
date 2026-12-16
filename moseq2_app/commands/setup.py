@@ -20,6 +20,7 @@ from pathlib import Path
 import click
 
 from moseq2_app.cli import common_options, run_step, settings_flags, typed_settings
+from moseq2_common.errors import in_sentence, with_list
 from moseq2_common.options import described_argument
 from moseq2_extract.options import ANIMALS, ProjectOptions
 
@@ -30,11 +31,12 @@ def _left_out_line(found: int, left_out: list[str]) -> str:
     """The line saying how many recordings were found and which are left out."""
     if not left_out:
         return f"Recordings: {found} found, all included."
-    return f"Recordings: {found} found, {len(left_out)} left out ({', '.join(left_out)})."
+    return with_list(f"Recordings: {found} found, {len(left_out)} left out ({in_sentence(left_out)}).", left_out)
 
 
 def check_lines(reporter, checks) -> None:
-    """Report each installation check: a line per check, then each problem's explanation and fix as a warning."""
+    """Report each installation check: a line per check, then each problem's explanation and fix as a warning, its
+    list last."""
     for check in checks:
         reporter.status(f"{check.label}: {check.value}")
     for check in checks:
@@ -43,9 +45,7 @@ def check_lines(reporter, checks) -> None:
         text = check.title if check.title.endswith((".", "!", "?")) else f"{check.title}."
         if check.explanation:
             text = f"{text} {check.explanation}"
-        if check.fix:
-            text = f"{text} To fix it: {check.fix}"
-        reporter.warning(text)
+        reporter.warning(with_list(text, check.items, fix=check.fix))
 
 
 #: The project settings ``moseq2 setup`` takes, in the order its "Saved" line names them.
@@ -90,7 +90,8 @@ def setup(ctx, include, quiet, debug, **_):
             reporter.status(f"Started a project in {folder}; its settings are in config.yaml.")
         elif settings:
             names = [name for name in SETTINGS if name in settings]
-            reporter.status(f"Saved {', '.join(names)} in {project.config_file}.")
+            reporter.status(with_list(f"Saved {in_sentence(names, below='the {n} settings listed below')} in "
+                                      f"{project.config_file}.", names))
         found = [info.key for info in extraction.recordings_info(project)]
         reporter.status(_left_out_line(len(found), [key for key in read_exclude(project) if key in found]))
         reporter.status(extraction.head_tail_line(project))

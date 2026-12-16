@@ -48,6 +48,8 @@ from functools import partial
 
 import numpy as np
 
+from moseq2_common.errors import in_sentence, with_list
+
 na = np.newaxis
 
 #: The floating-point type every array a fit hands jax-moseq has.
@@ -591,11 +593,12 @@ class JaxARHMM(object):
         try:
             return pi[self._group_codes.index(group_id)]
         except ValueError:
-            warnings.warn(
+            groups = [str(code) for code in self._group_codes]
+            warnings.warn(with_list(
                 "The model was fitted with each group's own transitions, and has none for group {!r}, so "
                 "recordings in it are labelled with group {!r}'s. Give them one of the groups the model was "
                 "fitted with ({}) to label them with that group's."
-                .format(group_id, self._group_codes[0], ", ".join(map(str, self._group_codes)))
+                .format(group_id, self._group_codes[0], in_sentence(groups, below="the {n} listed below")), groups)
             )
             return pi[0]
 

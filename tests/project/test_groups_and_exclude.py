@@ -151,8 +151,8 @@ def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, tran
 
     statuses, _ = analyze_transitions(project, monkeypatch)
 
-    assert statuses.count(f"1 sessions are in a different group now than when {model} was fit: {moved} (saline "
-                          "then, amphetamine now). The analysis uses the groups in config.yaml.") == 1
+    assert statuses.count(f"{moved} (saline then, amphetamine now) is in a different group now than when {model} "
+                          "was fit. The analysis uses the groups in config.yaml.") == 1
     # the transition graph groups the sessions as config.yaml does now
     assert sorted(transition_groups[0]) == ["amphetamine", "amphetamine", "amphetamine", "saline"]
 
@@ -174,7 +174,7 @@ def test_an_excluded_session_is_left_out_and_named(project):
 
     left_out = SESSIONS[3][0]
     write_config(project, groups=dict(GROUPS), exclude=[left_out])
-    note = f"Leaving out the 1 sessions unticked in Setup's recording list: {left_out}."
+    note = f"Leaving out {left_out}, unticked in Setup's recording list."
 
     reporter = CollectingReporter()
     fit(project, reporter)

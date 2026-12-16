@@ -135,7 +135,7 @@ from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning
 from moseq2_common.exports import Table, write_exports
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
-    setting_fields, setting_named
+    setting_fields, setting_named, unknown_names
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
     lock_holder, settings_files, step_lock
 from moseq2_common.records import Record, read_record
@@ -347,7 +347,7 @@ def _resolve(project: Project, cls: type[Options], typed: Mapping):
 def _check_typed(typed: Mapping, classes: Sequence[type[Options]], step: str) -> None:
     unknown = sorted(set(typed) - set().union(*(_names(cls) for cls in classes)))
     if unknown:
-        raise TypeError(f"{step} has no setting {', '.join(map(repr, unknown))}.")
+        raise unknown_names(step, unknown)
 
 
 def _save(project: Project, classes: Sequence[type[Options]], typed: Mapping) -> None:

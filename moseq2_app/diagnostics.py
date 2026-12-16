@@ -76,7 +76,7 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 
 from moseq2_common.bookkeeping import SESSION_FILE, load, relative_path, resolve_path, sessions_folder
-from moseq2_common.errors import ExpectedError, in_sentence
+from moseq2_common.errors import ExpectedError, in_sentence, with_list
 from moseq2_common.project import Project, read_exclude, step_lock
 from moseq2_common.report import Reporter, reporting
 
@@ -423,12 +423,13 @@ def _comparison(project: Project, walk, opts, extracted: Mapping[str, Path]):
         added = [key for key in extracted if key not in recordings]
         gone = [key for key in recordings if key not in extracted]
         if added:
-            found.append(Reason("added", ("added", tuple(added)),
-                                NOT_COMPARED.format(names=named([walk.label(key) for key in added],
-                                                                len(extracted))), STEP))
+            names, listed = named([walk.label(key) for key in added], len(extracted))
+            found.append(Reason("added", ("added", tuple(added)), NOT_COMPARED.format(names=names), STEP,
+                                lists=(listed,)))
         if gone:
-            found.append(Reason("left out", ("no longer listed", tuple(gone)),
-                                NO_LONGER_LISTED.format(names=named([walk.label(key) for key in gone])), STEP))
+            names, listed = named([walk.label(key) for key in gone])
+            found.append(Reason("left out", ("no longer listed", tuple(gone)), NO_LONGER_LISTED.format(names=names),
+                                STEP, lists=(listed,)))
         return found
 
     return Output(
@@ -706,8 +707,8 @@ def _frame_measure(key: str) -> dict:
     for measure in FRAME_MEASURES:
         if measure["key"] == key:
             return measure
-    raise ValueError(f"{key!r} is not a per-frame measure; the measures are "
-                     f"{', '.join(m['key'] for m in FRAME_MEASURES)}.")
+    keys = [m["key"] for m in FRAME_MEASURES]
+    raise ValueError(with_list(f"{key!r} is not a per-frame measure; the measures are {in_sentence(keys)}.", keys))
 
 
 def _series(f, measure: Mapping, fps: float) -> np.ndarray:
