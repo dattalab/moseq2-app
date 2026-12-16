@@ -14,8 +14,9 @@ without this one changing. ``moseq2 --help`` lists them under three headings, in
 the modules' order.
 
 How a run ends (``run_step``): an expected error
-(``moseq2_common.errors.ExpectedError``) prints ``Error: <message>`` and, when it
-has one, ``To fix it: <fix>`` on standard error and exits 1; a usage error exits
+(``moseq2_common.errors.ExpectedError``) prints ``Error: <message>``, then, when
+it has one, ``To fix it: <fix>``, then the list it ends with, one item per line,
+on standard error and exits 1; a usage error exits
 2; anything else prints its traceback, what the step printed while it ran, and a
 line asking for a bug report, and exits 3. ``--debug`` shows tracebacks of
 expected errors too, and what the step prints as it prints it; ``--quiet``
@@ -49,7 +50,7 @@ import click
 from click.core import ParameterSource
 
 from moseq2_common import capture
-from moseq2_common.errors import ExpectedError
+from moseq2_common.errors import LIST_INDENT, ExpectedError
 from moseq2_common.interface import ask_go_ahead, ask_overwrite
 from moseq2_common.options import Options, _spec
 from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, OverwriteNeeded, Project
@@ -126,10 +127,12 @@ def run_step(work: Callable[[Reporter], T], *, quiet: bool = False, debug: bool 
     except ExpectedError as error:
         if debug:
             traceback.print_exception(type(error), error, error.__traceback__, file=terminal)
-        click.echo(f"Error: {error}", file=terminal)
+        click.echo(f"Error: {error.headline}", file=terminal)
         fix = error.command_line_fix or error.fix
         if fix:
             click.echo(f"To fix it: {fix}", file=terminal)
+        for item in error.items:
+            click.echo(f"{LIST_INDENT}{item}", file=terminal)
         raise click.exceptions.Exit(EXIT_EXPECTED) from None
     except Exception as error:  # noqa: BLE001 -- a bug: shown with everything a report needs
         traceback.print_exception(type(error), error, error.__traceback__, file=terminal)

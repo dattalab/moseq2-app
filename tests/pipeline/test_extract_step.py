@@ -2,7 +2,9 @@
 
 Running the cell only opens the GUI. Its button starts extraction in the
 background, saving the settings changed on the page first; each recording's row
-follows its extraction; a problem is a panel saying what happened and the fix,
+follows its extraction (initializing until its first batch, then its batches
+with the times of the latest), beside its length labelled as a recording length,
+and the run says when the page last heard from it; a problem is a panel saying what happened and the fix,
 or, for a bug, that something unexpected went wrong with the traceback folded
 away. Stop ends a local run at the next chunk, leaving what was extracted before
 as it was, and nothing a run prints reaches the cell.
@@ -90,6 +92,64 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
     assert ("running", 0, 3) in progress
     assert ("running", 1, 3) in progress and ("running", 2, 3) in progress
     assert progress[-1] == ("done", 3, 3)
+
+
+def test_a_recording_reads_initializing_until_its_first_batch_then_keeps_its_batch_times(tmp_path, raw_sessions,
+                                                                                       in_folder):
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=60, extract={"chunk_size": 20})
+    widget = _open(project, in_folder)
+    seen = []
+    widget.observe(lambda change: seen.append(dict(change["new"]["items"].get(f"{TWO[0]}/depth.avi", {}))),
+                   names="run")
+
+    widget.start()
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    states = [item.get("state") for item in seen if item]
+    assert states[0] == "waiting"
+    assert "starting" in states and states.index("starting") < states.index("running")
+    assert "waiting" not in states[states.index("starting"):]
+    last = [item for item in seen if item.get("state") == "running"][-1]
+    assert [done for _, done in last["step_times"]] == [0, 1, 2, 3]
+    assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == last["step_times"]
+
+
+def test_each_row_gives_its_recording_length_as_one(tmp_path, raw_sessions, in_folder):
+    """The length beside a row's bar says it is the recording's, so it is not read as a time left."""
+    from moseq2_app.notebook.extract import _length
+    from moseq2_extract.project import recording_seconds
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO, num_frames=60)
+
+    widget = _open(project, in_folder)
+
+    assert [r["meta"] for r in widget.recordings] == [
+        _length(recording_seconds(Path(project.folder) / r["id"])) for r in widget.recordings]
+    assert (_length(1200), _length(1229), _length(20.4)) == (
+        "Recording length: 20 min", "Recording length: 20 min", "Recording length: 20 s")
+
+
+def test_a_run_on_this_computer_says_when_the_page_last_heard_from_it(tmp_path, raw_sessions, in_folder,
+                                                                      monkeypatch):
+    import threading
+
+    from moseq2_app.notebook import _widget
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
+    widget = _open(project, in_folder)
+    times = iter(f"9:41:{second:02d} am" for second in range(60))
+    monkeypatch.setattr(_widget, "checked_now", lambda: next(times))
+    release = threading.Event()
+    monkeypatch.setattr("moseq2_extract.project.extract", lambda *args, **kwargs: release.wait(60) and None)
+
+    widget.start()
+    assert widget.run["checked"] == "9:41:00 am"
+    widget.poll()
+    widget.poll()
+    assert widget.run["checked"] == "9:41:02 am"
+    release.set()
+    assert widget.wait(60)["state"] == "finished", widget.problem
 
 
 def test_an_expected_error_is_a_problem_panel_with_its_fix(tmp_path, raw_sessions, in_folder):

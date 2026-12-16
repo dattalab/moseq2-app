@@ -9,7 +9,23 @@ the notebook sits (``Project.at(Path.cwd())``), and shows a problem panel
 its help page; anything else as a panel saying something unexpected went wrong,
 with the traceback and what the step printed folded under "Details for a bug
 report". Nothing a step prints reaches the cell: ``moseq2_common.capture``
-keeps it.
+keeps it. An expected error that ends with a list (``ExpectedError.items``)
+gives the panel ``items``, shown after the fix, one per line.
+
+A step's exports (``moseq2_common.exports``) are what ``exports/<step>/`` holds,
+``<step>`` being ``EXPORTS``, or ``STEP`` when that is empty. ``exportable``
+says whether there are any, and is read again with the project (``refresh``),
+so a run that writes them shows it; ``exportButton(model)`` in ``kit.js`` draws
+the Export button while it is true. Pressing it sends ``{"action": "export",
+"id": ...}``, and the GUI answers with the exports zipped (``export_zip``), in
+pieces of at most ``EXPORT_PIECE`` bytes, each a message ``{"export": id,
+"name", "part", "parts"}`` carrying its bytes; ``{"export": id, "missing":
+true}`` when there is nothing to export, ``{"export": id, "failed": true}`` when
+zipping failed, with the problem panel saying why.
+
+What the notebook saves of a step's GUI is its step's sentence, "Run this cell
+to open Setup." (``REOPENED``), not the widget (``moseq2_app.notebook._saving``),
+so a reopened notebook shows that rather than an error until the cell runs.
 
 ``RunningStep`` is a step that does long work. Its run button sends
 ``{"action": "start", "settings": {...}}``; ``start`` saves nothing itself and
@@ -17,8 +33,18 @@ returns at once, running the step's work in a background thread
 (``moseq2_common.capture.in_background``) with a ``GuiReporter``, so the notebook
 stays usable while it runs. ``stop`` asks the work to stop at its next chunk;
 ``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
-``{"state", "where", "items", "finished_at"}``, ``state`` one of ``idle``,
-``running``, ``finished``, ``failed``, ``stopped``.
+``{"state", "where", "items", "checked", "finished_at"}``, ``state`` one of
+``idle``, ``running``, ``finished``, ``failed``, ``stopped``.
+
+Each of ``items`` is one row: ``{"state", "done", "total", "step_times",
+"problem"}``. A row is ``waiting`` until the work on its item begins
+(``moseq2_common.report.working_on``), ``starting`` until its bar begins, then
+``running``, counting its steps with the times of the latest
+(``step_times``, as a progress file keeps them, from which the page estimates
+the time left), and ``done``, ``failed`` or ``stopped``. ``checked`` is when
+the page last heard how the run going on stands (``checked_now``): every
+change to a row, and every time the page asks while it shows the run going on
+(``_checked``), so its "Last updated" moves while the run does.
 
 A step that runs on an earlier step (``moseq2_common.up_to_date``) keeps its
 button live while that step is out of date or running, rather than one that has
@@ -38,6 +64,7 @@ ahead.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 from collections.abc import Mapping, Sequence
@@ -49,19 +76,24 @@ from typing import ClassVar
 import anywidget
 import traitlets
 
+from moseq2_app.notebook._saving import SAVED_MARK
 from moseq2_common import capture
 from moseq2_common.bookkeeping import session_labels
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
+from moseq2_common.exports import export_files, export_zip
 from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, Project, StepStatus
-from moseq2_common.report import reporting
+from moseq2_common.report import mark_step, reporting
 
-__all__ = ["GuiReporter", "RunningStep", "StepWidget", "problem_of", "session_labels", "static_text"]
+__all__ = ["GuiReporter", "RunningStep", "StepWidget", "checked_now", "problem_of", "session_labels",
+           "static_text"]
 
 #: The bug panel's title and text (W6); its traceback is folded under "Details for a bug report".
 BUG_TITLE = "Something unexpected went wrong"
 BUG_TEXT = ("This looks like a bug in MoSeq2, not a problem with your data or settings. Please report it at "
             "https://github.com/dattalab/moseq2-app/issues and include the details below.")
+#: What a step's output says in a saved notebook, reopened, until its cell runs again (Claude's draft, for John).
+REOPENED = "Run this cell to open {step}."
 
 
 def static_text(*names: str) -> str:
@@ -70,11 +102,18 @@ def static_text(*names: str) -> str:
     return "\n".join((folder / name).read_text(encoding="utf-8") for name in names)
 
 
+def checked_now() -> str:
+    """The time now as a live table's "Last updated" shows it: ``2:05:09 pm``."""
+    return time_of_day(datetime.now(), seconds=True)
+
+
 def problem_of(error: BaseException, details: str = "") -> dict:
-    """The problem panel for ``error``: an expected error's message, fix and help page, or the bug panel."""
+    """The problem panel for ``error``: an expected error's message, fix, help page and, when it ends with one, its
+    list (``items``); or the bug panel."""
     if isinstance(error, ExpectedError):
         return {"kind": "expected", "title": error.title or error.message,
-                "text": error.message if error.title else "", "fix": error.fix or "", "help": error.help_page or ""}
+                "text": error.message if error.title else "", "fix": error.fix or "", "help": error.help_page or "",
+                **({"items": list(error.items)} if error.items else {})}
     return {"kind": "bug", "title": BUG_TITLE, "text": BUG_TEXT, "details": details_for_bug(error, details)}
 
 
@@ -97,10 +136,15 @@ class StepWidget(anywidget.AnyWidget):
     STEP: ClassVar[str] = ""
     #: The pipeline phase the step belongs to, for its colour: ``extraction``, ``pca``, ``modeling``, ``analysis``.
     PHASE: ClassVar[str] = ""
+    #: The step whose exports the Export button offers (``exports/<step>/``), when it is not ``STEP``.
+    EXPORTS: ClassVar[str] = ""
+    #: The most bytes of an export one message to the page carries.
+    EXPORT_PIECE: ClassVar[int] = 4 * 1024 * 1024
 
     phase = traitlets.Unicode("").tag(sync=True)
     problem = traitlets.Dict().tag(sync=True)
     lines = traitlets.List().tag(sync=True)
+    exportable = traitlets.Bool(False).tag(sync=True)
     _css = static_text("kit.css")
 
     def __init__(self, project: Project | None = None, **kwargs):
@@ -111,6 +155,19 @@ class StepWidget(anywidget.AnyWidget):
         from moseq2_app.notebook import _state
 
         _state.opened(self)
+
+    def _repr_mimebundle_(self, **kwargs):
+        """The widget's view, its step's sentence as the text a saved notebook keeps (``REOPENED``), and
+        ``SAVED_MARK`` in its metadata (module docstring)."""
+        bundle = super()._repr_mimebundle_(**kwargs)
+        if not bundle:
+            return bundle
+        data, metadata = bundle if isinstance(bundle, tuple) else (bundle, {})
+        from moseq2_common.up_to_date import STEPS
+
+        text = REOPENED.format(step=STEPS.get(self.STEP, "this step"))
+        return ({**data, "text/plain": text, "text/markdown": f"_{text}_"},
+                {**(metadata or {}), SAVED_MARK: {"step": self.STEP}})
 
     def has_project(self) -> bool:
         """Whether the project has its ``config.yaml``; when not, the problem panel says so (and stops saying
@@ -140,9 +197,32 @@ class StepWidget(anywidget.AnyWidget):
                 self._read()
         except Exception as error:  # noqa: BLE001 -- shown in the GUI, never as a traceback in the cell
             self.report_problem(error)
+        self.exportable = bool(self.export_step) and bool(export_files(self.project, self.export_step))
 
     def _read(self) -> None:
         """Read what the GUI shows from the project; each step's own."""
+
+    # ---- exports (module docstring)
+    @property
+    def export_step(self) -> str:
+        """The step whose exports the Export button offers: ``EXPORTS``, or ``STEP``."""
+        return self.EXPORTS or self.STEP
+
+    def _on_export(self, content: Mapping) -> None:
+        request = content.get("id")
+        try:
+            packed = export_zip(self.project, self.export_step)
+        except Exception:
+            self.send({"export": request, "failed": True})
+            raise
+        if packed is None:
+            self.send({"export": request, "missing": True})
+            return
+        data = memoryview(packed.data)
+        pieces = [data[start:start + self.EXPORT_PIECE] for start in range(0, len(data), self.EXPORT_PIECE)] or [data]
+        for part, piece in enumerate(pieces):
+            self.send({"export": request, "name": packed.name, "part": part, "parts": len(pieces)},
+                      buffers=[piece])
 
     def _line(self, kind: str, text: str) -> None:
         self.lines = [*self.lines[-199:], {"kind": kind, "text": text}]
@@ -180,7 +260,7 @@ class _Row:
 
     def __init__(self, reporter: GuiReporter, key: str, total: int | None):
         self._reporter, self._key = reporter, key
-        reporter.update(key, state="running", done=0, total=total)
+        reporter.update(key, state="running", done=0, total=total, step_times=mark_step([], 0))
 
     def advance(self, n: int = 1) -> None:
         self._reporter.advance(self._key, n)
@@ -229,6 +309,23 @@ class GuiReporter:
 
     def stop_requested(self) -> bool:
         return self._widget._stopping.is_set()
+
+    @contextlib.contextmanager
+    def working_on(self, key: str):
+        """The run's work on its item ``key`` (``moseq2_common.report.working_on``): its row is ``starting`` until
+        its bar begins, and ``failed``, with the problem, or ``stopped`` when the work raises before then."""
+        if key not in self._keys:
+            yield
+            return
+        self.update(key, state="starting")
+        try:
+            yield
+        except StepStopped:
+            self._widget._update_item(key, {"state": "stopped"}, only_from="starting")
+            raise
+        except Exception as error:
+            self._widget._update_item(key, {"state": "failed", "problem": problem_of(error)}, only_from="starting")
+            raise
 
     def update(self, key: str, **values) -> None:
         self._widget._update_item(key, values)
@@ -363,7 +460,7 @@ class RunningStep(StepWidget):
             self._stopping.clear()
             self._finished.clear()
             keys = self._items()
-            self.run = {"state": "running", "where": self._where(settings),
+            self.run = {"state": "running", "where": self._where(settings), "checked": checked_now(),
                         "items": {key: {"state": "waiting", "done": 0, "total": None, "problem": {}} for key in keys}}
         reporter = GuiReporter(self, keys)
         self._thread = capture.in_background(lambda: self._work(settings, reporter), reporter=reporter,
@@ -403,16 +500,29 @@ class RunningStep(StepWidget):
         with self._lock:
             self.lines = [*self.lines[-(self.KEPT_LINES - 1):], {"kind": kind, "text": text}]
 
-    def _update_item(self, key: str, values: Mapping) -> None:
+    def _checked(self) -> None:
+        """Note that the page has just heard how the run going on stands (``run["checked"]``, module docstring)."""
+        with self._lock:
+            if self.run.get("state") == "running":
+                self.run = {**self.run, "checked": checked_now()}
+
+    def _update_item(self, key: str, values: Mapping, *, only_from: str | None = None) -> None:
+        """Update the row of ``key`` with ``values``; with ``only_from``, only while the row's state is that one."""
         with self._lock:
             items = {k: dict(v) for k, v in self.run.get("items", {}).items()}
             item = items.setdefault(key, {"state": "waiting", "done": 0, "total": None, "problem": {}})
+            if only_from is not None and item["state"] != only_from:
+                return
             item.update(values)
             if values.get("state") == "done" and item.get("total"):
                 item["done"] = item["total"]
-            self.run = {**self.run, "items": items}
+            run = {**self.run, "items": items}
+            if run.get("state") == "running":
+                run["checked"] = checked_now()
+            self.run = run
 
     def _advance_item(self, key: str, n: int) -> None:
         with self._lock:
             item = self.run.get("items", {}).get(key, {})
-            self._update_item(key, {"done": item.get("done", 0) + n})
+            done = item.get("done", 0) + n
+            self._update_item(key, {"done": done, "step_times": mark_step(item.get("step_times") or [], done)})

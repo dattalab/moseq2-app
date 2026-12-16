@@ -6,18 +6,26 @@ the project and writes nothing: "What this run will do" is
 runs" and "More settings" show the project's saved settings. Pressing the
 button runs ``moseq2_extract.project.extract`` in the background with the
 settings changed on the page, which it saves first, as ``moseq2 extract`` saves
-the options typed. While it runs, each recording's row follows its extraction;
+the options typed. While it runs, each recording's row follows its extraction:
+waiting, initializing (from when its extraction starts until its first batch
+does), extracting with its percentage and the time it has left, then extracted;
 a recording that fails shows what happened and the fix in its row, and the rest
 are extracted.
 
 On a SLURM cluster the button submits one job per recording and the rows follow
 the jobs: while the page shows them, it asks every few seconds (``poll``), and
 each row reads its job's state and progress from
-``moseq2_extract.project.cluster_runs``: in the queue, extracting with its
-percentage, extracted, failed with what happened and the fix, or cancelled.
-Stop cancels the jobs (``moseq2_extract.project.stop``). The jobs do not depend
-on the notebook: a GUI opened while any job of the latest submission is queued
-or running, or after one failed, shows that submission's rows again.
+``moseq2_extract.project.cluster_runs``: in the queue, initializing (its job
+running, its batches not yet begun), extracting with its percentage and the
+time it has left, extracted, failed with what happened and the fix, or
+cancelled. Stop cancels the jobs (``moseq2_extract.project.stop``). The jobs do
+not depend on the notebook: a GUI opened while any job of the latest submission
+is queued or running, or after one failed, shows that submission's rows again.
+
+Above the rows, a run going on shows when the page last heard how it stands
+(``run["checked"]``): the page asks every few seconds while it shows a run going
+on, on this computer as on the cluster. Beside each recording's bar, its length
+reads "Recording length: 20 min", so it is not taken for a time left.
 
 Each setting shown is declared once, with its control, in the options classes
 (``moseq2_extract.options``): the computing block's ``cluster_type``, ``cores``,
@@ -41,7 +49,7 @@ from datetime import datetime
 
 import traitlets
 
-from moseq2_app.notebook._widget import RunningStep, problem_of, session_labels, static_text
+from moseq2_app.notebook._widget import RunningStep, checked_now, problem_of, session_labels, static_text
 from moseq2_common import capture
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
@@ -93,7 +101,9 @@ def _shown(field: Mapping, value) -> str:
 
 
 def _length(seconds: float) -> str:
-    return f"{round(seconds / 60)} min" if seconds >= 60 else f"{round(seconds)} s"
+    """A recording's length beside its bar, labelled so it is not read as a time left."""
+    length = f"{round(seconds / 60)} min" if seconds >= 60 else f"{round(seconds)} s"
+    return f"Recording length: {length}"
 
 
 #: Where a cluster run happens, as the ``run`` trait says it.
@@ -101,9 +111,11 @@ CLUSTER = "the cluster"
 
 
 def _item(run) -> dict:
-    """A recording's row, from where its job stands (``moseq2_extract.project.RecordingRun``)."""
+    """A recording's row, from where its job stands (``moseq2_extract.project.RecordingRun``): a job running whose
+    batches have not begun is ``starting``."""
     done = run.total if run.state == "done" and run.total is not None else run.done
-    return {"state": run.state, "done": done or 0, "total": run.total,
+    state = "starting" if run.state == "running" and not run.counting else run.state
+    return {"state": state, "done": done or 0, "total": run.total, "step_times": [list(m) for m in run.step_times],
             "problem": problem_of(run.problem) if run.problem is not None else {}}
 
 
@@ -223,7 +235,9 @@ class ExtractWidget(RunningStep):
             return
         run = {"state": "running" if live else "finished", "where": CLUSTER,
                "items": {key: _item(job) for key, job in sorted(batch.items())}}
-        if not live:
+        if live:
+            run["checked"] = checked_now()
+        else:
             run["finished_at"] = _last(job.updated or job.submitted for job in batch.values())
         with self._lock:
             if self.run.get("state") == "idle":
@@ -236,9 +250,10 @@ class ExtractWidget(RunningStep):
 
     def poll(self) -> None:
         """Read where the cluster jobs of the run shown stand, and update their rows; the page asks every few
-        seconds while it shows them running. Nothing happens for a run on this computer, or while the jobs are
-        being submitted."""
+        seconds while it shows a run going on. A run on this computer reports its rows itself, as do jobs being
+        submitted, so for those the poll only notes that the page heard from the run (``checked``)."""
         if not self._cluster_running() or not self._finished.is_set():
+            self._checked()
             return
         from moseq2_extract import project as extraction_steps
 
@@ -250,7 +265,7 @@ class ExtractWidget(RunningStep):
                 if key in runs:
                     items[key] = _item(runs[key])
             ended = not any(key in runs and runs[key].live for key in items)
-            run = {**self.run, "items": items}
+            run = {**self.run, "items": items, "checked": checked_now()}
             if ended:
                 run.update(state="finished", finished_at=time_of_day(datetime.now()))
             self.run = run
@@ -345,7 +360,7 @@ class ExtractWidget(RunningStep):
             if key in runs:
                 items[key] = _item(runs[key])
         run = {key: value for key, value in run.items() if key != "finished_at"}
-        run.update(state="running", where=CLUSTER, items=items)
+        run.update(state="running", where=CLUSTER, items=items, checked=checked_now())
         if self._stopping.is_set():
             with self._lock:
                 self.run = run
