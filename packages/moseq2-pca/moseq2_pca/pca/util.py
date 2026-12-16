@@ -6,8 +6,10 @@ step's reporter (``moseq2_common.report.current``): each long loop is a bar, and
 dask's own progress through a computation is drawn as one (``_ReportedProgress``).
 Each long loop is also a checkpoint (``moseq2_common.report.checkpoint``): a
 step asked to stop stops there, at the next recording, and while dask computes,
-at the bar's next redraw. The frames are taken as extraction saved them:
-nothing here masks or fills in parts of the mouse.
+at the bar's next redraw. Training, the scores and the changepoints all read
+each frame as extraction saved it, as float32: nothing here filters the frames,
+cuts them to a height range, trims the tail, or masks or fills in parts of the
+mouse.
 """
 
 import dask
@@ -20,8 +22,7 @@ from distributed.diagnostics.progressbar import TextProgressBar
 from moseq2_common import report
 from moseq2_common.errors import StepStopped
 from moseq2_common.timestamps import frame_rate, read_timestamps, timestamp_unit, timestamps_path
-from moseq2_pca.util import (clean_frames, insert_nans, get_changepoints, get_rps,
-                             frame_rate_from_timestamps)
+from moseq2_pca.util import insert_nans, get_changepoints, get_rps, frame_rate_from_timestamps
 
 
 #: The bar dask's progress through the training computation is drawn as.
@@ -215,13 +216,26 @@ def _write_scores(f_scores, f, h5, uuid, scores, h5_path):
                             dtype='float32', compression='gzip')
 
 
-def train_pca_dask(dask_array, clean_params, use_fft, rank, client):
+def fft_magnitude(frames):
     """
-    Train PCA using dask arrays.
+    The magnitude of each frame's 2D Fourier transform, centred, as Train PCA learns from and the scores describe
+    when ``use_fft`` is on. A module-level function, so dask can send it to its workers.
 
     Args:
-    dask_array (dask array): chunked frames to train PCA
-    clean_params (dict): dictionary containing filtering parameters
+    frames (numpy.ndarray): frames, shape (n, height, width).
+
+    Returns:
+    (numpy.ndarray): the magnitudes, same shape.
+    """
+    return np.fft.fftshift(np.abs(np.fft.fft2(frames)), axes=(1, 2))
+
+
+def train_pca_dask(dask_array, use_fft, rank, client):
+    """
+    Train PCA using dask arrays, on the frames as they are.
+
+    Args:
+    dask_array (dask array): chunked frames to train PCA, as extraction saved them
     use_fft (bool): indicates whether to use 2d-FFT on images.
     rank (int): Matrix rank to use
     client (Dask.Client): client object to execute dask operations
@@ -230,23 +244,13 @@ def train_pca_dask(dask_array, clean_params, use_fft, rank, client):
     output_dict (dict): dictionary containing PCA training results.
     """
 
-    # Get smallest chunk
-    smallest_chunk = np.min(dask_array.chunks[0])
-
-    # Apply filters
-    if clean_params['gaussfilter_time'] > 0 or np.any(np.array(clean_params['medfilter_time']) > 0):
-        dask_array = dask_array.map_overlap(
-            clean_frames, depth=(np.minimum(smallest_chunk, 20), 0, 0), boundary='reflect',
-            dtype='float32', **clean_params)
-    else:
-        dask_array = dask_array.map_blocks(clean_frames, dtype='float32', **clean_params)
+    # The frames as float32
+    dask_array = dask_array.astype('float32')
 
     # Optionally apply FFT to training data
     if use_fft:
         report.current().status('Using FFT...')
-        dask_array = dask_array.map_blocks(
-            lambda x: np.fft.fftshift(np.abs(np.fft.fft2(x)), axes=(1, 2)),
-            dtype='float32')
+        dask_array = dask_array.map_blocks(fft_magnitude, dtype='float32')
 
     # Reshape the data to 2D matrix
     dask_array = dask_array.reshape(len(dask_array), -1).astype('float32')
@@ -281,7 +285,7 @@ def train_pca_dask(dask_array, clean_params, use_fft, rank, client):
     return output_dict
 
 
-def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
+def apply_pca_local(pca_components, h5s, yamls, use_fft,
                     save_file, chunk_size, h5_path='/frames', verbose=False):
     """
     Project the input frame data by the transpose of the given PCs to obtain PCA Scores
@@ -292,7 +296,6 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
     h5s (list): list of h5 files
     yamls (list): list of yaml files
     use_fft (bool): indicate whether to use 2D-FFT
-    clean_params (dict): dictionary containing filtering options
     save_file (str): path to pca_scores filename to save
     chunk_size (int): size of chunks to process
     h5_path (str): path to frames within selected h5 file (default: '/frames')
@@ -309,12 +312,9 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
             with h5py.File(h5, 'r') as f:
                 frames = _load_frames(f, h5_path)
 
-                # Filter the data
-                frames = clean_frames(frames, **clean_params)
-
                 # Apply FFT
                 if use_fft:
-                    frames = np.fft.fftshift(np.abs(np.fft.fft2(frames)), axes=(1, 2))
+                    frames = fft_magnitude(frames)
 
                 # Reshape the data to 2D matrix
                 frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
@@ -323,7 +323,7 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
                 _write_scores(f_scores, f, h5, uuid, scores, h5_path)
 
 
-def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
+def apply_pca_dask(pca_components, h5s, yamls, use_fft,
                    save_file, chunk_size, client, h5_path='/frames', verbose=False):
     """
     Project input frame data by the transpose of the given PCs to obtain PCA Scores using distributed Dask cluster.
@@ -333,7 +333,6 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
     h5s (list): list of h5 files
     yamls (list): list of yaml files
     use_fft (bool): indicate whether to use 2D-FFT
-    clean_params (dict): dictionary containing filtering options
     save_file (str): path to pca_scores filename to save
     chunk_size (int): size of chunks to process
     client (dask Client): initialized Dask Client object
@@ -353,18 +352,9 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
         h5p = h5py.File(h5, mode='r')
         frames = _load_frames(h5p, h5_path, chunk_size)
 
-        # Apply filters
-        if clean_params['gaussfilter_time'] > 0 or np.any(np.array(clean_params['medfilter_time']) > 0):
-            frames = frames.map_overlap(
-                clean_frames, depth=(20, 0, 0), boundary='reflect', dtype='float32', **clean_params)
-        else:
-            frames = frames.map_blocks(clean_frames, dtype='float32', **clean_params)
-
         # Apply FFT
         if use_fft:
-            frames = frames.map_blocks(
-                lambda x: np.fft.fftshift(np.abs(np.fft.fft2(x)), axes=(1, 2)),
-                dtype='float32')
+            frames = frames.map_blocks(fft_magnitude, dtype='float32')
 
         # Reshape data to 2D and compute scores
         frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])

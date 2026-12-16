@@ -48,7 +48,6 @@ def apply(tmp_path, client, h5, yml):
     save_file = str(tmp_path / "pca_scores")
     apply_pca_dask(
         np.ones((2, 16)), [h5], [yml], use_fft=False,
-        clean_params={"gaussfilter_time": 0, "medfilter_time": [0]},
         save_file=save_file, chunk_size=64,
         client=client, h5_path="/frames",
     )

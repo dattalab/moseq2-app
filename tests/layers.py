@@ -27,8 +27,8 @@ TRAP_UUID = "trap-uuid"
 #: An ``extract`` section no recording can be extracted with: a depth range a few millimetres from the camera.
 TRAP_EXTRACT = {"bg_roi_depth_range": [1.0, 2.0], "manual_set_depth_range": True, "noise_tolerance": 99}
 
-#: A ``pca`` section with filters no camera preset has.
-TRAP_PCA = {"gaussfilter_space": [9.0, 9.0], "medfilter_space": [9], "tailfilter_size": [21, 21]}
+#: A ``pca`` section with Train PCA's settings away from their defaults: its Fourier transform, and 7 components.
+TRAP_PCA = {"use_fft": True, "rank": 7}
 
 
 @dataclass(frozen=True)

@@ -118,13 +118,15 @@ def test_the_components_are_ordered_by_how_much_they_explain(pca):
 def test_ten_components_carry_most_of_the_pose(pca):
     """5. The assumption cell 17 rests on.
 
-    The notebook's comment says ten components should explain about ninety
-    percent of the variance. Checking it here means a change that quietly
+    The model is fit on the first ten components, so they should carry most of
+    the variance. On the fixture's frames, which PCA reads as extraction saved
+    them with no smoothing of its own, ten components explain about eighty
+    percent. Checking a floor below that here means a change that quietly
     degrades the decomposition is caught where it happened rather than as a
     poor model six cells later.
     """
     ratio = decomposition(pca)["explained_variance_ratio"]
-    assert ratio[:10].sum() > 0.85, f"ten components explain {ratio[:10].sum():.1%}"
+    assert ratio[:10].sum() > 0.75, f"ten components explain {ratio[:10].sum():.1%}"
 
 
 def test_the_mean_pose_is_the_mean_of_the_frames(pca):
@@ -149,10 +151,12 @@ def test_the_mean_pose_is_the_mean_of_the_frames(pca):
 def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
     """7. What makes a decomposition reproducible, or at least explicable.
 
-    The h5 carries the settings that shaped the frames going in, which the
-    later PCA steps use (its ``settings`` attribute), and the record of the
-    run holds the whole configuration the training ran under, and where it
-    ran. No yaml is written beside it.
+    The h5 carries the setting that shaped the frames going in, whether they
+    were Fourier-transformed, which the later PCA steps use (its ``settings``
+    attribute); the frames are otherwise trained on as extraction saved them,
+    so it carries no filter or height range. The record of the run holds the
+    whole configuration the training ran under, and where it ran. No yaml is
+    written beside it.
     """
     import io
 
@@ -162,10 +166,7 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
         trained = plain(read_yaml(io.StringIO(f.attrs["settings"])))
     record = read_record(pca / "pca.h5")
 
-    assert "missing_data" not in trained
-    assert trained["gaussfilter_space"] == [1.5, 1]
-    assert trained["medfilter_space"] == [0]
-    assert trained["medfilter_time"] == [0]
+    assert trained == {"use_fft": False}
     assert record["options"]["rank"] == RANK
     assert (record["notes"]["computing"]["cluster_type"], record["notes"]["computing"]["cores"]) == ("local", 1)
 

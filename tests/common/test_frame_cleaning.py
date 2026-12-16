@@ -1,13 +1,12 @@
-"""The spatial frame cleaning PCA and crowd movies share, in moseq2-common.
+"""Crowd movies' spatial frame cleaning, in moseq2-common.
 
-PCA and crowd movies each had their own ``clean_frames``, with the same tail
-filter, median filter and Gaussian filter, and PCA had a ``select_strel`` that
-builds the tail filter's structuring element. Both live in
-``moseq2_common.frames`` now. PCA adds its temporal filters after the shared
-spatial ones.
+``moseq2_common.frames`` holds crowd movies' ``clean_frames``, with its tail
+filter, median filter and Gaussian filter, and the ``select_strel`` that builds
+the tail filter's structuring element. PCA cleans nothing: it reads the frames
+as extraction saved them.
 
-A median filter takes only odd kernel sizes. Extraction, PCA, crowd movies
-and flip training round an even size up to the next odd one, through
+A median filter takes only odd kernel sizes. Extraction, crowd movies and flip
+training round an even size up to the next odd one, through
 ``moseq2_common.frames.odd_kernel``.
 """
 
@@ -120,13 +119,6 @@ def crowd_movie_session(path):
         f.create_group("metadata/extraction")
 
 
-def clean_for_pca(tmp_path):
-    from moseq2_pca.util import clean_frames as clean_frames_pca
-
-    frames = np.random.default_rng(0).integers(0, 60, size=(12, 20, 20)).astype("float32")
-    clean_frames_pca(frames, medfilter_space=[4], medfilter_time=[4])
-
-
 def clean_for_a_crowd_movie(tmp_path):
     from moseq2_viz.viz import make_crowd_matrix
 
@@ -184,15 +176,15 @@ def clean_for_extract_file(tmp_path):
 
 @pytest.mark.parametrize(
     "clean",
-    [clean_for_extract_file, clean_for_pca, clean_for_a_crowd_movie, clean_for_flip_training],
-    ids=["extract_file", "pca", "crowd_movies", "flip_training"],
+    [clean_for_extract_file, clean_for_a_crowd_movie, clean_for_flip_training],
+    ids=["extract_file", "crowd_movies", "flip_training"],
 )
 def test_an_even_median_kernel_rounds_up_everywhere(clean, tmp_path, monkeypatch):
     """Asked for a median kernel of 4, each step filters with 5, and says so.
 
-    Extraction's spatial and temporal median filters, PCA's, crowd movies'
-    spatial one and flip training's spatial and temporal ones, which are
-    extraction's settings. Every size reaching OpenCV or scipy is 5.
+    Extraction's spatial and temporal median filters, crowd movies' spatial
+    one and flip training's spatial and temporal ones, which are extraction's
+    settings. Every size reaching OpenCV or scipy is 5.
     """
     kernels = recorded_median_kernels(monkeypatch)
     with pytest.warns(UserWarning, match="rounds up to 5"):

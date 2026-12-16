@@ -1,5 +1,5 @@
-"""Cleaning of depth frames: PCA's and crowd movies' spatial cleaning, and
-extraction's cleaning settings.
+"""Cleaning of depth frames: crowd movies' spatial cleaning, and extraction's
+cleaning settings.
 
 ``CleaningOptions`` declares extraction's cleaning settings, and
 ``cleaning_arguments`` turns them into the arguments of extraction's

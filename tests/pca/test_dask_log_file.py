@@ -125,10 +125,7 @@ def trained(tmp_path):
     out.mkdir()
     with h5py.File(out / "pca.h5", "w") as f:
         f["components"] = np.eye(3, 64, dtype="float32")
-        write_trained_settings(f, {"use_fft": False, "missing_data": False, "tailfilter_shape": "ellipse",
-                                   "tailfilter_size": [9, 9], "gaussfilter_space": [1.5, 1], "gaussfilter_time": 0,
-                                   "medfilter_time": [0], "medfilter_space": [0], "mask_height_threshold": 5,
-                                   "mask_threshold": -16, "min_height": 10, "max_height": 120})
+        write_trained_settings(f, {"use_fft": False})
     return out
 
 

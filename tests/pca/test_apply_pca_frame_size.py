@@ -48,9 +48,7 @@ def make_pca(folder, pixels):
     with h5py.File(pca_file, "w") as f:
         f["components"] = np.zeros((3, pixels), dtype="float32")
         f["mean"] = np.zeros(pixels, dtype="float32")
-        write_trained_settings(f, {"use_fft": False, "tailfilter_shape": "ellipse", "tailfilter_size": [9, 9],
-                                   "gaussfilter_space": [1.5, 1], "gaussfilter_time": 0, "medfilter_time": [0],
-                                   "medfilter_space": [0], "min_height": 10, "max_height": 120})
+        write_trained_settings(f, {"use_fft": False})
     return str(pca_file)
 
 

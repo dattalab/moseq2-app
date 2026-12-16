@@ -7,7 +7,8 @@ them, the files they read and write, the step's options and where it runs
 folder, the three chained still read none of the project's files and write
 nothing but their outputs: the extractions here sit in a trap project
 (``tests/layers.py``) whose ``moseq2-project.yaml`` lists them under other
-names, whose ``config.yaml`` leaves one of them out and sets other filters.
+names, whose ``config.yaml`` leaves one of them out and sets other Train PCA
+settings.
 Each record notes the files it read. Unusable components say which argument
 takes the components file. An output that already exists, with overwrite off,
 is a decision the step raises before anything else; neither layer asks it.
@@ -19,6 +20,7 @@ import ast
 import inspect
 from pathlib import Path
 
+import h5py
 import pytest
 
 import moseq2_pca
@@ -90,9 +92,10 @@ def test_each_step_takes_files_and_reads_no_project_file(trapped):
         assert record["notes"]["extractions"] == files
         assert "sessions" not in record["notes"]
         assert [item["path"] for item in record["inputs"] if "uuid" in item] == files
-    trained = read_trained_settings(str(components))
-    assert trained["gaussfilter_space"] == list(TrainPCAOptions().gaussfilter_space)
-    assert trained["medfilter_space"] == list(TrainPCAOptions().medfilter_space)
+    # trained with the options given, not the trap config.yaml's (its Fourier transform, 7 components)
+    assert read_trained_settings(str(components)) == {"use_fft": TrainPCAOptions().use_fft}
+    with h5py.File(components, "r") as f:
+        assert len(f["components"]) == TrainPCAOptions().rank
     assert trap.unchanged()
     new = listing(trap.folder) - before
     assert new and all(path == out or out in path.parents for path in new), sorted(new)

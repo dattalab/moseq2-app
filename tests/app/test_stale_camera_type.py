@@ -4,15 +4,16 @@ Notebooks from 1.4.5 and earlier left ``camera_type: auto`` (the config cell,
 whatever camera was chosen) or ``camera_type: k2`` (the PCA cell) in every
 project's ``config.yaml``. The notebook no longer rewrites the key, and ``k2``
 means the Kinect v2, so such a project would give its Azure recordings the
-Kinect's arena weights and formats, and its PCA the Kinect's filters.
+Kinect's arena weights and formats.
 
 Only Azure Kinect and Orbbec Femto cameras write ``.mkv``. So when the config
 names the Kinect v2 (``k2``, ``kinect``) or ``auto``:
 
 - the arena tool and extraction give an ``.mkv`` recording the Azure settings,
   with a line when the config said the Kinect;
-- PCA trains with the filters config.yaml's ``pca`` section holds, which
-  ``generate_config`` writes for the camera; nothing infers them at run time.
+- PCA has no setting that depends on the camera: it trains on the extracted
+  frames as they are, with the settings config.yaml's ``pca`` section holds,
+  and says nothing about the camera.
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ from fixtures import fetch_raw_sessions
 AZURE = {"bg_roi_weights": [10, 0.1, 1], "pixel_format": "gray16be", "movie_dtype": ">u2"}
 KINECT = {"bg_roi_weights": [1, 0.1, 1], "pixel_format": "gray16le", "movie_dtype": "<u2"}
 
-AZURE_FILTERS = {"gaussfilter_space": [2.25, 1.5], "tailfilter_size": [13, 13]}
 #: The Azure settings the line about an .mkv recording lists after its fix, one per line.
 AZURE_LIST = "config.yaml.\n  bg_roi_weights [10, 0.1, 1]\n  pixel_format gray16be\n  movie_dtype >u2\n"
 
@@ -183,7 +183,7 @@ def test_extract_gives_an_mkv_the_azure_settings(tmp_path, detected, camera_type
 @pytest.fixture
 def run_pca_training(monkeypatch):
     """Train PCA in a project as the notebook's Train PCA step does (its button pressed), with the training
-    replaced by a recorder; return the filters it trains with and what the step reported."""
+    replaced by a recorder; return the options it trains with and what the step reported."""
     import moseq2_pca.steps
     from configs import write_bookkeeping, write_session_labels
 
@@ -202,27 +202,30 @@ def run_pca_training(monkeypatch):
         widget.start(dict(widget.saved), even_if_out_of_date=True)
         assert widget.wait(60)["state"] == "finished", widget.problem
         (opts,) = trained
-        return {key: list(getattr(opts, key) or []) for key in AZURE_FILTERS}, widget.lines
+        return opts, widget.lines
 
     return run
 
 
 @pytest.mark.parametrize("camera_type", ["k2", "auto"])
-def test_pca_trains_with_the_filters_config_yaml_holds(tmp_path, capsys, run_pca_training, camera_type):
-    """generate_config wrote the Azure filters into the pca section; training neither sets nor replaces them."""
+def test_pca_trains_with_the_settings_config_yaml_holds(tmp_path, capsys, run_pca_training, camera_type):
+    """generate_config wrote no Azure preset into the pca section, since PCA trains on the frames as they are:
+    training takes PCA's defaults, and says nothing about the camera."""
+    from moseq2_pca.options import TrainPCAOptions
+
     project_as_145_left_it(tmp_path, camera_type)
     capsys.readouterr()
 
-    filters, reported = run_pca_training(tmp_path)
+    opts, reported = run_pca_training(tmp_path)
 
-    assert filters == AZURE_FILTERS
+    assert opts == TrainPCAOptions()
     captured = capsys.readouterr()
     assert camera_lines(captured.out + captured.err) == []
     assert camera_lines("\n".join(line["text"] for line in reported)) == []
 
 
 def test_no_notebook_infers_the_camera_for_pca():
-    """The camera's filters are config.yaml's, written by generate_config: nothing decides them at run time,
-    and no notebook cell calls 1.5's ``camera_for_pca``."""
+    """Nothing decides PCA's settings from the camera at run time, and no notebook cell calls 1.5's
+    ``camera_for_pca``."""
     for notebook in NOTEBOOKS.glob("*.ipynb"):
         assert "camera_for_pca" not in notebook.read_text(encoding="utf-8"), notebook.name
