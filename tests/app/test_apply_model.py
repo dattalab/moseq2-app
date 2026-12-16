@@ -4,7 +4,8 @@
 model step (``apply_model()``) and ``moseq2 apply-model`` both call. It labels
 every included recording the model labels nothing of
 (``moseq2_model.project.recordings_to_label``), computing the PC scores again
-first with the project's PCA when they don't cover them, and adds the labels to
+first with the project's PCA when they don't cover them (on a cluster, as Scores
+and changepoints' job, which labelling waits for), and adds the labels to
 ``models/model.p``: its labels, keys and metadata, in the model's numbering,
 with the model's record kept as the fit wrote it and the labelling's record as
 its note ``applied``. Fit model then reads up to date, fitted to some of the
@@ -398,6 +399,38 @@ def test_moseq2_apply_model_on_a_cluster_submits_one_job_and_saves_where_it_runs
     assert _said(f"Stopped labelling (job {job_id}) at recording 0 of 2; the model is kept as it was.",
                  stopped.output)
     assert list(_labels(added)) == FITTED_UUIDS
+
+
+def test_scores_set_to_run_on_a_cluster_are_computed_by_their_job_before_labelling(added, fake_slurm):  # noqa: F811
+    """Scores and changepoints on a cluster is a job: labelling waits for it, then labels from the scores it
+    computed."""
+    from moseq2_pca.project import pca_run
+
+    set_computing(added, "scores-and-changepoints", cluster_type="slurm")
+
+    _apply(added)
+
+    (args,) = fake_slurm.calls("sbatch")
+    assert args[args.index("-J") + 1] == "moseq2-scores-and-changepoints"
+    assert pca_run(added, "scores-and-changepoints").state == "done"
+    labels = _labels(added)
+    assert list(labels) == [*FITTED_UUIDS, *NEW_UUIDS]
+    with h5py.File(scores_file(added), "r") as f:
+        for uuid in NEW_UUIDS:
+            assert len(labels[uuid]) == len(f["scores"][uuid])
+
+
+def test_a_scores_job_that_fails_stops_labelling_before_it_starts(added, fake_slurm):  # noqa: F811
+    set_computing(added, "scores-and-changepoints", cluster_type="slurm", memory="32GB")
+    fake_slurm.fail("OUT_OF_MEMORY", "run-job")
+    model = model_file(added).read_bytes()
+
+    with pytest.raises(ExpectedError) as raised:
+        _apply(added)
+
+    assert (str(raised.value), raised.value.fix) == (
+        "The job ran out of its 32 GB of memory.", "raise Memory per job to 40 GB and press Compute again.")
+    assert model_file(added).read_bytes() == model
 
 
 # ------------------------------------------------------------------------------- the notebook's step

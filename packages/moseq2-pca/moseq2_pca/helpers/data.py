@@ -44,38 +44,17 @@ def get_pca_paths(config_data, output_dir):
 
     return config_data, pca_file, pca_file_scores
 
-def load_pcs_for_cp(pca_file, config_data):
+def changepoint_settings(config_data):
     """
-    Load computed Principal Components for Model-free Changepoint Analysis.
+    The changepoint settings in ``config_data``, as ``get_changepoints_dask`` takes them.
 
     Args:
-    pca_file (str): path to pca h5 file to read PCs
     config_data (dict): config parameters
 
     Returns:
-    pca_components (numpy.ndarray): the components
     changepoint_params (dict): dict of relevant changepoint parameters
-    missing_data (bool): whether the components were trained with missing-data PCA, so the masks are used
-    mask_params (dict): Mask parameters to use when computing CPs
     """
-
-    report.current().status(f'Loading PCs from {pca_file}')
-    with h5py.File(pca_file, 'r') as f:
-        pca_components = f[config_data['pca_path']][()]
-
-    # missing-data PCA is a training setting the components carry
-    trained = read_trained_settings(pca_file)
-    missing_data = trained['missing_data']
-    mask_params = None
-    if missing_data:
-        report.current().status('Detected missing data...')
-        mask_params = {'mask_height_threshold': trained['mask_height_threshold'],
-                       'mask_threshold': trained['mask_threshold']}
-        if not exists(config_data['pca_file_scores']):
-            raise RuntimeError("Need PCA scores to impute missing data, run apply pca first")
-
-    # Pack changepoint parameters
-    changepoint_params = {
+    return {
         'k': config_data['klags'],
         'sigma': config_data['sigma'],
         'peak_height': config_data['threshold'],
@@ -83,15 +62,12 @@ def load_pcs_for_cp(pca_file, config_data):
         'rps': config_data['dims']
     }
 
-    return pca_components, changepoint_params, missing_data, mask_params
-
 
 #: The Train PCA settings a components file carries (``write_trained_settings``): the filters, the height
-#: range, FFT, and missing-data PCA with its masks. The scores and the changepoints prepare each
-#: session's frames with these values, the ones the components were trained on.
+#: range and FFT. The scores prepare each session's frames with these values, the ones the components were
+#: trained on.
 TRAINED_SETTINGS = ('gaussfilter_space', 'gaussfilter_time', 'medfilter_space', 'medfilter_time',
-                    'tailfilter_shape', 'tailfilter_size', 'min_height', 'max_height', 'use_fft',
-                    'missing_data', 'mask_threshold', 'mask_height_threshold')
+                    'tailfilter_shape', 'tailfilter_size', 'min_height', 'max_height', 'use_fft')
 
 class TrainedSettingsError(StepInputError, ValueError):
     """The PCA components cannot be used with these settings: ``config.yaml`` sets one they were trained with to
@@ -111,6 +87,9 @@ def read_trained_settings(pca_file):
     """
     The settings the components in ``pca_file`` were trained with (``TRAINED_SETTINGS``).
 
+    Components trained by an earlier version with missing-data PCA, which filled in the parts of the mouse a mask
+    hid, cannot be used: this version scores the frames as they are, not as those components saw them.
+
     Args:
     pca_file (str): path to the components file.
 
@@ -122,11 +101,17 @@ def read_trained_settings(pca_file):
     if text is None:
         raise TrainedSettingsError(
             f'The PCA components in {pca_file} do not say which settings they were trained with (filters, '
-            'height range, missing-data PCA), so their scores and changepoints cannot be computed the same way. '
+            'height range), so their scores and changepoints cannot be computed the same way. '
             'They were trained by MoSeq2 1.5.0 or earlier. Train PCA again: `moseq2 train-pca` (or the '
             'notebook\'s Train PCA step).'
         )
     stored = read_yaml(io.StringIO(text.decode() if isinstance(text, bytes) else text)) or {}
+    if stored.get('missing_data'):
+        raise TrainedSettingsError(
+            f'The PCA components in {pca_file} were trained with missing-data PCA, which filled in the parts of '
+            'the mouse that cables or implants hid. This version has no missing-data PCA: it takes the extracted '
+            'frames as they are, so these components cannot score them the way they were trained.',
+            fix='train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).')
     missing = [key for key in TRAINED_SETTINGS if key not in stored]
     if missing:
         raise TrainedSettingsError(
@@ -146,17 +131,12 @@ def trained_cleaning(pca_file):
     Returns:
     use_fft (bool): indicates whether to use FFT
     clean_params (dict): dict of image filtering parameters
-    mask_params (dict): dict of mask parameters and the height range
-    missing_data (bool): indicates whether to use mask_params
     """
     trained = read_trained_settings(pca_file)
 
     use_fft = trained['use_fft']
-    missing_data = trained['missing_data']
     if use_fft:
         report.current().status('Will use FFT...')
-    if missing_data:
-        report.current().status('Detected missing data...')
 
     clean_params = {
         'gaussfilter_space': trained['gaussfilter_space'],
@@ -166,11 +146,4 @@ def trained_cleaning(pca_file):
         'medfilter_space': trained['medfilter_space'],
     }
 
-    mask_params = {
-        'mask_height_threshold': trained['mask_height_threshold'],
-        'mask_threshold': trained['mask_threshold'],
-        'min_height': trained['min_height'],
-        'max_height': trained['max_height']
-    }
-
-    return use_fft, clean_params, mask_params, missing_data
+    return use_fft, clean_params

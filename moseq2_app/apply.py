@@ -10,7 +10,9 @@ so nothing is computed for a model that can't label it. Then, when Scores and
 changepoints is not up to date (a recording extracted since the scores were
 computed has none), they compute the scores and changepoints again with the
 project's PCA as it is (``moseq2_pca.project.scores_and_changepoints``), saying
-so first. Then they label every included recording the model labels nothing of
+so first; where Scores and changepoints runs on a cluster, that is its job,
+which they follow to its end (``moseq2_pca.project.follow``), so labelling never
+starts without the scores. Then they label every included recording the model labels nothing of
 (``moseq2_model.project.recordings_to_label``) and add the labels to the model:
 ``apply_model`` through ``label_recordings``, in this process on this computer
 or as one cluster job; ``start`` through ``start_labelling``, apart from the
@@ -40,6 +42,12 @@ __all__ = ["apply_model", "start", "status"]
 SCORES_FIRST = ("Computing the PC scores and changepoints first, with the project's PCA as it is, so every recording "
                 "to label has scores.")
 
+#: What labelling says when the scores' cluster job ended without computing them (Claude's draft).
+SCORES_STOPPED = ("Scores and changepoints' job {job} was stopped before it computed the scores, so the recordings to "
+                  "label have none.")
+SCORES_STOPPED_FIX = "compute them (Compute in the Scores and changepoints step), then label again."
+SCORES_STOPPED_COMMAND = "run `moseq2 scores-and-changepoints`, then `moseq2 apply-model` again."
+
 #: The step's status lines (Claude's drafts).
 WAITING = "Waiting for Fit model: this project has no model yet."
 CANT_LABEL = "Can't label new recordings. {problem}"
@@ -52,16 +60,21 @@ CURRENT_ADDED = ("Up to date: the model labels all {n} included recordings: it w
 
 def _scores_first(project: Project) -> None:
     """Compute the scores and changepoints again, with the project's PCA as it is, when Scores and changepoints is
-    not up to date."""
+    not up to date; on a cluster, as its job, returning once the job has computed them."""
     from moseq2_common.up_to_date import step_status
-    from moseq2_pca.project import scores_and_changepoints
+    from moseq2_pca.project import SCORES_STEP, PCARun, follow, scores_and_changepoints
 
     if step_status(project, "scores-and-changepoints").state == "current":
         return
     from moseq2_common import report
 
     report.current().status(SCORES_FIRST)
-    scores_and_changepoints(project, replace_existing=True, even_if_out_of_date=True)
+    run = scores_and_changepoints(project, replace_existing=True, even_if_out_of_date=True)
+    if isinstance(run, PCARun):  # submitted: labelling waits for the job, which raises its problem if it fails
+        ended = follow(project, SCORES_STEP)
+        if ended is None or ended.state != "done":
+            raise ExpectedError(SCORES_STOPPED.format(job=run.job_id), fix=SCORES_STOPPED_FIX,
+                                command_line_fix=SCORES_STOPPED_COMMAND)
 
 
 def _label(project: Project, settings: Mapping | None, reporter: Reporter | None, run: Callable):
@@ -84,9 +97,9 @@ def apply_model(project: Project, *, settings: Mapping | None = None, reporter: 
 
 
 def start(project: Project, *, settings: Mapping | None = None, reporter: Reporter | None = None):
-    """``apply_model`` for the notebook: the scores, when they are computed again, in this process, then labelling
-    started apart from the kernel, returning at once. Where labelling stands, as a ``FitRun``; None when there is
-    nothing to label."""
+    """``apply_model`` for the notebook: the scores, when they are computed again, in this process or as Scores and
+    changepoints' cluster job followed to its end, then labelling started apart from the kernel, returning at once.
+    Where labelling stands, as a ``FitRun``; None when there is nothing to label."""
     from moseq2_model import project as model
 
     return _label(project, settings, reporter, model.start_labelling)

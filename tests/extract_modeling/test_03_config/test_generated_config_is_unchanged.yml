@@ -25,16 +25,14 @@ computing:
   scores-and-changepoints:
     cluster_type: local
     cores: null
-    memory: 16GB
-    nworkers: 8
+    memory: 32GB
     partition: short
     prefix: ''
     wall_time: '6:00:00'
   train-pca:
     cluster_type: local
     cores: null
-    memory: 40GB
-    nworkers: 8
+    memory: 64GB
     partition: short
     prefix: ''
     wall_time: '6:00:00'
@@ -181,31 +179,23 @@ pca:
   - 1.5
   - 1
   gaussfilter_time: 0
-  h5_mask_path: /frames_mask
   h5_path: /frames
   klags: 6
   local_processes: false
-  mask_height_threshold: 5
-  mask_threshold: -16
   max_height: 120
   medfilter_space:
   - 0
   medfilter_time:
   - 0
   min_height: 10
-  missing_data: false
-  missing_data_iters: 10
   neighbors: 1
   pca_path: /components
-  processes: 1
   rank: 25
-  recon_pcs: 10
   sigma: 3.5
   tailfilter_shape: ellipse
   tailfilter_size:
   - 9
   - 9
   threshold: 0.5
-  timeout: 5
   train_on_subset: 1
   use_fft: false

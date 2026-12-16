@@ -5,13 +5,13 @@ What the computations here are doing, and their progress, go to the running
 step's reporter (``moseq2_common.report.current``): each long loop is a bar, and
 dask's own progress through a computation is drawn as one (``_ReportedProgress``).
 Each long loop is also a checkpoint (``moseq2_common.report.checkpoint``): a
-step asked to stop stops there, at the next recording or iteration, and while
-dask computes, at the bar's next redraw.
+step asked to stop stops there, at the next recording, and while dask computes,
+at the bar's next redraw. The frames are taken as extraction saved them:
+nothing here masks or fills in parts of the mouse.
 """
 
 import dask
 import h5py
-import warnings
 import numpy as np
 import dask.array as da
 import dask.array.linalg as lng
@@ -23,25 +23,6 @@ from moseq2_common.timestamps import frame_rate, read_timestamps, timestamp_unit
 from moseq2_pca.util import (clean_frames, insert_nans, get_changepoints, get_rps,
                              frame_rate_from_timestamps)
 
-
-def mask_data(original_data, mask, new_data):
-    """
-    Create a mask subregion given a boolean mask if missing data flag is used.
-
-    Args:
-    original_data (numpy.ndarray): input frames
-    mask (numpy.ndarray): mask array
-    new_data (numpy.ndarray): frames to use
-
-    Returns:
-    output (numpy.ndarray): masked data array
-    """
-
-    # need to make a copy otherwise distributed scheduler barfs
-    output = original_data.copy()
-    output[mask] = new_data[mask]
-
-    return output
 
 #: The bar dask's progress through the training computation is drawn as.
 TRAINING_BAR = 'Computing the components'
@@ -98,42 +79,24 @@ class _ReportedProgress(TextProgressBar):
         raise stopped
 
 
-def compute_svd(dask_array, mean, rank, iters, missing_data, mask, recon_pcs, min_height, max_height, client):
+def compute_svd(dask_array, mean, rank, client):
     """
-    Runs Singular Vector Decomposition on the inputted frames. If missing_data == True, use missing data PCA.
+    Runs Singular Vector Decomposition on the inputted frames.
 
     Args:
     dask_array (dask 2d-array): Reshaped input data array of shape (nframes x nfeatures)
     mean (numpy.array): Means of each row in dask_array.
     rank (int): Rank of the desired thin SVD decomposition.
-    iters (int): Number of SVD iterations
-    missing_data (bool): Indicates whether to compute SVD with a masked array
-    mask (dask 2d-array): None if missing_data == False, else mask array of shape dask_array
-    recon_pcs (int): Number of PCs to reconstruct for missing data.
-    min_height (int): Minimum height of mouse above the ground, used to filter reconstructed PCs.
-    max_height (int): Maximum height of mouse above the ground, used to filter reconstructed PCs.
     client (dask Client): Dask client to process batches.
 
     Returns:
     s (numpy.array): computed singular values (eigen-values).
     v (numpy.ndarray): computed principal components (eigen-vectors).
-    mean (numpy.array): updated mean of dask array if missing_data == True.
+    mean (numpy.array): the mean of the frames.
     total_var (float): total variance captured by principal components.
     """
 
-    if not missing_data:
-        # Compute PCs
-        _, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
-    else:
-        for iter in report.iterate(range(iters), 'Computing Iterative PCA'):
-            report.checkpoint()
-            u, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
-            if iter < iters - 1:
-                recon = u[:, :recon_pcs].dot(da.diag(s[:recon_pcs]).dot(v[:recon_pcs, :])) + mean
-                recon[recon < min_height] = 0
-                recon[recon > max_height] = 0
-                dask_array = da.map_blocks(mask_data, dask_array, mask, recon, dtype=dask_array.dtype)
-                mean = dask_array.mean(axis=0)
+    _, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
 
     # Compute total variance
     total_var = dask_array.var(ddof=1, axis=0).sum()
@@ -224,47 +187,14 @@ def _session_uuid(h5, source, verbose):
     return uuid
 
 
-def _load_frames(f, h5_path, h5_mask_path, missing_data, mask_params, chunk_size=None):
+def _load_frames(f, h5_path, chunk_size=None):
     """
     Load a session's frames as float32, as a dask array when chunk_size is given and
-    a numpy array otherwise. With missing_data, the pixels the mask marks are set to 0
-    and the mask is returned reshaped to (nframes, npixels); otherwise the mask is None.
+    a numpy array otherwise.
     """
     if chunk_size is None:
-        frames = f[h5_path][()].astype('float32')
-    else:
-        frames = da.from_array(f[h5_path], chunks=chunk_size).astype('float32')
-
-    if not missing_data:
-        return frames, None
-
-    if chunk_size is None:
-        mask = np.logical_and(f[h5_mask_path][()] < mask_params['mask_threshold'],
-                              frames > mask_params['mask_height_threshold'])
-    else:
-        mask = da.logical_and(da.from_array(f[h5_mask_path], chunks=frames.chunks) < mask_params['mask_threshold'],
-                              frames > mask_params['mask_height_threshold'])
-    frames[mask] = 0
-    return frames, mask.reshape(-1, frames.shape[1] * frames.shape[2])
-
-
-def _scores(frames, pca_components, mask, mask_params):
-    """
-    Project 2D frames onto the PCs. With a mask, the masked pixels are filled from the
-    reconstruction (clipped to the mask's height range) and the frames projected again.
-    """
-    scores = frames.dot(pca_components.T)
-    if mask is None:
-        return scores
-
-    recon = scores.dot(pca_components)
-    recon[recon < mask_params['min_height']] = 0
-    recon[recon > mask_params['max_height']] = 0
-    if isinstance(frames, da.Array):
-        frames = da.map_blocks(mask_data, frames, mask, recon, dtype=frames.dtype)
-    else:
-        frames[mask] = recon[mask]
-    return frames.dot(pca_components.T)
+        return f[h5_path][()].astype('float32')
+    return da.from_array(f[h5_path], chunks=chunk_size).astype('float32')
 
 
 def _write_scores(f_scores, f, h5, uuid, scores, h5_path):
@@ -285,8 +215,7 @@ def _write_scores(f_scores, f, h5, uuid, scores, h5_path):
                             dtype='float32', compression='gzip')
 
 
-def train_pca_dask(dask_array, clean_params, use_fft, rank, cluster_type, client,
-                   mask=None, iters=10, recon_pcs=10, min_height=10, max_height=100):
+def train_pca_dask(dask_array, clean_params, use_fft, rank, client):
     """
     Train PCA using dask arrays.
 
@@ -295,29 +224,14 @@ def train_pca_dask(dask_array, clean_params, use_fft, rank, cluster_type, client
     clean_params (dict): dictionary containing filtering parameters
     use_fft (bool): indicates whether to use 2d-FFT on images.
     rank (int): Matrix rank to use
-    cluster_type (str): indicates which cluster to use.
     client (Dask.Client): client object to execute dask operations
-    mask (dask array): dask array of masked data if missing_data parameter==True
-    iters (int): number of SVD iterations
-    recon_pcs (int): number of PCs to reconstruct. (if missing_data = True)
-    min_height (int): minimum mouse height from floor in (mm)
-    max_height (int): maximum mouse height from floor in (mm)
 
     Returns:
     output_dict (dict): dictionary containing PCA training results.
     """
 
-    missing_data = False
-
     # Get smallest chunk
     smallest_chunk = np.min(dask_array.chunks[0])
-
-    # Apply the mask if it was provided via missing_data == True
-    if mask is not None:
-        report.current().status('Found mask, applying to training data')
-        missing_data = True
-        dask_array[mask] = 0
-        mask = mask.reshape(len(mask), -1)
 
     # Apply filters
     if clean_params['gaussfilter_time'] > 0 or np.any(np.array(clean_params['medfilter_time']) > 0):
@@ -337,37 +251,13 @@ def train_pca_dask(dask_array, clean_params, use_fft, rank, cluster_type, client
     # Reshape the data to 2D matrix
     dask_array = dask_array.reshape(len(dask_array), -1).astype('float32')
 
-    if cluster_type == 'slurm':
-        report.current().status('Cleaning frames...')
-        dask_array = client.persist(dask_array)
-        if mask is not None:
-            mask = client.persist(mask)
-
     # Compute mean to subtract from data later
     mean = dask_array.mean(axis=0)
 
-    if cluster_type == 'slurm':
-        mean = client.persist(mean)
-
-    # todo compute reconstruction error
-
     report.current().status('Computing SVD...')
 
-    # Pack the PCA training parameters
-    svd_training_parameters = {
-        'dask_array': dask_array,
-        'mask': mask,
-        'mean': mean,
-        'rank': rank,
-        'iters': iters,
-        'missing_data': missing_data,
-        'recon_pcs': recon_pcs,
-        'min_height': min_height,
-        'max_height': max_height
-    }
-
     # Train the PCA
-    s, v, mean, total_var = compute_svd(**svd_training_parameters, client=client)
+    s, v, mean, total_var = compute_svd(dask_array, mean, rank, client)
 
     report.current().status('Calculation complete...')
 
@@ -392,8 +282,7 @@ def train_pca_dask(dask_array, clean_params, use_fft, rank, cluster_type, client
 
 
 def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
-                    save_file, chunk_size, mask_params, missing_data,
-                    h5_path='/frames', h5_mask_path='/frames_mask', verbose=False):
+                    save_file, chunk_size, h5_path='/frames', verbose=False):
     """
     Project the input frame data by the transpose of the given PCs to obtain PCA Scores
     using local cluster/platform.
@@ -406,10 +295,7 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
     clean_params (dict): dictionary containing filtering options
     save_file (str): path to pca_scores filename to save
     chunk_size (int): size of chunks to process
-    mask_params (dict): dictionary of masking parameters (if missing data)
-    missing_data (bool): indicates whether to use mask arrays.
     h5_path (str): path to frames within selected h5 file (default: '/frames')
-    h5_mask_path (str): path to masked frames within selected h5 file (default: '/frames_mask')
     verbose (bool): print session names as they are being loaded.
 
     Returns:
@@ -421,7 +307,7 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
             uuid = _session_uuid(h5, yml, verbose)
 
             with h5py.File(h5, 'r') as f:
-                frames, mask = _load_frames(f, h5_path, h5_mask_path, missing_data, mask_params)
+                frames = _load_frames(f, h5_path)
 
                 # Filter the data
                 frames = clean_frames(frames, **clean_params)
@@ -433,13 +319,12 @@ def apply_pca_local(pca_components, h5s, yamls, use_fft, clean_params,
                 # Reshape the data to 2D matrix
                 frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
 
-                scores = _scores(frames, pca_components, mask, mask_params)
+                scores = frames.dot(pca_components.T)
                 _write_scores(f_scores, f, h5, uuid, scores, h5_path)
 
 
 def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
-                   save_file, chunk_size, mask_params, missing_data,
-                   client, h5_path='/frames', h5_mask_path='/frames_mask', verbose=False):
+                   save_file, chunk_size, client, h5_path='/frames', verbose=False):
     """
     Project input frame data by the transpose of the given PCs to obtain PCA Scores using distributed Dask cluster.
 
@@ -451,10 +336,8 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
     clean_params (dict): dictionary containing filtering options
     save_file (str): path to pca_scores filename to save
     chunk_size (int): size of chunks to process
-    mask_params (dict): dictionary of masking parameters (if missing data)
-    missing_data (bool): indicates whether to use mask arrays.
+    client (dask Client): initialized Dask Client object
     h5_path (str): path to frames within selected h5 file (default: '/frames')
-    h5_mask_path (str): path to masked frames within selected h5 file (default: '/frames_mask')
     verbose (bool): print session names as they are being loaded.
 
     Returns:
@@ -468,7 +351,7 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
         report.checkpoint()
         uuid = _session_uuid(h5, yml, verbose)
         h5p = h5py.File(h5, mode='r')
-        frames, mask = _load_frames(h5p, h5_path, h5_mask_path, missing_data, mask_params, chunk_size)
+        frames = _load_frames(h5p, h5_path, chunk_size)
 
         # Apply filters
         if clean_params['gaussfilter_time'] > 0 or np.any(np.array(clean_params['medfilter_time']) > 0):
@@ -485,7 +368,7 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
 
         # Reshape data to 2D and compute scores
         frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
-        scores = _scores(frames, pca_components, mask, mask_params)
+        scores = frames.dot(pca_components.T)
 
         futures.append(scores)
         uuids.append(uuid)
@@ -519,27 +402,20 @@ def apply_pca_dask(pca_components, h5s, yamls, use_fft, clean_params,
     # once complete, close open h5 file pointers
     [h5p.close() for h5p in h5_file_pointers]
 
-def get_changepoints_dask(changepoint_params, pca_components, h5s, yamls,
-                          save_file, chunk_size, mask_params, missing_data,
-                          client, pca_scores=None, progress_bar=False,
-                          h5_path='/frames', h5_mask_path='/frames_mask', verbose=False):
+def get_changepoints_dask(changepoint_params, h5s, yamls, save_file, chunk_size, client, progress_bar=False,
+                          h5_path='/frames', verbose=False):
     """
-    Compute model-free changepoint block durations using random projections.
+    Compute model-free changepoint block durations using random projections of each session's frames.
 
     Args:
     changepoint_params (dict): dict of changepoint parameters
-    pca_components (numpy.array): computed principal components
     h5s (list): list of h5 files
     yamls (list): list of yaml files
     save_file (str): path to save changepoint files
     chunk_size (int): size of chunks to process in dask.
-    mask_params (dict): dict of missing_data mask parameters.
-    missing_data (bool): indicate whether to use mask_params
     client (dask Client): initialized Dask Client object
-    pca_scores (numpy.array): computed principal component scores
     progress_bar (bool): display progress bar
     h5_path (str): path to frames within selected h5 file (default: '/frames')
-    h5_mask_path (str): path to masked frames within selected h5 file (default: '/frames_mask')
     verbose (bool): print session names as they are being loaded.
 
     Returns:
@@ -562,30 +438,8 @@ def get_changepoints_dask(changepoint_params, pca_components, h5s, yamls,
         # the recording's own frame rate times its changepoints
         rate = frame_rate(h5p)
 
-        if missing_data and pca_scores is None:
-            raise RuntimeError("Need to compute PC scores to impute missing data")
-        frames, mask = _load_frames(h5p, h5_path, h5_mask_path, missing_data, mask_params, chunk_size)
-
-        if missing_data:
-            # Load scores
-            with h5py.File(pca_scores, 'r') as f:
-                scores = f[f'scores/{uuid}']
-                scores_idx = f[f'scores_idx/{uuid}']
-                scores = scores[~np.isnan(scores_idx), :]
-
-            if np.sum(frames.chunks[0]) != scores.shape[0]:
-                warnings.warn(f'Chunks do not add up to scores shape in file {h5}')
-                continue
-
-            # Load scores into dask
-            scores = da.from_array(scores, chunks=(frames.chunks[0], scores.shape[1]))
-
+        frames = _load_frames(h5p, h5_path, chunk_size)
         frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
-
-        if missing_data:
-            # Compute reconstructed PC scores
-            recon = scores.dot(pca_components)
-            frames = da.map_blocks(mask_data, frames, mask, recon, dtype=frames.dtype)
 
         # Compute random projections
         rps = dask.delayed(get_rps, pure=False)(frames, rps=nrps, normalize=True)

@@ -172,8 +172,8 @@ def test_the_settings_whose_flags_have_a_range():
         "ExtractOptions.max_height", "ExtractOptions.crop_size",
         "TrainPCAOptions.train_on_subset", "TrainPCAOptions.rank",
         "ChangepointsOptions.threshold", "ChangepointsOptions.sigma", "ChangepointsOptions.dims",
-        "TrainPCAComputing.nworkers", "TrainPCAComputing.memory", "TrainPCAComputing.wall_time",
-        "ScoresComputing.nworkers", "ScoresComputing.wall_time",
+        "TrainPCAComputing.memory", "TrainPCAComputing.wall_time",
+        "ScoresComputing.memory", "ScoresComputing.wall_time",
     }
 
 
@@ -226,16 +226,14 @@ def test_a_number_control_needs_a_flag_it_can_limit():
                control=Control("number", "Side", minimum=40, maximum=200, shown_as="square"))
 
 
-def test_prefix_shown_on_the_cluster_keeps_its_flag_and_help():
-    """Train PCA's and Scores and changepoints' GUIs show ``prefix``; its flag, type, help and default are every
-    step's (``ComputingOptions``)."""
+def test_the_pca_steps_prefix_is_every_steps():
+    """Train PCA's and Scores and changepoints' ``prefix`` is every step's (``ComputingOptions``): its flag, type,
+    help and default, and no control, as Fit model's and Extract's GUIs do not show it either."""
     from moseq2_pca.options import ScoresComputing, TrainPCAComputing
 
     base = _spec(ComputingOptions.__dataclass_fields__["prefix"])
     for cls in (TrainPCAComputing, ScoresComputing):
         field = cls.__dataclass_fields__["prefix"]
-        spec = _spec(field)
-        assert {key: value for key, value in spec.items() if key != "control"} == \
-            {key: value for key, value in base.items() if key != "control"}
+        assert _spec(field) == base
         assert field.default == ""
-        assert (spec["control"].kind, spec["control"].show_if) == ("text", ("cluster_type", "slurm"))
+        assert base["control"] is None

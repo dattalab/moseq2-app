@@ -6,15 +6,19 @@ its command-line flags, its click type, its one plain-language help text and,
 for a setting a step's GUI shows, its control (``moseq2_common.options.Control``);
 the ``moseq2`` commands' options, the notebook's GUIs and the settings docs are
 all made from these. The files a step reads and writes are not settings: they are
-its arguments.
+its arguments. PCA takes the extracted frames as they are: hiding cables and
+implants is extraction's work.
 
 The three computations' classes read ``config.yaml``'s ``pca`` section
 (``PCA_STAGE``), whose height range and chunk size are PCA's own, apart from
 extraction's. Where a step runs is a block of its own under ``config.yaml``'s
 ``computing`` section (``COMPUTING``): ``computing.train-pca`` for Train PCA and
 ``computing.scores-and-changepoints`` for Scores and changepoints, which runs
-both the scores and the changepoints. ``dask_settings`` turns a block into the
-settings dask starts its cluster with.
+both the scores and the changepoints. On a SLURM cluster each step is one job,
+asking for ``PCA_JOB_CPUS`` cores, the block's memory and its time, which runs
+the whole step on the job's node (``moseq2_pca.project``). ``dask_settings``
+turns a block into the settings dask starts its cluster with: always a cluster
+on the computer the step runs on, this one or the job's node.
 """
 
 from __future__ import annotations
@@ -23,8 +27,12 @@ from dataclasses import dataclass
 
 import click
 
-from moseq2_common.computing import ComputingOptions, available_cores, hours
-from moseq2_common.options import Control, Options, option, with_control
+from moseq2_common.computing import ComputingOptions, available_cores
+from moseq2_common.options import Control, Options, option
+
+__all__ = ["COMPUTING", "PCA_JOB_CPUS", "PCA_STAGE", "ApplyPCAOptions", "ChangepointsOptions", "ClipScoresOptions",
+           "DaskOptions", "PCAInputOptions", "ScoresComputing", "TrainPCAComputing", "TrainPCAOptions",
+           "dask_settings"]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,9 +45,6 @@ class PCAInputOptions(Options):
                              help="How many frames are read and worked on at a time; fewer use less memory.")
     h5_path: str = option('/frames', '--h5-path', type=str,
                           help="Where the frames are inside each extraction's .h5 file.")
-    h5_mask_path: str = option('/frames_mask', '--h5-mask-path', type=str,
-                               help="Where the masks of the parts of the mouse hidden from the camera are inside "
-                                    "each extraction's .h5 file, for missing-data PCA.")
 
 
 _DASK_CACHE_HELP = ("The folder dask moves data to when its workers run out of memory (by default, the folder the "
@@ -48,17 +53,13 @@ _DASK_CACHE_HELP = ("The folder dask moves data to when its workers run out of m
 
 @dataclass(frozen=True, kw_only=True)
 class DaskOptions(Options):
-    """How the dask cluster a PCA step runs on is run, wherever it runs (``COMPUTING`` says where)."""
+    """How the dask cluster a PCA step runs on is run, on the computer it runs on (``COMPUTING`` says which)."""
 
     SECTION = "pca"
 
     dask_cache_path: str | None = option(None, '--dask-cache-path', '-d', type=click.Path(), help=_DASK_CACHE_HELP)
     dask_port: str = option('8787', '--dask-port', type=str,
                             help="The port of dask's dashboard, a web page that shows the work as it runs.")
-    processes: int = option(1, '-p', '--processes', type=int,
-                            help="How many dask processes each cluster job runs.")
-    timeout: float = option(5, '--timeout', type=float,
-                            help="How many minutes to wait for dask's workers to start before going on.")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -77,20 +78,6 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
     medfilter_time: tuple = option((0,), '--medfilter-time', type=int, multiple=True,
                                    help="The length, in frames, of a median filter applied to each pixel over time "
                                         "before training; 0 for none.")
-    missing_data: bool = option(False, '--missing-data', is_flag=True, type=bool,
-                                help="Allow for parts of the mouse hidden from the camera by cables or implants, "
-                                     "using each extraction's masks (missing-data PCA).",
-                                control=Control("toggle", "Allow for a hidden mouse",
-                                                help="Turn on if cables or implants hide part of the mouse in many "
-                                                     "frames."))
-    missing_data_iters: int = option(10, '--missing-data-iters', type=int,
-                                     help="How many rounds missing-data PCA takes to fill in the hidden parts.")
-    mask_threshold: float = option(-16, '--mask-threshold', type=float,
-                                   help="For missing-data PCA: a pixel whose mask value is below this counts as "
-                                        "hidden.")
-    mask_height_threshold: float = option(5, '--mask-height-threshold', type=float,
-                                          help="For missing-data PCA: a pixel counts as hidden only when it is "
-                                               "higher than this above the floor, in mm.")
     min_height: int = option(10, '--min-height', type=int,
                              help="Pixels lower than this above the floor, in mm, are set to the floor before "
                                   "training.")
@@ -111,8 +98,6 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
                                                     unit="% of frames", shown_as="percent",
                                                     help="Training on a share of the frames is faster for very "
                                                          "large projects."))
-    recon_pcs: int = option(10, '--recon-pcs', type=int,
-                            help="How many components missing-data PCA fills in the hidden parts with.")
     rank: int = option(25, '--rank', type=int,
                        help="How many components PCA finds: ways the mouse's shape changes from frame to frame. "
                             "Later steps use the first few.",
@@ -182,30 +167,28 @@ class ClipScoresOptions(Options):
                             help="Clip the frames from the end of each recording's scores instead of its start.")
 
 
-_WORKERS_HELP = "How many cluster jobs the work is split across."
-_PCA_WALL_TIME_HELP = ("How long each cluster job may run before the cluster stops it, as hours:minutes:seconds "
+#: The CPU cores a PCA step's cluster job asks for; dask runs one worker per core on the job's node, less one for
+#: the step itself (``moseq2_pca.util.local_workers``).
+PCA_JOB_CPUS = 8
+
+_PCA_WALL_TIME_HELP = ("How long the cluster job may run before the cluster stops it, as hours:minutes:seconds "
                        "(such as 6:00:00).")
 
 
 def _pca_wall_time():
     return option("6:00:00", "--wall-time", type=str, help=_PCA_WALL_TIME_HELP,
                   control=Control("number", "Time per job", minimum=1, maximum=72, unit="hours", shown_as="hours",
-                                  help="How long each job may run before the cluster stops it.",
+                                  help="How long the job may run before the cluster stops it.",
                                   show_if=("cluster_type", "slurm")))
 
 
-def _workers(what: str):
-    return option(8, "--nworkers", "-n", type=int, help=_WORKERS_HELP,
-                  control=Control("number", "Jobs at once", minimum=1, maximum=64,
-                                  help=f"{what} the work across this many cluster jobs.",
-                                  show_if=("cluster_type", "slurm")))
-
-
-def _prefix():
-    """``prefix`` as every step declares it (``ComputingOptions``), shown by the PCA steps' GUIs on the cluster."""
-    return with_control(ComputingOptions, "prefix",
-                        Control("text", "Commands before each job", placeholder="none",
-                                show_if=("cluster_type", "slurm")))
+def _memory(default: str):
+    return option(
+        default, "--memory", type=str,
+        help=f"How much memory the cluster job asks for, such as {default}. Dask's workers on the job's node share "
+             "80% of it.",
+        control=Control("number", "Memory per job", minimum=2, maximum=512, unit="GB", shown_as="gigabytes",
+                        help="How much memory the cluster job asks for.", show_if=("cluster_type", "slurm")))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -214,13 +197,8 @@ class TrainPCAComputing(ComputingOptions):
 
     STEP = "train-pca"
 
-    nworkers: int = _workers("Training splits")
-    memory: str = option(
-        "40GB", "--memory", type=str, help="How much memory each cluster job asks for, such as 40GB.",
-        control=Control("number", "Memory per job", minimum=2, maximum=512, unit="GB", shown_as="gigabytes",
-                        help="How much memory each cluster job asks for.", show_if=("cluster_type", "slurm")))
+    memory: str = _memory("64GB")
     wall_time: str = _pca_wall_time()
-    prefix: str = _prefix()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -229,9 +207,8 @@ class ScoresComputing(ComputingOptions):
 
     STEP = "scores-and-changepoints"
 
-    nworkers: int = _workers("Scores and changepoints split")
+    memory: str = _memory("32GB")
     wall_time: str = _pca_wall_time()
-    prefix: str = _prefix()
 
 
 #: The classes of the PCA computations, whose fields config.yaml's ``pca`` section may set.
@@ -242,22 +219,8 @@ COMPUTING = (TrainPCAComputing, ScoresComputing)
 
 
 def dask_settings(computing: ComputingOptions) -> dict:
-    """The settings dask starts a step's cluster with, from where the step runs (``computing``).
-
-    On this computer, a local cluster of one single-threaded worker per core the step may use (``cores``; every
-    core this process may use when it is None). On a SLURM cluster, ``nworkers`` jobs of one core each, in
-    ``partition``, each with ``memory`` and ``wall_time`` (the step's default time when it is ``auto``), written
-    as SLURM's ``HH:MM:SS``, and running ``prefix`` before its worker.
-    """
-    if computing.cluster_type == "slurm":
-        time = hours(computing.wall_time)
-        if time is None:
-            time = hours(type(computing)().wall_time)
-        seconds = int(round(time * 3600))
-        wall_time = f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
-        settings = {"cluster_type": "slurm", "queue": computing.partition, "nworkers": computing.nworkers,
-                    "cores": 1, "memory": computing.memory, "wall_time": wall_time}
-        if computing.prefix:
-            settings["job_script_prologue"] = [computing.prefix]
-        return settings
-    return {"cluster_type": "local", "nworkers": computing.cores or available_cores(), "cores": 1, "processes": 1}
+    """The settings dask starts a step's cluster with: a cluster on the computer the step runs on, of one
+    single-threaded worker per core the step may use (``cores``; every core this process may use when it is None,
+    which in a cluster job are the job's). A step set to run on a SLURM cluster runs here only as its job, on the
+    job's node, so ``cluster_type`` never places dask elsewhere."""
+    return {"cluster_type": "local", "nworkers": computing.cores or available_cores(), "cores": 1}

@@ -299,7 +299,7 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     monkeypatch.chdir(project)
     for name, calls in pca_steps.items():
         (notebook, notebook_place), (command_line, command_line_place) = calls
-        assert notebook.timeout == 5 and type(notebook.timeout) is int, name
+        assert notebook.chunk_size == 4000 and type(notebook.chunk_size) is int, name
         _same(command_line, notebook)
         _same(command_line_place, notebook_place)
 

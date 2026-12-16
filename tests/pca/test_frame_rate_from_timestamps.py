@@ -48,7 +48,7 @@ def apply(tmp_path, client, h5, yml):
     apply_pca_dask(
         np.ones((2, 16)), [h5], [yml], use_fft=False,
         clean_params={"gaussfilter_time": 0, "medfilter_time": [0]},
-        save_file=save_file, chunk_size=8, mask_params={}, missing_data=False,
+        save_file=save_file, chunk_size=8,
         client=client, h5_path="/frames",
     )
     return save_file + ".h5"

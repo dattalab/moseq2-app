@@ -162,7 +162,7 @@ def test_the_parameters_it_trained_with_are_recorded_in_it(pca, configured):
         trained = plain(read_yaml(io.StringIO(f.attrs["settings"])))
     record = read_record(pca / "pca.h5")
 
-    assert trained["missing_data"] is False
+    assert "missing_data" not in trained
     assert trained["gaussfilter_space"] == [1.5, 1]
     assert trained["medfilter_space"] == [0]
     assert trained["medfilter_time"] == [0]
