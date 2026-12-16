@@ -8,7 +8,9 @@ record of an extraction run with the settings the project resolves for it now
 ``moseq2-project.yaml`` listing them. Each extraction holds 200 frames of
 80 x 80 pixels with timestamps at 30 frames per second: a few poses, each held
 for a third to half a second before the next, with a little noise, so dask has
-something to train on and changepoints are found where the pose switches. Both
+something to train on and changepoints are found where the pose switches; and
+the scalars and arena mask an extraction holds (``write_scalars``), which the
+syllables' results a fit computes read. Both
 PCA steps' ``computing`` blocks are given one core, so a local run starts one
 dask worker.
 """
@@ -35,9 +37,42 @@ SESSIONS = (
 STEPS = ("train-pca", "scores-and-changepoints")
 
 
+#: The side of the synthetic arena, in pixels: the extractions' arena mask is this square inside a slightly larger
+#: frame, and the animal's centroid wanders in its middle.
+ARENA = 160
+
+
+def write_scalars(path: Path, uuid: str, *, frames: int = 200) -> Path:
+    """The scalars an extraction holds, and its arena mask (``metadata/extraction/roi``), added to the extraction at
+    ``path``: a centroid wandering in the middle of an ``ARENA``-pixel arena, a heading turning a little each frame,
+    and the sizes, height and speeds that follow, at 1 mm per pixel."""
+    rng = np.random.default_rng(sum(map(ord, uuid)) + 1)
+    x = np.clip(ARENA / 2 + np.cumsum(rng.normal(scale=1.5, size=frames)), 50, ARENA - 50)
+    y = np.clip(ARENA / 2 + np.cumsum(rng.normal(scale=1.5, size=frames)), 50, ARENA - 50)
+    angle = np.cumsum(rng.normal(scale=0.1, size=frames))
+    height = 25 + rng.normal(scale=2, size=frames)
+    step = np.concatenate([[0.0], np.hypot(np.diff(x), np.diff(y))])
+    rise = np.concatenate([[0.0], np.diff(height)])
+    scalars = {"centroid_x_px": x, "centroid_y_px": y, "centroid_x_mm": x, "centroid_y_mm": y, "angle": angle,
+               "velocity_2d_px": step, "velocity_2d_mm": step, "velocity_3d_px": np.hypot(step, rise),
+               "velocity_3d_mm": np.hypot(step, rise), "velocity_theta": np.concatenate([[0.0], np.diff(angle)]),
+               "width_px": 20 + rng.normal(size=frames), "length_px": 45 + rng.normal(size=frames),
+               "area_px": 700 + rng.normal(scale=20, size=frames), "width_mm": 20 + rng.normal(size=frames),
+               "length_mm": 45 + rng.normal(size=frames), "area_mm": 700 + rng.normal(scale=20, size=frames),
+               "height_ave_mm": height}
+    roi = np.zeros((ARENA + 20, ARENA + 20), dtype=bool)
+    roi[10:10 + ARENA, 10:10 + ARENA] = True
+    with h5py.File(path, "a") as f:
+        for name, values in scalars.items():
+            f[f"scalars/{name}"] = np.asarray(values, dtype="float32")
+        f["metadata/extraction/roi"] = roi
+    return path
+
+
 def write_extraction(path: Path, uuid: str, name: str, start: str, frames: int = 200) -> Path:
-    """A synthetic extraction at ``path``: ``frames`` frames of 80 x 80 pixels, timestamps, fps and uuid. The
-    frames hold one of six poses at a time, each for 10 to 15 frames, with noise."""
+    """A synthetic extraction at ``path``: ``frames`` frames of 80 x 80 pixels, timestamps, fps and uuid, and its
+    scalars and arena (``write_scalars``). The frames hold one of six poses at a time, each for 10 to 15 frames,
+    with noise."""
     rng = np.random.default_rng(sum(map(ord, uuid)))
     poses = rng.integers(0, 60, (6, 80, 80))
     held = []
@@ -52,7 +87,7 @@ def write_extraction(path: Path, uuid: str, name: str, start: str, frames: int =
         f["metadata/uuid"] = uuid
         f["metadata/acquisition/SessionName"] = name
         f["metadata/acquisition/StartTime"] = start
-    return path
+    return write_scalars(path, uuid, frames=frames)
 
 
 def set_computing(project: Project, step: str, **values) -> None:

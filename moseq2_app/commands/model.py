@@ -2,7 +2,9 @@
 
 ``moseq2 fit-model`` runs Fit model in the project in the working folder
 (``moseq2_model.project.fit_model``), the same function with the same settings
-the notebook's Fit model step calls. Settings typed as options are saved to the
+the notebook's Fit model step calls, and once the model is saved computes the
+syllables' results in the same run (``moseq2_viz.syllable_results.compute``,
+which it hands the fit as ``after``). Settings typed as options are saved to the
 project before the run, as the notebook saves its own; where it runs is
 ``config.yaml``'s ``computing.fit-model`` block. On this computer it fits in
 this process and returns once the fit has ended; on a SLURM cluster it submits
@@ -54,20 +56,24 @@ def submitted_line(job_id: str, *, follow: bool = True) -> str:
 
 
 def stopped_line(run) -> str:
-    """What ``moseq2 fit-model --stop`` says after stopping the fit ``run`` (W45); labelling in its words."""
+    """What ``moseq2 fit-model --stop`` says after stopping the fit ``run`` (W45); labelling in its words, and
+    stopped while computing the syllables' results, in theirs (Claude's draft)."""
+    from moseq2_model.project import what_is_kept, where_it_ended
+
     runner = f"job {run.job_id}" if run.job_id else f"process {run.pid}"
     what = "labelling" if run.labelling else "the fit"
-    return (f"Stopped {what} ({runner}) at {run.words.unit} {run.done or 0} of {run.total}; the model from before "
-            "is kept.")
+    return f"Stopped {what} ({runner}) {where_it_ended(run)}; {what_is_kept(run)}."
 
 
 def interrupted_line(run) -> str:
-    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45); labelling in its words."""
+    """What ``moseq2 fit-model`` says when Ctrl-C stops a fit running in it (W45); labelling in its words, and
+    stopped while computing the syllables' results, in theirs (Claude's draft)."""
+    from moseq2_model.project import what_is_kept, where_it_ended
+
     if run is None:
-        where = "the round it was at"
-    else:
-        where = f"{run.words.unit} {run.done or 0} of {run.total}"
-    return f"Stopped at {where}; the model from before is kept. Run `moseq2 fit-model` to start again."
+        return "Stopped at the round it was at; the model from before is kept. Run `moseq2 fit-model` to start again."
+    again = "finish them" if run.stage or run.finishing else "start again"
+    return f"Stopped {where_it_ended(run)}; {what_is_kept(run)}. Run `moseq2 fit-model` to {again}."
 
 
 # ------------------------------------------------------------------------------- in a project
@@ -80,7 +86,7 @@ def interrupted_line(run) -> str:
                    "running, follow that one.")
 @click.option("--stop", "stop_fit", is_flag=True, default=False,
               help="Stop the project's fit when it is queued or running, instead of fitting; the model from before "
-                   "is kept.")
+                   "is kept, or, once the fit has saved its model, that model and the syllables' results finished.")
 @even_if_out_of_date_option
 @common_options
 @click.pass_context
@@ -88,21 +94,24 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     """Fit the model: the syllables, the short movements behavior is made of, and how they follow each other.
 
     Run it in the project folder, after Scores and changepoints. It fits the PC scores of every included recording
-    and writes models/model.p, with its figures beside it, as the project's model. Kappa, the setting that decides
-    how long syllables last, is adjusted after every round so that syllables last --target-duration seconds at the
-    median; by default the median time between the changepoints. Settings typed as options are saved to the
+    and writes models/model.p, with its figures beside it, as the project's model, then computes each syllable's
+    statistics and crowd movie and groups similar syllables, into models/model/syllables. Kappa, the setting that
+    decides how long syllables last, is adjusted after every round so that syllables last --target-duration seconds
+    at the median; by default the median time between the changepoints. Settings typed as options are saved to the
     project first and stay saved when the fit is stopped or fails; they go back as they were only when the fit is
     refused before it starts and the project has a model from before. Where it runs is the project's computing
     settings for fit-model.
 
     On a cluster the fit is one job, and the command returns once it is submitted. Run `moseq2 show-status` to see
     where the fit stands. When Scores and changepoints is out of date, it asks whether to go ahead with the scores
-    as they are; without a terminal it stops, unless --even-if-out-of-date is given.
+    as they are; without a terminal it stops, unless --even-if-out-of-date is given. When the model is up to date
+    and only the syllables' results are unfinished (a fit stopped while computing them), it computes only them.
 
     When `moseq2 setup --trained-model` names a model fitted before, it labels every included recording with
     that model into models/model.p instead of fitting one.
     """
     from moseq2_model import project as model
+    from moseq2_viz.syllable_results import compute
 
     settings = typed_settings(ctx, FIT_CLASSES)
 
@@ -116,7 +125,7 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
         if not (wait and running is not None and running.live):
             try:
                 run = decided(lambda **answers: model.fit_model(project, settings=settings, reporter=reporter,
-                                                                **answers),
+                                                                after=compute, **answers),
                               command="fit-model", even_if_out_of_date=even_if_out_of_date)
             except KeyboardInterrupt:
                 click.echo(interrupted_line(model.fit_run(project)), file=capture.terminal())

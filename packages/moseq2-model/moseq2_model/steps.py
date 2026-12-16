@@ -57,7 +57,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
 from moseq2_common.report import Reporter, checkpoint, progress, reporting
-from moseq2_common.syllables import RENUMBERED, covering
+from moseq2_common.syllables import RENUMBERED, SHARE, covering
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
 from moseq2_model.options import ApplyOptions, FitOptions
 from moseq2_model.util import count_frames as _count_frames
@@ -148,10 +148,11 @@ def _write(output_file, contents, record: Record) -> Path:
     return output
 
 
-def used_syllables(labels, share: float = 0.99) -> int:
+def used_syllables(labels, share: float = SHARE) -> int:
     """How many syllables, counted from 0, make up ``share`` of the times syllables occur in ``labels`` (in the
-    model's numbering, the one that occurs most 0; labels below 0 are no syllable): Analysis's count
-    (``moseq2_common.syllables.covering``), so Fit model and Analysis name the same syllables."""
+    model's numbering, the one that occurs most 0; labels below 0 are no syllable). With the default share this is
+    the set every view shows (``moseq2_common.syllables.shown_syllables``), so Fit model and every later view name
+    the same syllables."""
     return covering(labels, share)
 
 

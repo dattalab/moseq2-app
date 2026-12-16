@@ -236,7 +236,7 @@ def test_a_recording_left_out_is_said_once_by_each_step(chain):
 
 def _analysis_written(monkeypatch) -> None:
     """Make ``moseq2_viz.project.analyze`` write each part's files, empty, with the record the part writes, in place
-    of computing it: the small project's extractions hold no scalars to analyze."""
+    of computing it: only the records matter here."""
     import dataclasses
 
     from moseq2_common.records import record_text

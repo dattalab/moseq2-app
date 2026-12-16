@@ -327,14 +327,6 @@
 .m2-trace { fill: none; stroke-width: 2; }
 .m2-swatch-dash { background: none !important; border-top: 2px dashed var(--m2-soft); height: 0; width: 14px; vertical-align: 3px; }
 
-/* A strip of syllables. */
-.m2-strip-wrap { max-width: 640px; }
-.m2-segs { display: flex; gap: 2px; }
-.m2-seg { height: 24px; min-width: 2px; border-radius: 3px; }
-.m2-seg.rest { background: var(--m2-rule-strong); }
-.m2-swatch-rest { background: var(--m2-rule-strong); }
-.m2-strip-axis-labels { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--m2-soft); margin-top: 4px; }
-
 /* Groups: one row per recording, and a bar for setting several at once. */
 .m2-group-row { display: grid; grid-template-columns: 1fr 220px; align-items: center; gap: 12px; padding: 6px 14px; border-top: 1px solid var(--m2-rule); }
 .m2-plan-head + .m2-group-row { border-top: none; }

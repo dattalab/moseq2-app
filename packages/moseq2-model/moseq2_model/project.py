@@ -50,11 +50,24 @@ GPU and JAX finds none (W36), keeps to the cores it may use, and fits the
 included recordings' PC scores (``moseq2_model.steps.fit_model``) into
 ``models/model.p`` (``MODEL_FILE``) with its record, which notes the
 recordings, their groups, the target and where it ran. It makes the model the
-project's current one in ``moseq2-project.yaml``, saves its three figures beside
-it (``FIGURES``: how long syllables last, a few seconds of one recording's
-syllables, how often each is used), and ends with W33. A fit that stops (Stop,
-Ctrl-C, its parameters going NaN, W39) writes nothing, so the model from before
-is kept.
+project's current one in ``moseq2-project.yaml``, saves its two figures beside
+it (``FIGURES``: how long syllables last, how often each is used), and says W33.
+A fit that stops before then (Stop, Ctrl-C, its parameters going NaN, W39)
+writes nothing, so the model from before is kept.
+
+The same run then computes the syllables' results, the stages
+``moseq2_common.syllables.AFTER_FIT`` names (each syllable's statistics and
+crowd movie, the groups of similar syllables and each group's movie), through
+the ``after`` it is given: ``moseq2_viz.syllable_results.compute``, which the
+app passes for ``moseq2 fit-model``, the notebook's fit process and a cluster
+job alike, so this package never imports moseq2-viz. The fit counts as finished
+once they are done: its progress file counts each stage on a bar of that
+stage's name, and ``FitRun.stage`` says which is running. A run stopped or
+failed during them keeps the model it fitted and the stages it finished; whether
+they are finished is part of Fit model's judgement (``moseq2_viz`` joins its
+outputs to the step's, ``moseq2_common.up_to_date.JOINED``), and while the model
+is up to date and they are not, the next run computes only them, without fitting
+again (the job file's ``finish``).
 
 A fit refused before it runs, once step 2 saved its settings (W28, W30, the
 cluster refusing its job), puts the fit settings it saved back as they were
@@ -138,7 +151,7 @@ from moseq2_common.records import read_record, unchanged
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
     submit
-from moseq2_common.syllables import occurrences
+from moseq2_common.syllables import AFTER_FIT, occurrences
 from moseq2_common.trained import TrainedModel, missing_model, own_file, project_of, trained
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.up_to_date import Input, Judged, Output, Reason, Setting, Step, Walk, input_entry
@@ -151,7 +164,7 @@ from moseq2_model.train.util import FIT_BAR, FitNaNError
 __all__ = ["FIGURES", "FIT_CLASSES", "JOB_FILE", "JOB_LOG", "JOB_NAME", "LOCK_FILE", "MODEL_FILE", "MODELS_FOLDER",
            "PROGRESS_FILE", "STALLED_AFTER", "STARTING_FILE", "SUBMITTED_FILE", "DECLARED_STEPS", "FitRun",
            "fit_model", "fit_results", "fit_run", "fit_running_text", "follow", "gpu_devices", "labelling_line",
-           "run_job", "start", "stop", "target_duration"]
+           "run_job", "start", "stop", "target_duration", "what_is_kept", "where_it_ended"]
 
 #: The folder in the project holding the model and its figures.
 MODELS_FOLDER = "models"
@@ -159,7 +172,7 @@ MODELS_FOLDER = "models"
 MODEL_FILE = "models/model.p"
 #: The figures saved beside the model: how long syllables last, a few seconds of one recording's syllables, and
 #: how often each syllable is used.
-FIGURES = ("syllable_lengths", "syllable_example", "syllable_usage")
+FIGURES = ("syllable_lengths", "syllable_usage")
 #: The fit's job file, which every fit runs from.
 JOB_FILE = "models/fit-job.yaml"
 #: Where the fit went: its process and computer, or its job's id, when and from where.
@@ -229,6 +242,11 @@ class FitRun:
     #: Whether it labels the recordings with a model fitted before rather than fitting one; ``done`` and
     #: ``total`` then count recordings.
     labelling: bool = False
+    #: The stage of the syllables' results it is at once the model is saved (one of
+    #: ``moseq2_common.syllables.AFTER_FIT``), ``done`` and ``total`` then counting that stage's; None before.
+    stage: str | None = None
+    #: Whether it only computes the syllables' results of a model already fitted (the job file's ``finish``).
+    finishing: bool = False
 
     @property
     def words(self) -> _Words:
@@ -605,6 +623,8 @@ class _Prepared:
     #: The fit settings ``config.yaml`` held before the run saved its own (``_before``), put back when the start is
     #: refused before the fit runs (``_put_back``).
     before: Mapping | None = None
+    #: Whether the run only computes the syllables' results of the model as it is (``_only_results``).
+    finishing: bool = False
 
 
 def _count(scores: Path, uuids: Sequence[str], var_name: str) -> int:
@@ -625,10 +645,29 @@ def _where_it_runs(computing: FitComputing, where: str) -> dict:
             "cores": None if on_cluster else computing.cores, "gpus": computing.gpus if on_cluster else None}
 
 
-def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: bool | None) -> _Prepared | None:
+#: What a run says when the model is up to date and only its syllables' results are not (Claude's draft).
+FINISHING = ("The model in {model} is up to date and its syllables' results are unfinished, so this run computes "
+             "them without fitting again.")
+
+
+def _only_results(project: Project) -> bool:
+    """Whether the model is up to date with the settings saved and only the syllables' results, which
+    ``moseq2_viz`` joins to Fit model's outputs (``moseq2_common.up_to_date.JOINED``), are not."""
+    judged = Walk(project).step("fit-model")
+    if judged is None or "" not in judged.outputs or len(judged.outputs) < 2:
+        return False
+    return judged.outputs[""].state == "current" and any(
+        state.state != "current" for name, state in judged.outputs.items() if name != "")
+
+
+def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: bool | None, *,
+             finish: bool = False) -> _Prepared | None:
     """Steps 1 to 5 of the module docstring: the checks, the settings saved, the target and the job file; None when
     told not to go ahead while Scores and changepoints is out of date. A check that stops after the settings were
-    saved puts them back (``_put_back``)."""
+    saved puts them back (``_put_back``). A run whose model is up to date while its syllables' results are not
+    computes only them (``_only_results``, the job file's ``finish``), when it computes them at all: always on the
+    cluster and in ``start``'s process, which run ``moseq2 run-job``, and in ``fit_model``'s when it is given
+    ``after`` (``finish``)."""
     _check_typed(typed)
     check_not_old(project.folder)
     last = _check_not_running(project)
@@ -651,8 +690,13 @@ def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: 
         recordings = _included(project)
         _check_groups(project, opts, recordings, typed)
         fps = _frame_rate(project, recordings)
+        finishing = (finish or computing.cluster_type == "slurm") and _only_results(project)
+        if finishing:
+            report.current().status(FINISHING.format(model=_path(project, MODEL_FILE)))
         seconds = None
-        if opts.kappa is None:
+        if finishing:
+            pass
+        elif opts.kappa is None:
             seconds = float(opts.target_duration) if opts.target_duration is not None else \
                 _changepoints_median(project)
         else:
@@ -669,13 +713,13 @@ def _prepare(project: Project, typed: Mapping, where: str, even_if_out_of_date: 
             "groups": {item["key"]: item["group"] for item in recordings},
             "exclude": left_out,
             "target_duration": seconds, "target_frames": None if seconds is None else seconds * fps, "fps": fps,
-            **_where_it_runs(computing, where), "started": _now()})
+            **_where_it_runs(computing, where), "started": _now(), **({"finish": True} if finishing else {})})
         frames = _count(_scores_file(project), [item["uuid"] for item in recordings], opts.var_name)
     except BaseException:
         _put_back(project, before)
         raise
-    return _Prepared(opts=opts, computing=computing, job_file=job_file, frames=frames, rounds=opts.num_iter,
-                     before=before)
+    return _Prepared(opts=opts, computing=computing, job_file=job_file, frames=frames,
+                     rounds=1 if finishing else opts.num_iter, before=before, finishing=finishing)
 
 
 def labelling_line(named: TrainedModel) -> str:
@@ -790,6 +834,8 @@ def _submitted(prepared: _Prepared) -> dict:
     noted = {"settings_file": prepared.job_file.name, "rounds": prepared.rounds}
     if prepared.labelling:
         noted["labelling"] = True
+    if prepared.finishing:
+        noted["finishing"] = True
     return noted
 
 
@@ -820,20 +866,22 @@ def _submit(project: Project, prepared: _Prepared) -> FitRun:
 
 
 def fit_model(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,
-              reporter: Reporter | None = None) -> FitRun | None:
+              reporter: Reporter | None = None, after: Callable[[Project], object] | None = None) -> FitRun | None:
     """Fit model in ``project`` (module docstring): on this computer, in this process, returning once the fit has
     ended; on a cluster, submitting the job and returning at once. Where the fit stands, as a ``FitRun``.
 
     While Scores and changepoints is out of date, ``even_if_out_of_date`` decides whether to go ahead with the
     scores as they are (None: raise ``EarlierOutOfDate`` before anything is saved; False: nothing is done, and None
-    is returned). Ctrl-C, or a stop the reporter asks for, stops the fit: the model from before is kept, the
-    settings typed stay saved, and the submission record notes it as stopped.
+    is returned). Ctrl-C, or a stop the reporter asks for, stops the fit: the model from before is kept (or, once
+    the model is saved, the model and the syllables' results finished), the settings typed stay saved, and the
+    submission record notes it as stopped. ``after`` computes the syllables' results once the model is saved, on
+    this computer (``run_job``); a job on the cluster computes them through ``moseq2 run-job``.
     """
     typed = dict(settings or {})
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
     with reporting(reporter):
         with _starting(project):
-            prepared = _prepare(project, typed, started_from(), even_if_out_of_date)
+            prepared = _prepare(project, typed, started_from(), even_if_out_of_date, finish=after is not None)
             if prepared is None:
                 return None
             if prepared.computing.cluster_type == "slurm":
@@ -846,7 +894,7 @@ def fit_model(project: Project, *, settings: Mapping | None = None, even_if_out_
                 _put_back(project, prepared.before)
                 raise
         try:
-            run_job(prepared.job_file)
+            run_job(prepared.job_file, after=after)
         except (KeyboardInterrupt, StepStopped):
             _mark(project, of=_names_this_process, stopped=_now())
             raise
@@ -872,7 +920,7 @@ def start(project: Project, *, settings: Mapping | None = None, even_if_out_of_d
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
     with _starting(project):
         with reporting(reporter):
-            prepared = _prepare(project, typed, started_from(), even_if_out_of_date)
+            prepared = _prepare(project, typed, started_from(), even_if_out_of_date, finish=True)
         if prepared is None:
             return None
         if prepared.computing.cluster_type == "slurm":
@@ -954,16 +1002,42 @@ def _terminate_as_interrupt():
         signal.signal(signal.SIGTERM, previous)
 
 
-def run_job(job_file: str | os.PathLike, *,
-            reporter: Reporter | None = None) -> steps.FitResult | steps.ApplyResult:
+class _Stages:
+    """The reporter the syllables' results are computed under: their bars and warnings go to the progress file
+    (and on to the log), their status lines to the log alone, so the file's ``stage`` names the stage running
+    (``FitRun.stage``)."""
+
+    def __init__(self, progress: ProgressFileReporter, log: Reporter):
+        self._progress = progress
+        self._log = log
+
+    def status(self, text: str) -> None:
+        self._log.status(text)
+
+    def warning(self, text: str) -> None:
+        self._progress.warning(text)
+
+    def progress(self, label: str, total: int | None = None, *, unit: str = ""):
+        return self._progress.progress(label, total, unit=unit)
+
+    def stop_requested(self) -> bool:
+        return self._progress.stop_requested()
+
+
+def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
+            after: Callable[[Project], object] | None = None) -> steps.FitResult | steps.ApplyResult | None:
     """Run the fit a job file names (``moseq2 run-job``): the file's ``model`` section is the fit's settings, its
     ``job:`` block the project, the recordings with their uuids and groups, the target and the cores and GPUs.
     A ``job:`` block naming a ``trained_model`` labels the recordings with it instead (module docstring).
 
-    Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and ends
-    with W33. What it does goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
-    ``PROGRESS_FILE``, its rounds (or recordings) counted and how it ended said. A fit that stops or fails writes
-    no model and leaves ``config.yaml`` as it is, holding the settings it was started with (module docstring).
+    Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and says
+    W33, then computes the syllables' results with ``after`` (``moseq2_viz.syllable_results.compute``, which the
+    app passes; nothing when None); with the ``job:`` block's ``finish``, it computes only them. What it does
+    goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into ``PROGRESS_FILE``: the
+    rounds (or recordings), then each stage of the results on a bar of its name, and how it ended. A fit that
+    stops or fails before its model is saved writes no model and leaves ``config.yaml`` as it is, holding the
+    settings it was started with (module docstring); one that stops or fails computing the results keeps the
+    model and the stages it finished.
     """
     data = read_config(job_file)
     check_top_level(job_file, data)
@@ -973,13 +1047,19 @@ def run_job(job_file: str | os.PathLike, *,
     cls = ApplyOptions if labelling else FitOptions
     opts = cls.resolve(config=read_settings(job_file, cls, stage_classes=MODEL_STAGE))
     with reporting(reporter) as reporter:
-        progress = ProgressFileReporter(_path(project, PROGRESS_FILE), bar=steps.APPLY_BAR if labelling else FIT_BAR,
+        progress = ProgressFileReporter(_path(project, PROGRESS_FILE), bar=steps.APPLY_BAR if labelling else None,
                                         also=reporter)
         with progress, reporting(progress), _terminate_as_interrupt():
             with step_lock(project, "fit-model", where=job.get("where")):
                 _check_gpus(job)
                 with _cores(job.get("cores")):
-                    return _label(project, opts, job) if labelling else _fit(project, opts, job)
+                    if labelling:
+                        return _label(project, opts, job)
+                    result = None if job.get("finish") else _fit(project, opts, job)
+                    if after is not None:
+                        with reporting(_Stages(progress, reporter)):
+                            after(project)
+                    return result
 
 
 def _start_record(project: Project, opts: FitOptions, job: Mapping, scores: Path) -> records.Record:
@@ -1145,14 +1225,14 @@ def _died(run: dict, record: Mapping, log: Path | None, progress: Mapping | None
     file still saying ``running`` was ended outright, as one the system killed is, even when no exit code was
     noted (the kernel that started it was restarted, so nothing waited for it)."""
     words = _words(bool(record.get("labelling")))
-    where = f"{words.unit} {run['done'] or 0} of {run['total']}"
+    where = where_it_ended(FitRun(state="failed", **run))
     verb = "label" if words is _LABELLING else "fit"
     code = record.get("exit_code")
     killed = code is None and progress is not None and progress.get("state") == "running" \
         and record.get("host") == socket.gethostname()
     if code in _KILLED or killed:
         return ExpectedError(
-            f"{words.The} ended at {where} without finishing: this computer stopped it, which almost always "
+            f"{words.The} ended {where} without finishing: this computer stopped it, which almost always "
             "means it ran out of memory.",
             fix=f"{verb} on the cluster (Where it runs), where a job can ask for more memory, or close other "
                 f"notebooks and programs and press {words.button} again.",
@@ -1161,7 +1241,7 @@ def _died(run: dict, record: Mapping, log: Path | None, progress: Mapping | None
     log_text = log if log is not None else "the output of the command that ran it"
     ended = f" (exit code {code})" if code is not None else ""
     whose = "the labelling's" if words is _LABELLING else "the fit's"
-    return ExpectedError(f"{words.The} ended at {where} without finishing{ended}.",
+    return ExpectedError(f"{words.The} ended {where} without finishing{ended}.",
                          fix=f"read {whose} log, {log_text}, then press {words.button} again.",
                          command_line_fix=f"read {whose} log, {log_text}, then run `moseq2 fit-model` again.")
 
@@ -1191,10 +1271,12 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
     """``fit_run``'s reading of where the fit ``record`` notes stands, from its progress file and its job."""
     log = _path(project, f"{MODELS_FOLDER}/{record['log']}") if record.get("log") else None
     total = progress.get("total") if progress is not None and progress.get("total") else record.get("rounds")
+    stage = progress.get("stage") if progress is not None else None
     run = dict(where=str(record.get("where") or "script"), started=record.get("started"), job_id=job_id,
                pid=record.get("pid"), host=record.get("host"),
                done=progress.get("done") if progress is not None else 0, total=total, log=log,
-               labelling=bool(record.get("labelling")))
+               labelling=bool(record.get("labelling")), stage=stage if stage in AFTER_FIT else None,
+               finishing=bool(record.get("finishing")))
     finished = progress is not None and progress["state"] == "finished"
     if finished:
         return FitRun(state="done", **{**run, "done": total})
@@ -1234,16 +1316,39 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
     return FitRun(state="running", **run)
 
 
+#: What each stage of the syllables' results counts, as its bar says.
+_STAGE_UNITS = dict(zip(AFTER_FIT, ("recordings", "syllables", "steps", "groups")))
+
+
+def where_it_ended(run: FitRun) -> str:
+    """Where ``run`` stopped or ended, as a message says it (Claude's drafts): "at round 3 of 10" while it
+    fitted, "while rendering each syllable's crowd movie (12 of 40)" once it computed the syllables' results."""
+    if run.stage:
+        return f"while {run.stage[0].lower()}{run.stage[1:]} ({run.done or 0} of {run.total})"
+    if run.finishing:
+        return "before computing the syllables' results"
+    return f"at {run.words.unit} {run.done or 0} of {run.total}"
+
+
+def what_is_kept(run: FitRun) -> str:
+    """What a stopped ``run`` leaves, as a message says it (Claude's drafts): the model from before, or, once it
+    saved its model, that model and the syllables' results it finished."""
+    if run.stage or run.finishing:
+        return "the model is kept, with the syllables' results finished so far"
+    return "the model from before is kept"
+
+
 def state_line(run: FitRun) -> str:
     """What following a fit says when it reaches ``run``'s state (Claude's drafts)."""
     words = run.words
     if run.state == "queued":
         return f"{words.The} is waiting in the queue as job {run.job_id}."
+    if run.state == "running" and (run.stage or run.finishing):
+        return f"Computing the syllables' results as {run.runner}."
     if run.state == "running":
         return f"{'Labelling' if run.labelling else 'Fitting'} as {run.runner}."
     if run.state == "stopped":
-        return (f"{words.The} was stopped at {words.unit} {run.done or 0} of {run.total}; the model from before is "
-                "kept.")
+        return f"{words.The} was stopped {where_it_ended(run)}; {what_is_kept(run)}."
     if run.state == "done":
         return f"{words.The} finished."
     return f"{words.The} failed: {run.problem}"
@@ -1251,12 +1356,14 @@ def state_line(run: FitRun) -> str:
 
 def follow(project: Project, *, reporter: Reporter | None = None, every: float = 3.0) -> FitRun | None:
     """Follow the project's fit until it ends, checking every ``every`` seconds (``fit_run``): a status line each
-    time it changes state, its rounds on the bar ``FIT_BAR``, and W33 once it is done. A fit that failed raises
-    its problem; one that was stopped says so. Returns the run as it ended; None when no fit was started."""
+    time it changes state, its rounds on the bar ``FIT_BAR``, then each stage of the syllables' results on a bar
+    of its name, and W33 once it is done. A fit that failed raises its problem; one that was stopped says so.
+    Returns the run as it ended; None when no fit was started."""
     with reporting(reporter) as reporter:
         said = None
         shown = 0
         bar = None
+        label = None
         try:
             while True:
                 run = fit_run(project)
@@ -1266,10 +1373,14 @@ def follow(project: Project, *, reporter: Reporter | None = None, every: float =
                 if line is not None and line != said:
                     reporter.status(line)
                     said = line
-                if run.state == "running" and run.total:
+                now = run.stage or (steps.APPLY_BAR if run.labelling else FIT_BAR)
+                if run.state == "running" and run.total and not (run.finishing and run.stage is None):
+                    if bar is not None and now != label:
+                        bar.__exit__(None, None, None)
+                        bar, shown = None, 0
                     if bar is None:
-                        bar = reporter.progress(steps.APPLY_BAR if run.labelling else FIT_BAR, run.total,
-                                                unit=f"{run.words.unit}s")
+                        unit = _STAGE_UNITS[run.stage] if run.stage else f"{run.words.unit}s"
+                        bar, label = reporter.progress(now, run.total, unit=unit), now
                         bar.__enter__()
                     done = int(run.done or 0)
                     if done > shown:
@@ -1291,8 +1402,10 @@ def follow(project: Project, *, reporter: Reporter | None = None, every: float =
 
 def stop(project: Project) -> FitRun | None:
     """Stop the project's fit when it is queued or running: cancel its job (``scancel``), or end its process on
-    this computer; the submission record notes when. The fit writes nothing, so the model from before is kept.
-    Returns the run as it stood when stopped; None when no fit was queued or running."""
+    this computer; the submission record notes when. A fit stopped before its model is saved writes nothing, so
+    the model from before is kept; one stopped while computing the syllables' results keeps its model and the
+    results it finished (``what_is_kept``). Returns the run as it stood when stopped; None when no fit was queued
+    or running."""
     run = fit_run(project)
     if run is None or not run.live:
         return None
@@ -1328,8 +1441,10 @@ def stop(project: Project) -> FitRun | None:
 CURRENT = "Up to date: fitted to all {n} included recordings, {when}."
 CURRENT_LABELLED = "Up to date: all {n} included recordings labelled with the model from {project}, {when}."
 #: W43 while a fit runs; while its job waits in the cluster's queue (Claude's draft); and until its first round
-#: ends (in place of "round 0 of N").
+#: ends (in place of "round 0 of N"). Once the model is saved, while the run computes the syllables' results
+#: (Claude's draft).
 FITTING = "Fitting: round {done} of {total}, started {when}{where}."
+AFTER_FITTING = "Model fitted; {stage}: {done} of {total}, started {when}{where}."
 QUEUED = "Waiting in the cluster's queue since {when}."
 GETTING_READY = "Getting ready…"
 #: W56's progress while the step labels the recordings with a model fitted before, in W43's form.
@@ -1354,12 +1469,16 @@ ADDED_NOTE = " (Analysis leaves {it} out)"
 
 def fit_running_text(run: FitRun) -> str:
     """What Fit model's status says while ``run`` is queued or running (W43): "Getting ready…" for a fit no round
-    of which has ended."""
+    of which has ended; once the model is saved, the stage of the syllables' results it is at."""
     if run.state == "queued":
         return QUEUED.format(when=time_of_day(run.started))
-    if run.state == "running" and not run.labelling and not run.done:
-        return GETTING_READY
     where = " on the cluster" if run.job_id else ""
+    if run.state == "running" and run.stage:
+        return AFTER_FITTING.format(stage=f"{run.stage[0].lower()}{run.stage[1:]}", done=run.done or 0,
+                                    total=run.total if run.total is not None else "?",
+                                    when=time_of_day(run.started), where=where)
+    if run.state == "running" and not run.labelling and (not run.done or run.finishing):
+        return GETTING_READY
     total = run.total if run.total is not None else "?"
     return (LABELLING if run.labelling else FITTING).format(done=run.done or 0, total=total,
                                                             when=time_of_day(run.started), where=where)
@@ -1476,12 +1595,8 @@ DECLARED_STEPS = (
 
 #: The histogram of how long syllables last: 0 to 2 s in tenths.
 DURATION_EDGES = np.round(np.arange(0, 2.05, 0.1), 2)
-#: How many seconds of one recording the example shows.
-EXAMPLE_SECONDS = 8
 #: How many syllables the usage chart shows, numbered from 0 as the model numbers them.
 SHOWN_SYLLABLES = 30
-#: The colors of the example's three most used syllables, as the GUI draws them; the rest are grey.
-STRIP_COLORS = ("#2aa654", "#d66919", "#00a0ce")
 
 
 def _runs(labels: np.ndarray) -> list[tuple[int, int]]:
@@ -1493,28 +1608,14 @@ def _runs(labels: np.ndarray) -> list[tuple[int, int]]:
     return [(int(part[0]), len(part)) for part in np.split(labels, change)]
 
 
-def _segments(labels: np.ndarray) -> list[list[int]]:
-    found, current, count = [], int(labels[0]), 0
-    for value in labels:
-        if int(value) == current:
-            count += 1
-        else:
-            found.append([current, count])
-            current, count = int(value), 1
-    found.append([current, count])
-    return found
-
-
 def fit_results(project: Project) -> dict:
     """What Fit model's GUI shows of the project's model: the most syllables it could use (``max_states``), how
     many make up 99% of the times syllables occur (``used``, counted as Analysis counts, ``steps.used_syllables``),
     the kappa it ended with, how long syllables last (``median`` and a histogram, ``hist`` over ``edges``, in
     seconds) and what it aimed for (``target``, seconds; None with kappa held fixed), each syllable's share of the
     times syllables occur, by its number in the model, which puts the one that occurs most first (``usage``,
-    syllables 0 to 29, those that occur), and eight seconds of the first recording's syllables (``strip``: its
-    ``session``, its ``segments`` as [syllable, frames] and the three that fill most of it, ``colored``), at ``fps``
-    frames a second; empty when there is no model, or none that can be read. Labels written with a model fitted
-    before aim for nothing (``target`` None)."""
+    syllables 0 to 29, those that occur), and the frame rate (``fps``); empty when there is no model, or none that
+    can be read. Labels written with a model fitted before aim for nothing (``target`` None)."""
     try:
         return _fit_results(project)
     except (OSError, KeyError, ValueError, TypeError, EOFError, BookkeepingError):
@@ -1538,16 +1639,6 @@ def _fit_results(project: Project) -> dict:
     hist, _ = np.histogram(durations, bins=DURATION_EDGES)
     applied = model.get("pre_trained_model_path")
     target = None if applied else run.get("target_frames")
-    keys = {session.uuid: key for key, session in load(project).sessions.items() if session.uuid}
-    first = labels[0]
-    window = int(min(len(first), round(EXAMPLE_SECONDS * fps)))
-    begin = max(0, (len(first) - window) // 2)
-    segments = _segments(first[begin:begin + window])
-    filling: dict = {}
-    for syllable, frames in segments:
-        if syllable >= 0:
-            filling[syllable] = filling.get(syllable, 0) + frames
-    colored = [int(s) for s, _ in sorted(filling.items(), key=lambda item: -item[1])[:3]]
     return {
         "max_states": int(run.get("max_states") or model["model_parameters"].get("max_states") or 100),
         "used": steps.used_syllables(labels),
@@ -1556,14 +1647,12 @@ def _fit_results(project: Project) -> dict:
         "target": None if target is None else float(target) / fps,
         "hist": hist.tolist(), "edges": DURATION_EDGES.tolist(),
         "usage": [{"syllable": int(s), "share": float(counts[s] / counts.sum())} for s in shown],
-        "strip": {"session": keys.get(model["keys"][0], str(model["keys"][0])), "segments": segments,
-                  "colored": colored},
         "fps": fps,
     }
 
 
 def _save_figures(project: Project) -> None:
-    """Draw the GUI's three charts of the model and save each beside it with its record (``FIGURES``)."""
+    """Draw the GUI's two charts of the model and save each beside it with its record (``FIGURES``)."""
     from matplotlib.figure import Figure
 
     from moseq2_common.figures import save_figure
@@ -1592,28 +1681,6 @@ def _save_figures(project: Project) -> None:
     figure.tight_layout()
     save_figure(figure, folder / FIGURES[0], record)
 
-    strip = results["strip"]
-    fps = results["fps"]
-    figure = Figure(figsize=(8, 1.6))
-    axes = figure.add_subplot()
-    start = 0
-    for syllable, frames in strip["segments"]:
-        color = STRIP_COLORS[strip["colored"].index(syllable)] if syllable in strip["colored"] else "#d8d6d0"
-        axes.barh(0, frames / fps, left=start / fps, color=color, edgecolor="white", linewidth=0.5)
-        start += frames
-    for k, syllable in enumerate(strip["colored"]):
-        axes.barh(0, 0, color=STRIP_COLORS[k], label=f"syllable {syllable}")
-    axes.barh(0, 0, color="#d8d6d0", label="other syllables")
-    axes.set_xlim(0, start / fps if start else 1)
-    axes.set_yticks([])
-    axes.set_xlabel("Seconds")
-    axes.set_title(f"{start / fps:.0f} seconds of {strip['session']}, as the model labels it", fontsize=10)
-    axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.6), ncol=4, fontsize=8, frameon=False)
-    for side in ("top", "right", "left"):
-        axes.spines[side].set_visible(False)
-    figure.tight_layout()
-    save_figure(figure, folder / FIGURES[1], record)
-
     usage = results["usage"]
     figure = Figure(figsize=(8, 3))
     axes = figure.add_subplot()
@@ -1626,4 +1693,4 @@ def _save_figures(project: Project) -> None:
     for side in ("top", "right"):
         axes.spines[side].set_visible(False)
     figure.tight_layout()
-    save_figure(figure, folder / FIGURES[2], record)
+    save_figure(figure, folder / FIGURES[1], record)

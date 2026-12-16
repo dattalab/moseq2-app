@@ -108,8 +108,9 @@ __all__ = ["ANALYZE_SETTINGS", "CROWD_MOVIES", "DECLARED_STEPS", "FIGURES", "GRO
 
 #: Where Fit model writes the project's model, for a project whose ``moseq2-project.yaml`` names none.
 MODEL_FILE = "models/model.p"
-#: The share of the times syllables occur that the analysis's syllables make up.
-SHARE = 0.99
+#: The share of the times syllables occur that the analysis's syllables make up: the set every view shows
+#: (``moseq2_common.syllables.shown_syllables``).
+SHARE = syllables.SHARE
 #: How many syllables, most used first, the share-of-frames chart and the transition grids show.
 GROUP_CHART = 12
 TRANSITION_CHART = 8
