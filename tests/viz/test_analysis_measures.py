@@ -68,6 +68,7 @@ def fitted(tmp_path_factory):
     from moseq2_viz.syllable_results import compute
 
     project = model_project(tmp_path_factory.mktemp("analysis_measures") / "project", groups=GROUPS)
+    np.random.seed(0)  # the sampler's seed comes from numpy's global generator: the same fit whatever ran before
     model.fit_model(project, even_if_out_of_date=True, after=compute, reporter=CollectingReporter())
     _analyze(project)
     return project

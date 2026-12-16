@@ -17,6 +17,7 @@ import shutil
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import moseq2_pca.util as pca_util
@@ -55,7 +56,8 @@ def fitted_project(folder: Path, *, model: Mapping | None = None, groups: Mappin
                    after: Callable[[Project], None] | None = None) -> Project:
     """A project whose model was fitted: its PCA trained, its scores and changepoints computed, its model fitted
     with ``FAST`` and ``model`` over it, its recordings in ``groups`` when given. ``after`` is what Fit model's run
-    does once the fit is saved (``moseq2_model.project.fit_model``)."""
+    does once the fit is saved (``moseq2_model.project.fit_model``). numpy's global generator is seeded before the
+    fit, which draws its sampler's seed from it, so the fit is the same whatever tests ran before."""
     from moseq2_model import project as fit
     from moseq2_pca.project import scores_and_changepoints, train_pca
 
@@ -67,6 +69,7 @@ def fitted_project(folder: Path, *, model: Mapping | None = None, groups: Mappin
     with pca_machine():
         train_pca(project, reporter=reporter)
         scores_and_changepoints(project, reporter=reporter)
+    np.random.seed(0)  # the sampler's seed comes from numpy's global generator: the same fit whatever ran before
     fit.fit_model(project, after=after, reporter=reporter)
     return project
 
