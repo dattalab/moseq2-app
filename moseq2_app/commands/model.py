@@ -4,8 +4,8 @@
 ``moseq2 fit-model`` runs Fit model in the project in the working folder
 (``moseq2_model.project.fit_model``), the same function with the same settings
 the notebook's Fit model step calls, and once the model is saved computes the
-syllables' results in the same run (``moseq2_viz.syllable_results.compute``,
-which it hands the fit as ``after``). Settings typed as options are saved to the
+syllables' results in the same run, then writes Name syllables' exports
+(``moseq2_viz.names.after_fit``, which it hands the fit as ``after``). Settings typed as options are saved to the
 project before the run, as the notebook saves its own; where it runs is
 ``config.yaml``'s ``computing.fit-model`` block. On this computer it fits in
 this process and returns once the fit has ended; on a SLURM cluster it submits
@@ -128,7 +128,7 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     and only the syllables' results are unfinished (a fit stopped while computing them), it computes only them.
     """
     from moseq2_model import project as model
-    from moseq2_viz.syllable_results import compute
+    from moseq2_viz.names import after_fit
 
     settings = typed_settings(ctx, FIT_CLASSES)
 
@@ -142,7 +142,7 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
         if not (wait and running is not None and running.live):
             try:
                 run = decided(lambda **answers: model.fit_model(project, settings=settings, reporter=reporter,
-                                                                after=compute, **answers),
+                                                                after=after_fit, **answers),
                               command="fit-model", even_if_out_of_date=even_if_out_of_date)
             except KeyboardInterrupt:
                 click.echo(interrupted_line(model.fit_run(project)), file=capture.terminal())

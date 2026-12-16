@@ -100,6 +100,7 @@ STEPS = {
     "train-pca": "Train PCA",
     "scores-and-changepoints": "Scores and changepoints",
     "fit-model": "Fit model",
+    "name-syllables": "Name syllables",
     "assign-groups": "Assign groups",
     "analyze": "Analysis",
 }
@@ -111,6 +112,7 @@ DECLARED = {
     "train-pca": "moseq2_pca.project",
     "scores-and-changepoints": "moseq2_pca.project",
     "fit-model": "moseq2_model.project",
+    "name-syllables": "moseq2_viz.names",
     "analyze": "moseq2_viz.project",
 }
 

@@ -1,4 +1,4 @@
-"""Step 8, Assign groups, as a GUI: each included recording's experimental group.
+"""Step 9, Assign groups, as a GUI: each included recording's experimental group.
 
 ``assign_groups()`` opens it on the project in the notebook's folder. "Groups"
 shows how many recordings are in each group; a filter by name, and a second box

@@ -25,9 +25,11 @@ median is when it runs. The fit runs outside the notebook's kernel, in a child
 process of its own on this computer or as a SLURM job, so closing the notebook
 or restarting its kernel leaves it running (W44). While the page shows a fit
 running, it asks every few seconds (``poll``) where the fit stands
-(``moseq2_model.project.fit_run``): its round, with a bar, and the fit's latest
-line about syllable length; once the model is saved, the stage of the
-syllables' results the run is at, with a bar (``FitRun.stage``). Stop ends it
+(``moseq2_model.project.fit_run``): its round, with a bar and the time the
+rounds have left (``FitRun.step_times``), and the fit's latest line about
+syllable length; once the model is saved, the stage of the syllables' results
+the run is at, with a bar and the time that stage has left (``FitRun.stage``);
+and "Last updated" with the time of the latest check. Stop ends it
 (``moseq2_model.project.stop``) and the model from before is kept (W45), or,
 stopped during those stages, the model it fitted and the stages it finished;
 the settings the fit saved stay saved, so
@@ -53,7 +55,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
-from moseq2_app.notebook._widget import RunningStep, session_labels, static_text
+from moseq2_app.notebook._widget import RunningStep, checked_now, session_labels, static_text
 from moseq2_common import capture
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
@@ -251,10 +253,18 @@ class FitWidget(RunningStep):
         return "" if stage in (FIT_BAR, APPLY_BAR, *AFTER_FIT) else stage
 
     def _show(self, fit) -> None:
-        """Show the live fit ``fit``: the run going on, and the status saying how far it has got."""
+        """Show the live fit ``fit``: the run going on, when the page last heard from it (``checked``), how far it
+        has got with the latest steps of what it counts (``step_times``, from which the page estimates the time
+        left), and, once the model is saved, which stage of the syllables' results it is at (``stage_number`` of
+        ``stages``); and the status saying how far it has got."""
+        from moseq2_common.syllables import AFTER_FIT
+
+        number = AFTER_FIT.index(fit.stage) + 1 if fit.stage in AFTER_FIT else None
         self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
                     "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {},
-                    "labelling": fit.labelling, "after_fit": fit.stage}
+                    "labelling": fit.labelling, "after_fit": fit.stage, "checked": checked_now(),
+                    "step_times": [list(mark) for mark in fit.step_times or []], "stage_number": number,
+                    "stages": len(AFTER_FIT)}
         from moseq2_model.project import fit_running_text
 
         self.status = {"state": "running", "text": fit_running_text(fit), "blocked": False}

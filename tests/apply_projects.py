@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import shutil
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -51,9 +51,11 @@ def scores_file(project: Project) -> Path:
     return Path(project.folder) / "_pca" / "pca_scores.h5"
 
 
-def fitted_project(folder: Path, *, model: Mapping | None = None, groups: Mapping[str, str] | None = None) -> Project:
+def fitted_project(folder: Path, *, model: Mapping | None = None, groups: Mapping[str, str] | None = None,
+                   after: Callable[[Project], None] | None = None) -> Project:
     """A project whose model was fitted: its PCA trained, its scores and changepoints computed, its model fitted
-    with ``FAST`` and ``model`` over it, its recordings in ``groups`` when given."""
+    with ``FAST`` and ``model`` over it, its recordings in ``groups`` when given. ``after`` is what Fit model's run
+    does once the fit is saved (``moseq2_model.project.fit_model``)."""
     from moseq2_model import project as fit
     from moseq2_pca.project import scores_and_changepoints, train_pca
 
@@ -65,7 +67,7 @@ def fitted_project(folder: Path, *, model: Mapping | None = None, groups: Mappin
     with pca_machine():
         train_pca(project, reporter=reporter)
         scores_and_changepoints(project, reporter=reporter)
-    fit.fit_model(project, reporter=reporter)
+    fit.fit_model(project, after=after, reporter=reporter)
     return project
 
 

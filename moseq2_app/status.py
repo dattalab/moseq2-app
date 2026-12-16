@@ -3,16 +3,16 @@
 ``step_status(project, step)`` is a step's ``StepStatus``: ``none`` (not run
 yet), ``current`` (up to date), ``stale`` (out of date, and why), ``blocked``
 (waiting: nothing to run on yet) or ``running`` (a run of it in progress). The
-steps are the nine of the pipeline notebook, keyed as their GUIs name themselves
+steps are the ten of the pipeline notebook, keyed as their GUIs name themselves
 (``STEPS``). ``project_status(project)`` is every step's, in the notebook's
 order, as ``moseq2 show-status`` prints them (W57).
 
 Whether a step's output is up to date is judged in one place,
 ``moseq2_common.up_to_date``, for Extract, Extraction diagnostics, Train PCA,
-Scores and changepoints, Fit model and Analysis, each as its package declares
-it; this module asks it. A step that can go ahead while a step before it is out
-of date or running carries that step (``StepStatus.earlier``), which its GUI
-names beside its button. ``analysis_status`` gives Analysis's status with each
+Scores and changepoints, Fit model, Name syllables and Analysis, each as its
+package declares it; this module asks it. A step that can go ahead while a step
+before it is out of date or running carries that step (``StepStatus.earlier``),
+which its GUI names beside its button. ``analysis_status`` gives Analysis's status with each
 of its parts' own, which its GUI lists.
 
 Setup, the Arena tool and Assign groups write settings, not outputs, and their

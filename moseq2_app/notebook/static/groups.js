@@ -1,4 +1,4 @@
-// Step 8, Assign groups: a count per group; a filter by name and a second box that gives the group typed
+// Step 9, Assign groups: a count per group; a filter by name and a second box that gives the group typed
 // into it to every recording the filter shows, filling in their rows as it is typed; then the list,
 // sortable by name or group, each row's group editable on its own with the groups already used suggested.
 // Footer as in Setup.

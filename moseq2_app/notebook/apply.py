@@ -21,7 +21,8 @@ first when they are not up to date, then labelling started apart from the
 notebook, in a child process of its own on this computer or as a SLURM job, so
 closing the notebook or restarting its kernel leaves it running. The page
 follows it as the Fit model step follows a fit (``FitWidget``): its recordings
-with a bar, Stop, and how it ended, with a failure's fix in the problem panel.
+with a bar and the time left, "Last updated" with the time of the latest check,
+Stop, and how it ended, with a failure's fix in the problem panel.
 When it ends, every GUI open on the project reads it again, so Fit model's and
 Analysis's status follow. A GUI opened while labelling is queued or running
 follows it, wherever it was started.
