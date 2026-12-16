@@ -1,8 +1,12 @@
 // Step 5, Train PCA: its status (up to date or not, and why), the results once trained (how much of
-// the mouse's shape changes the first components capture, and the components themselves), where it
-// runs (saying the work runs inside the notebook), more settings folded away, and the button. While it
-// trains, the status says how far along it is and the footer holds Stop. State from Python: `status`,
-// `results`, `sections`, `saved`, `run`, `lines` and `problem`.
+// the mouse's shape changes the first components capture, and the components themselves, with the
+// Export button), where it runs, more settings folded away, and the button. While it trains, the status
+// says how far along it is, with the time left, and the footer holds Stop; on a cluster the training is
+// a job that outlives the notebook, and the page asks Python every few seconds where it stands. State
+// from Python: `status`, `results`, `sections`, `saved`, `run`, `lines`, `problem` and `exportable`.
+
+// How often, in milliseconds, the page asks where a job it shows running stands.
+const POLL_EVERY = 3000;
 
 const SVGNS = SVG_NS;
 
@@ -77,8 +81,9 @@ function noteSections(sections, values, folds, setValue) {
   });
 }
 
-// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along (none
-// while it copies a PCA); otherwise up to date or not, and why.
+// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along with
+// the time left under it (none while it copies a PCA, or while its job waits in the queue); otherwise up to
+// date or not, and why.
 function runStatus(status) {
   if (status.state !== "running") return statusBand(status);
   const percent = status.progress;
@@ -88,7 +93,16 @@ function runStatus(status) {
       h("span", { class: "m2-spinner", "aria-hidden": "true" }), status.text),
     percent == null ? null : h("div", { style: "padding: 0 18px 8px 18px" },
       h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
-        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))));
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))),
+    percent == null ? null
+      : h("div", { class: "m2-status-note" }, timeLeftText({ done: percent, total: 100, step_times: status.step_times })));
+}
+
+// The section title of the results, with the Export button at its right.
+function resultsTitle(model) {
+  const button = exportButton(model);
+  return h("div", { class: "m2-section-title" }, "Results",
+    button ? h("span", { style: "margin-left: auto; font-size: 14px; font-weight: 400" }, button) : null);
 }
 
 // While the step runs: where, that you can keep using the notebook, and Stop (Claude's draft wording). A run
@@ -125,7 +139,7 @@ function render({ model, el }) {
       runStatus(status),
       runWarnings(run, model.get("lines")),
       results.cumulative ? h("div", { class: "m2-section" },
-        h("div", { class: "m2-section-title" }, "Results"),
+        resultsTitle(model),
         h("div", { class: "m2-section-lead" },
           `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the mouse's `
           + "shape changes from frame to frame."),
@@ -136,9 +150,11 @@ function render({ model, el }) {
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
       run.state === "running"
         ? runningFooter(`Training ${where}`,
-          results.cumulative
-            ? "You can keep using the notebook. Stop ends training, and the PCA from before stays."
-            : "You can keep using the notebook. Stop ends training.",
+          run.where === "the cluster"
+            ? "The job keeps running if you close the notebook; run this cell again to see where it stands."
+            : results.cumulative
+              ? "You can keep using the notebook. Stop ends training, and the PCA from before stays."
+              : "You can keep using the notebook. Stop ends training.",
           () => model.send({ action: "stop" }))
         : runFooter(status, run, { first: "Train PCA", again: "Train again", stale: "Train PCA again",
           note: "The settings above are saved when training starts." },
@@ -146,7 +162,9 @@ function render({ model, el }) {
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "run", "phase", "problem", "sections", "lines", "exportable"]) {
+    model.on(`change:${name}`, paint);
+  }
   // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
   model.on("change:saved", () => {
     const now = structuredClone(model.get("saved"));
@@ -155,7 +173,12 @@ function render({ model, el }) {
     paint();
   });
   paint();
-  return () => { root.remove(); };
+  // Ask where a job this page shows running stands.
+  const poll = setInterval(() => {
+    const run = model.get("run");
+    if (run.state === "running" && run.where === "the cluster") model.send({ action: "poll" });
+  }, POLL_EVERY);
+  return () => { clearInterval(poll); root.remove(); };
 }
 
 export default { render };

@@ -1,13 +1,18 @@
 """``moseq2 train-pca`` and ``moseq2 scores-and-changepoints`` in a project, and their ``standalone`` forms.
 
 Each step's ``computing`` block in ``config.yaml`` says where it runs, so Train
-PCA can run on a cluster while Scores and changepoints runs on this computer;
-each block reaches dask as 1.5.0's ``pca`` section did. A step that would replace
-an output asks on a terminal, and without one stops saying how to answer
-(W21). ``moseq2 standalone`` runs the file layer on the extractions named, on
+PCA can run on a cluster while Scores and changepoints runs on this computer. On
+this computer the block's cores are dask's workers; on a cluster the step is one
+job, which the command submits and says how to follow, ``--wait`` follows to its
+end and ``--stop`` cancels. A step that would replace an output asks on a
+terminal, and without one stops saying how to answer (W21). ``moseq2
+standalone`` runs the file layer on this computer, on the extractions named, on
 the command line or in a list, and writes the files named. The project layer's
 ``scores_and_changepoints`` computes a project's scores with another project's
 components (R25).
+
+The cluster tests run against the stand-ins in ``tests/fake_slurm``
+(``slurm_fakes``).
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from click.testing import CliRunner
 import moseq2_pca.util as util
 from layers import trap_project
 from pca_projects import SESSIONS, extraction_files, pca_project, set_computing, write_extraction
+from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
 from moseq2_app.cli import cli
 from moseq2_common.computing import available_cores
@@ -43,13 +49,9 @@ def _small_machine(monkeypatch):
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
 
 
-class _Stopped(Exception):
-    """What the stand-in for ``initialize_dask`` raises for a cluster, before any job would be submitted."""
-
-
 @pytest.fixture
 def dask_calls(monkeypatch):
-    """Every call to ``initialize_dask``, by its keyword arguments; a SLURM cluster stops the step there."""
+    """Every call to ``initialize_dask`` in this process, by its keyword arguments."""
     from moseq2_pca.helpers import wrappers
 
     calls = []
@@ -57,32 +59,36 @@ def dask_calls(monkeypatch):
 
     def initialize_dask(**kwargs):
         calls.append(kwargs)
-        if kwargs.get("cluster_type") == "slurm":
-            raise _Stopped("a SLURM cluster would start here")
         return real(**kwargs)
 
     monkeypatch.setattr(wrappers, "initialize_dask", initialize_dask)
     return calls
 
 
-def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls):
+#: What ``moseq2 train-pca`` says after submitting Train PCA as job 1001 (``submitted_line``).
+SUBMITTED = ("Submitted Train PCA as job 1001. Run `moseq2 show-status` to see where it stands, "
+             "`moseq2 train-pca --wait` to follow it, or `moseq2 train-pca --stop` to cancel it.")
+
+
+def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls, fake_slurm):
+    """Train PCA set to the cluster is submitted as one job, and starts no dask here; Scores and changepoints, on
+    this computer, runs here with its one core as dask's one worker."""
     project = pca_project(tmp_path / "project")
-    set_computing(project, "train-pca", cluster_type="slurm", partition="debug-x")
-
-    trained = _run(["train-pca"], project.folder)
-
-    assert trained.exit_code == 3, trained.output
-    assert "_Stopped: a SLURM cluster would start here" in trained.stderr
-    assert len(dask_calls) == 1
-    assert {key: dask_calls[0][key] for key in ("cluster_type", "queue", "nworkers", "cores", "memory",
-                                                "wall_time")} == {
-        "cluster_type": "slurm", "queue": "debug-x", "nworkers": 8, "cores": 1, "memory": "40GB",
-        "wall_time": "06:00:00"}
-
-    set_computing(project, "train-pca", cluster_type="local")
     assert _run(["train-pca"], project.folder).exit_code == 0
+    set_computing(project, "train-pca", cluster_type="slurm", partition="debug-x")
+    fake_slurm.hold()
     dask_calls.clear()
-    scored = _run(["scores-and-changepoints"], project.folder)
+
+    trained = _run(["train-pca", "--overwrite-pca-train", "true"], project.folder)
+
+    assert trained.exit_code == 0, trained.output
+    assert SUBMITTED in " ".join(trained.stderr.split())
+    assert dask_calls == []
+    sbatch, = fake_slurm.calls("sbatch")
+    assert [sbatch[sbatch.index(flag) + 1] for flag in ("-c", "-p", "-t")] == ["8", "debug-x", "6:00:00"]
+    assert "--mem=64GB" in sbatch
+
+    scored = _run(["scores-and-changepoints", "--even-if-out-of-date"], project.folder)
 
     assert scored.exit_code == 0, scored.output
     assert [call["cluster_type"] for call in dask_calls] == ["local", "local"]
@@ -93,23 +99,68 @@ def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls):
         "components": "_pca/pca.h5", "scores": "_pca/pca_scores.h5", "changepoints": "_pca/changepoints.h5"}
 
 
-def test_each_computing_block_reaches_dask_as_before():
+def test_dask_runs_on_the_computer_the_step_runs_on():
+    """A dask cluster on this computer, or on a cluster job's node: one worker per core it may use, one thread
+    each; a cluster job's own cores when the block names none."""
     from moseq2_pca.options import ScoresComputing, TrainPCAComputing, dask_settings
 
-    # 1.5.0's notebook cell with its SLURM lines uncommented (nworkers 8, queue short, memory 40GB, cores 1), with
-    # 1.5.0's command-line wall_time, 06:00:00
-    assert dask_settings(TrainPCAComputing(cluster_type="slurm")) == {
-        "cluster_type": "slurm", "queue": "short", "nworkers": 8, "cores": 1, "memory": "40GB",
-        "wall_time": "06:00:00"}
-    assert dask_settings(ScoresComputing(cluster_type="slurm", partition="long", nworkers=3, memory="8GB",
-                                         wall_time="2:30:00")) == {
-        "cluster_type": "slurm", "queue": "long", "nworkers": 3, "cores": 1, "memory": "8GB",
-        "wall_time": "02:30:00"}
-    assert dask_settings(ScoresComputing(cluster_type="slurm", wall_time="auto"))["wall_time"] == "06:00:00"
-    # a local dask cluster: one worker per core, one thread each
-    assert dask_settings(TrainPCAComputing(cores=3)) == {"cluster_type": "local", "nworkers": 3, "cores": 1,
-                                                          "processes": 1}
-    assert dask_settings(ScoresComputing())["nworkers"] == available_cores()
+    assert dask_settings(TrainPCAComputing(cores=3)) == {"cluster_type": "local", "nworkers": 3, "cores": 1}
+    assert dask_settings(ScoresComputing(cluster_type="slurm", partition="long", memory="8GB")) == {
+        "cluster_type": "local", "nworkers": available_cores(), "cores": 1}
+
+
+def test_wait_follows_the_job_to_its_end(tmp_path, fake_slurm):
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "train-pca", cluster_type="slurm")
+
+    result = _run(["train-pca", "--wait"], project.folder)
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.stderr.split())
+    assert "Submitted Train PCA as job 1001." in said
+    assert "`moseq2 train-pca --wait` to follow it" not in said
+    assert "Training as job 1001." in said and "Train PCA finished." in said
+    assert (Path(project.folder) / "_pca" / "pca.h5").is_file()
+
+
+def test_run_again_while_queued_says_where_the_job_stands_and_stop_cancels_it(tmp_path, fake_slurm):
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "scores-and-changepoints", cluster_type="slurm")
+    assert _run(["train-pca"], project.folder).exit_code == 0
+    fake_slurm.hold()
+    assert _run(["scores-and-changepoints"], project.folder).exit_code == 0
+
+    again = _run(["scores-and-changepoints"], project.folder)
+
+    assert again.exit_code == 1, again.output
+    said = " ".join(again.stderr.split())
+    assert "Scores and changepoints is already running in this project: it is waiting in the cluster's queue as " \
+           "job 1001, submitted at" in said
+    assert "wait for it (`moseq2 scores-and-changepoints --wait`), or stop it (`moseq2 scores-and-changepoints " \
+           "--stop`, or Stop in the notebook's Scores and changepoints step)." in said
+
+    stopped = _run(["scores-and-changepoints", "--stop"], project.folder)
+
+    assert stopped.exit_code == 0, stopped.output
+    assert "Scores and changepoints was stopped at 0%; whatever it hadn't finished stays as it was." in \
+        " ".join(stopped.stderr.split())
+    assert fake_slurm.calls("scancel") == [["1001"]]
+
+    nothing = _run(["scores-and-changepoints", "--stop"], project.folder)
+
+    assert nothing.exit_code == 0, nothing.output
+    assert "Scores and changepoints has no job queued or running in this project." in nothing.stderr
+
+
+def test_standalone_forms_run_on_this_computer(tmp_path):
+    """The standalone forms take this computer's cores and nothing about a cluster."""
+    trap, files = _trap_with_extractions(tmp_path / "trap")
+
+    for command in ("train-pca", "scores-and-changepoints"):
+        result = _run(["standalone", command, *files, "--cluster-type", "slurm"], trap.folder)
+
+        assert result.exit_code == 2, result.output
+        assert "No such option '--cluster-type'" in result.stderr
 
 
 def test_moseq2_train_pca_asks_before_replacing_on_a_terminal_and_stops_without_one(tmp_path, monkeypatch):

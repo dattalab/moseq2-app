@@ -2,9 +2,11 @@
 
 ``train_pca``, ``apply_pca`` and ``compute_changepoints`` each take the
 extractions to read as a list of ``.h5`` files, in the order to read them, the
-files they read and write, the step's options object and where it runs
-(``computing``, a ``moseq2_common.computing.ComputingOptions``: this computer, or
-a SLURM cluster; the step's default class when None), and read no project file.
+files they read and write, the step's options object and the cores it may use
+(``computing``, a ``moseq2_common.computing.ComputingOptions``; the step's default
+class when None), and read no project file. Each runs on the computer that calls
+it, its dask workers there too: in a project, a step set to run on a SLURM cluster
+is submitted as one job that calls it on the job's node (``moseq2_pca.project``).
 From a script, pass them directly, such as
 ``train_pca(["proc/results_00.h5"], "_pca/pca.h5", TrainPCAOptions(), computing=TrainPCAComputing(cores=4))``.
 The order matters: the changepoints draw one random projection per extraction in
@@ -16,9 +18,9 @@ and ``scores-and-changepoints`` call these on the files named.
 
 Each step hands its work function (the ``*_wrapper`` in
 ``moseq2_pca.helpers.wrappers``) the extractions and the options as a dict, with
-where dask runs (``moseq2_pca.options.dask_settings``) and the files it reads:
-``components_file`` (the trained components) and, for changepoints,
-``scores_file`` (the PC scores, read for missing-data PCA). Dask spills into the
+the dask cluster's settings (``moseq2_pca.options.dask_settings``) and the files
+it reads: ``components_file`` (the trained components) and, for changepoints,
+``scores_file`` (the PC scores they follow, among the record's inputs). Dask spills into the
 output's folder unless ``dask_cache_path`` says otherwise. Each step runs inside
 ``moseq2_common.report.reporting(reporter)``: what it is doing and its progress
 go to that reporter (the default reporter, on standard error, when None).
@@ -49,9 +51,8 @@ timestamps disagree in number (``moseq2_pca.util.check_frame_counts``)
 (``check_extractions``).
 
 The components carry the settings they were trained with (``TRAINED_SETTINGS``:
-the filters, the height range, FFT and missing-data PCA), as their ``.h5``'s
-``/settings`` attribute. ``apply_pca`` and ``compute_changepoints`` prepare each
-extraction's frames with those values.
+the filters, the height range and FFT), as their ``.h5``'s ``/settings``
+attribute. ``apply_pca`` prepares each extraction's frames with those values.
 """
 
 from __future__ import annotations
@@ -142,7 +143,7 @@ def check_extractions(step: str, extractions: Sequence[str], *files: tuple[str, 
 
 
 def _settings(opts, computing, output: Path) -> dict:
-    """What a wrapper runs with: ``opts``, where dask runs (``computing``), and Dask spilling into ``output``'s
+    """What a wrapper runs with: ``opts``, the dask cluster ``computing`` gives, and Dask spilling into ``output``'s
     folder when no ``dask_cache_path`` is set."""
     settings = {**opts.as_dict(), **dask_settings(computing)}
     settings['dask_cache_path'] = settings.get('dask_cache_path') or str(output.parent)
@@ -201,9 +202,9 @@ def train_pca(extractions: Sequence[str], output_file: str, opts: TrainPCAOption
               replace_existing: bool | None = None, reporter: Reporter | None = None) -> TrainPCAResult:
     """Train PCA on ``extractions``; write the components to ``output_file`` (an ``.h5``) and the figures beside it.
 
-    ``computing`` is where it runs (None: ``TrainPCAComputing()``, this computer). When ``output_file`` exists and
-    ``opts.overwrite_pca_train`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded``). ``record``
-    is the run's record, started by the caller; without one, the step starts its own.
+    ``computing`` gives the cores it may use (None: ``TrainPCAComputing()``, every core). When ``output_file``
+    exists and ``opts.overwrite_pca_train`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded``).
+    ``record`` is the run's record, started by the caller; without one, the step starts its own.
     """
     with reporting(reporter):
         written = Path(abspath(output_file))
@@ -227,8 +228,8 @@ def apply_pca(extractions: Sequence[str], components_file: str, output_file: str
     """Compute the PC scores of ``extractions`` with the components in ``components_file``, preparing the frames
     with the settings the components were trained with; write them to ``output_file``.
 
-    ``computing`` is where it runs (None: ``ScoresComputing()``, this computer). ``components_advice`` is what the
-    message for unusable components says to do. When the output exists and ``opts.overwrite_pca_apply`` is off,
+    ``computing`` gives the cores it may use (None: ``ScoresComputing()``, every core). ``components_advice`` is
+    what the message for unusable components says to do. When the output exists and ``opts.overwrite_pca_apply`` is off,
     ``replace_existing`` decides (None: raise ``OverwriteNeeded``). ``record`` is the run's record, started by
     the caller; without one, the step starts its own.
     """
@@ -252,13 +253,13 @@ def compute_changepoints(extractions: Sequence[str], components_file: str, outpu
                          computing: ComputingOptions | None = None, record: Record | None = None,
                          components_advice: str = COMPONENTS_ADVICE,
                          reporter: Reporter | None = None) -> ChangepointsResult:
-    """Compute the model-free changepoints of ``extractions``, with missing-data PCA when the components in
-    ``components_file`` were trained with it, reading the scores in ``scores_file``; write them to
-    ``output_file`` and their figure beside it.
+    """Compute the model-free changepoints of ``extractions``, from random projections of their frames; write them
+    to ``output_file`` and their figure beside it. The components in ``components_file`` and the scores in
+    ``scores_file``, which they follow, are among the record's inputs.
 
-    ``computing`` is where it runs (None: ``ScoresComputing()``, this computer). ``components_advice`` is what the
-    message for unusable components says to do. ``record`` is the run's record, started by the caller; without
-    one, the step starts its own.
+    ``computing`` gives the cores it may use (None: ``ScoresComputing()``, every core). ``components_advice`` is
+    what the message for unusable components says to do. ``record`` is the run's record, started by the caller;
+    without one, the step starts its own.
     """
     with reporting(reporter):
         written = Path(abspath(output_file))

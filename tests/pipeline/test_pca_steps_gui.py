@@ -4,14 +4,18 @@ Running either cell only opens its GUI on the project in the notebook's folder:
 its status (up to date or not, and why), its results once it has run, where it
 runs and more settings. Pressing the button runs the step in the background
 through ``moseq2_pca.project``; when it ends, the results and every open GUI's
-status follow. Both say that the work runs inside the notebook, even on a
-cluster, and "Where it runs" shows every setting the command line takes for
-it: on the cluster, the partition, the jobs at once, each job's memory and
-time, and the commands each job runs first. Stop keeps the outputs from before
-and the settings as typed. Train PCA is out of date once the recordings
-included change, and Scores and changepoints waits for it then.
-Every chart a GUI shows is also saved in the project with the record of the run
-that made it.
+status follow. "Where it runs" shows what Fit model's does: this computer's
+cores, or on the cluster the partition and the job's memory and time. On a
+cluster the step is one SLURM job the GUI follows, whichever GUI or command
+started it, and Stop cancels it. While it runs the status gives its percent
+done, with the time left. Stop keeps the outputs from before and the settings
+as typed. Train PCA is out of date once the recordings included change, and
+Scores and changepoints waits for it then. Every chart a GUI shows is also
+saved in the project with the record of the run that made it, and its numbers
+in the step's exports, which the Export button offers.
+
+The cluster tests run against the stand-ins in ``tests/fake_slurm``
+(``slurm_fakes``).
 """
 
 from __future__ import annotations
@@ -25,14 +29,11 @@ import pytest
 
 import moseq2_pca.util as util
 from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
+from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
 from moseq2_common.clock import time_of_day
 from moseq2_common.records import read_record
 from moseq2_common.yaml import read_yaml
-
-#: What both GUIs say beside "Where it runs" (W20).
-W20 = "This runs inside this notebook, even on the cluster: closing the notebook or restarting its kernel stops it."
-
 
 @pytest.fixture
 def in_folder(monkeypatch):
@@ -91,19 +92,9 @@ def test_train_pca_runs_in_the_background_and_shows_its_results(tmp_path, in_fol
     assert all(image.startswith("data:image/png;base64,") for image in results["components"])
 
 
-def test_both_panels_say_closing_the_notebook_stops_it(tmp_path, in_folder):
-    project = pca_project(tmp_path / "project")
-
-    for step in ("train_pca", "scores_and_changepoints"):
-        widget = _open(project, in_folder, step)
-        where = widget.sections[0]
-        assert where["title"] == "Where it runs"
-        assert where["note"] == W20
-        assert [field["key"] for field in where["fields"]][:2] == ["cluster_type", "cores"]
-
-
-#: What both GUIs show under "Where it runs", in order: where, this computer's cores, then the cluster's settings.
-WHERE_IT_RUNS = ["cluster_type", "cores", "partition", "nworkers", "memory", "wall_time", "prefix"]
+#: What both GUIs show under "Where it runs", in order: where, this computer's cores, then the cluster job's
+#: settings, as Fit model's does.
+WHERE_IT_RUNS = ["cluster_type", "cores", "partition", "memory", "wall_time"]
 ON_THE_CLUSTER = {"key": "cluster_type", "value": "slurm"}
 
 
@@ -113,48 +104,45 @@ def _where(widget) -> dict:
     return {field["key"]: field for field in where["fields"]}
 
 
-def test_scores_where_it_runs_shows_workers_and_prefix_on_the_cluster(tmp_path, in_folder):
-    """Jobs at once and the commands each job runs first show on the cluster, holding the values the command line
-    saved (``moseq2 scores-and-changepoints --nworkers 3 --prefix ...``), and a change on the page is saved when
-    the step runs."""
+def test_scores_where_it_runs_shows_the_jobs_partition_memory_and_time(tmp_path, in_folder):
+    """On the cluster "Where it runs" shows the job's partition, memory and time, holding the values the command
+    line saved (``moseq2 scores-and-changepoints --partition long --memory 48GB``), with no note under it; a
+    change on the page is saved when the step runs."""
     project = pca_project(tmp_path / "project")
-    set_computing(project, "scores-and-changepoints", nworkers=3, prefix="module load python")
+    set_computing(project, "scores-and-changepoints", partition="long", memory="48GB")
 
     widget = _open(project, in_folder, "scores_and_changepoints")
     fields = _where(widget)
 
     assert list(fields) == WHERE_IT_RUNS
-    assert {key: fields[key]["show_if"] for key in ("partition", "nworkers", "memory", "wall_time", "prefix")} == \
-        dict.fromkeys(("partition", "nworkers", "memory", "wall_time", "prefix"), ON_THE_CLUSTER)
-    assert {key: fields["nworkers"][key] for key in ("type", "label", "min", "max")} == \
-        {"type": "number", "label": "Jobs at once", "min": 1, "max": 64}
-    assert {key: fields["prefix"][key] for key in ("type", "label", "placeholder")} == \
-        {"type": "text", "label": "Commands before each job", "placeholder": "none"}
-    assert (widget.saved["nworkers"], widget.saved["prefix"]) == (3, "module load python")
+    assert "note" not in widget.sections[0]
+    assert {key: fields[key]["show_if"] for key in ("partition", "memory", "wall_time")} == \
+        dict.fromkeys(("partition", "memory", "wall_time"), ON_THE_CLUSTER)
+    assert {key: fields["memory"][key] for key in ("type", "label", "min", "max")} == \
+        {"type": "number", "label": "Memory per job", "min": 2, "max": 512}
+    assert (widget.saved["partition"], widget.saved["memory"]) == ("long", 48)
 
     _trained(project)
     widget = _open(project, in_folder, "scores_and_changepoints")
-    widget.start({**widget.saved, "nworkers": 4, "prefix": "module load conda"})
+    widget.start({**widget.saved, "partition": "short", "memory": 40})
     run = widget.wait(300)
 
     assert run["state"] == "finished", widget.problem
     saved = read_yaml(str(project.config_file))["computing"]["scores-and-changepoints"]
-    assert (saved["nworkers"], saved["prefix"]) == (4, "module load conda")
-    assert (widget.saved["nworkers"], widget.saved["prefix"]) == (4, "module load conda")
+    assert (saved["partition"], saved["memory"]) == ("short", "40GB")
+    assert (widget.saved["partition"], widget.saved["memory"]) == ("short", 40)
 
 
-def test_train_pca_where_it_runs_shows_prefix(tmp_path, in_folder):
-    """The commands each training job runs first show on the cluster, holding the value the command line saved
-    (``moseq2 train-pca --prefix ...``)."""
+def test_train_pca_where_it_runs_asks_64_gb_per_job_by_default(tmp_path, in_folder):
+    """Train PCA's job asks for 64 GB by default, Scores and changepoints' for 32 GB: training holds every training
+    frame in memory at once."""
     project = pca_project(tmp_path / "project")
-    set_computing(project, "train-pca", prefix="source ~/envs/moseq2/bin/activate")
 
-    widget = _open(project, in_folder, "train_pca")
-    fields = _where(widget)
+    train = _open(project, in_folder, "train_pca")
+    scores = _open(project, in_folder, "scores_and_changepoints")
 
-    assert list(fields) == WHERE_IT_RUNS
-    assert (fields["prefix"]["type"], fields["prefix"]["show_if"]) == ("text", ON_THE_CLUSTER)
-    assert widget.saved["prefix"] == "source ~/envs/moseq2/bin/activate"
+    assert list(_where(train)) == WHERE_IT_RUNS
+    assert (train.saved["memory"], scores.saved["memory"]) == (64, 32)
 
 
 def test_each_cluster_job_may_run_six_hours_by_default(tmp_path, in_folder):
@@ -314,18 +302,19 @@ def test_train_pca_notes_a_recording_included_again_and_stays_up_to_date(tmp_pat
 
 def _stop_at(monkeypatch, label: str, seen: list | None = None) -> None:
     """Press the GUI's Stop as its run opens the bar ``label``, keeping the status shown then in ``seen``."""
-    from moseq2_app.notebook import pca as gui
+    from moseq2_pca.project import PercentReporter
 
-    opened = gui._PhaseReporter.progress
+    opened = PercentReporter.progress
 
     def progress(self, name, total=None, *, unit=""):
         if name == label:
+            widget = self._reporter._widget
             if seen is not None:
-                seen.append(dict(self._widget.status))
-            self._widget.stop()
+                seen.append(dict(widget.status))
+            widget.stop()
         return opened(self, name, total, unit=unit)
 
-    monkeypatch.setattr(gui._PhaseReporter, "progress", progress)
+    monkeypatch.setattr(PercentReporter, "progress", progress)
 
 
 def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed(tmp_path, in_folder, monkeypatch):
@@ -343,7 +332,7 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
     run = widget.wait(300)
 
     when = time_of_day(run["started"])
-    assert seen == [{"state": "running", "blocked": False, "progress": 0,
+    assert seen == [{"state": "running", "blocked": False, "progress": 0, "step_times": [],
                      "text": f"Training: 0% done, started {when}."}]
     assert run["state"] == "stopped"
     assert (widget.problem["title"], widget.problem["fix"]) == (
@@ -372,24 +361,28 @@ def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, 
     assert not (Path(project.folder) / "_pca" / "pca.h5").exists()
 
 
-def test_the_status_while_running_says_how_far_along_and_where(tmp_path, in_folder):
+def test_the_status_while_running_says_how_far_along(tmp_path, in_folder):
+    """A run here: its percent done, with the marks of its latest steps the page estimates the time left from."""
+    from moseq2_pca.project import PROGRESS_BAR
+
     project = pca_project(tmp_path / "project")
     train = _open(project, in_folder, "train_pca")
     scores = _open(project, in_folder, "scores_and_changepoints")
 
     today = datetime.now().replace(hour=10, minute=5, second=0, microsecond=0).astimezone()
     yesterday = (datetime.now() - timedelta(days=1)).replace(hour=23, minute=50, second=0, microsecond=0).astimezone()
-    train.run = {"state": "running", "where": "the cluster", "started": today.isoformat(), "progress": 40,
-                 "items": {}}
-    scores.run = {"state": "running", "where": "this computer", "started": yesterday.isoformat(), "progress": 75,
-                  "items": {}}
+    marks = [[0.0, 0], [12.0, 10], [24.0, 20], [36.0, 30], [48.0, 40]]
+    train.run = {"state": "running", "where": "this computer", "started": today.isoformat(),
+                 "items": {PROGRESS_BAR: {"state": "running", "done": 40, "total": 100, "step_times": marks}}}
+    scores.run = {"state": "running", "where": "this computer", "started": yesterday.isoformat(),
+                  "items": {PROGRESS_BAR: {"state": "running", "done": 75, "total": 100, "step_times": []}}}
     train.refresh()
     scores.refresh()
 
-    assert train.status == {"state": "running", "blocked": False, "progress": 40,
-                            "text": "Training: 40% done, started 10:05 am on the cluster."}
+    assert train.status == {"state": "running", "blocked": False, "progress": 40, "step_times": marks,
+                            "text": "Training: 40% done, started 10:05 am."}
     # a run going on past midnight gives the day it started
-    assert scores.status == {"state": "running", "blocked": False, "progress": 75,
+    assert scores.status == {"state": "running", "blocked": False, "progress": 75, "step_times": [],
                              "text": "Computing the scores and changepoints: 75% done, started "
                                      f"{yesterday:%Y-%m-%d} at 11:50 pm."}
 
@@ -457,3 +450,82 @@ def test_component_images_are_clear_where_the_shape_does_not_change():
     assert tuple(pixels[80, 80]) == (0xe3, 0x49, 0x48, 255)   # higher, the largest change
     assert tuple(pixels[10, 80]) == (0xe3, 0x49, 0x48, 64)    # higher, a quarter of it
     assert pixels[80, 10, 3] == 0                              # no change: clear
+
+
+# ------------------------------------------------------------------------------- on a cluster
+
+
+def _progress(project, step, job_id, done, step_times):
+    """Write the step's progress file as its job ``job_id`` does at ``done`` percent."""
+    import json
+
+    from moseq2_pca.project import PROGRESS_FILE, job_path
+
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    job_path(project, step, PROGRESS_FILE).write_text(json.dumps(
+        {"state": "running", "stage": "", "done": done, "total": 100, "counting": True, "step_times": step_times,
+         "updated": now, "message": None, "fix": None, "command_line_fix": None, "help_page": None,
+         "job": job_id}))
+
+
+def test_train_pca_on_the_cluster_is_one_job_the_gui_follows_to_its_end(tmp_path, in_folder, fake_slurm):
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "train-pca", cluster_type="slurm")
+    widget = _open(project, in_folder, "train_pca")
+    assert not widget.exportable
+
+    widget.start(dict(widget.saved))
+    run = widget.wait(300)
+
+    assert run["state"] == "finished", widget.problem
+    assert len(fake_slurm.calls("sbatch")) == 1
+    assert widget.status["state"] == "current"
+    assert widget.results["n_for_90"] >= 1
+    # the job wrote the numbers behind the results, which the Export button offers
+    assert widget.exportable
+
+
+def test_a_gui_opened_while_the_job_waits_follows_it_and_stop_cancels_it(tmp_path, in_folder, fake_slurm):
+    project = pca_project(tmp_path / "project")
+    set_computing(project, "train-pca", cluster_type="slurm")
+    fake_slurm.hold()
+    in_folder(project.folder)
+    submitted = _trained(project)
+    when = time_of_day(submitted.started)
+
+    widget = _open(project, in_folder, "train_pca")
+
+    assert (widget.run["state"], widget.run["where"], widget.run["queued"]) == ("running", "the cluster", True)
+    assert widget.status == {"state": "running", "blocked": False, "progress": None, "step_times": [],
+                             "text": f"Waiting in the cluster's queue since {when}."}
+
+    fake_slurm.set("1001", state="RUNNING")
+    _progress(project, "train-pca", "1001", 40, [[0.0, 0], [30.0, 40]])
+    widget.poll()
+
+    assert (widget.run["state"], widget.run["queued"]) == ("running", False)
+    assert widget.status == {"state": "running", "blocked": False, "progress": 40, "step_times": [[0.0, 0], [30.0, 40]],
+                             "text": f"Training: 40% done, started {when} on the cluster."}
+
+    widget.stop()
+
+    assert widget.run["state"] == "stopped"
+    assert fake_slurm.calls("scancel") == [["1001"]]
+    assert (widget.problem["title"], widget.problem["fix"]) == (
+        f"Stopped at {widget.run['finished_at']}. There was no PCA before.", "press Train PCA to start again.")
+
+
+def test_a_gui_opened_after_the_job_ran_out_of_memory_says_to_raise_it(tmp_path, in_folder, fake_slurm):
+    project = pca_project(tmp_path / "project")
+    in_folder(project.folder)
+    _trained(project)
+    set_computing(project, "scores-and-changepoints", cluster_type="slurm", memory="32GB")
+    fake_slurm.fail("OUT_OF_MEMORY", "run-job")
+    _scored(project)
+    fake_slurm.wait_for(lambda jobs: jobs["1001"]["state"] == "OUT_OF_MEMORY")
+
+    widget = _open(project, in_folder, "scores_and_changepoints")
+
+    assert widget.run["state"] == "failed"
+    assert (widget.problem["title"], widget.problem["fix"]) == (
+        "The job ran out of its 32 GB of memory.", "raise Memory per job to 40 GB and press Compute again.")

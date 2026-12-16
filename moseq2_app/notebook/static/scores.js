@@ -1,8 +1,12 @@
 // Step 6, Scores and changepoints: status, results (how often the mouse switches movement, and a few
-// seconds of one recording with the switches marked), where it runs (saying the work runs inside the
-// notebook), more settings, the button. While it runs, the status says how far along it is through the
-// scores, then the changepoints, and the footer holds Stop. State from Python: `status`, `results`,
-// `sections`, `saved`, `run`, `lines` and `problem`.
+// seconds of one recording with the switches marked, with the Export button), where it runs, more
+// settings, the button. While it runs, the status says how far along it is through the scores, then the
+// changepoints, with the time left, and the footer holds Stop; on a cluster the run is a job that outlives
+// the notebook, and the page asks Python every few seconds where it stands. State from Python: `status`,
+// `results`, `sections`, `saved`, `run`, `lines`, `problem` and `exportable`.
+
+// How often, in milliseconds, the page asks where a job it shows running stands.
+const POLL_EVERY = 3000;
 
 const TRACE_COLORS = ["#3987e5", "#d95926", "#199e70"];   // three categorical slots, apart in every pairing
 
@@ -19,8 +23,8 @@ function noteSections(sections, values, folds, setValue) {
   });
 }
 
-// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along (none
-// while it copies a PCA); otherwise up to date or not, and why.
+// Status: while the step runs, a spinner, what it's doing and since when, and a bar of how far along with
+// the time left under it (none while its job waits in the queue); otherwise up to date or not, and why.
 function runStatus(status) {
   if (status.state !== "running") return statusBand(status);
   const percent = status.progress;
@@ -30,7 +34,16 @@ function runStatus(status) {
       h("span", { class: "m2-spinner", "aria-hidden": "true" }), status.text),
     percent == null ? null : h("div", { style: "padding: 0 18px 8px 18px" },
       h("div", { class: "m2-bar", role: "progressbar", "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100,
-        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))));
+        "aria-label": status.text }, h("span", { style: `width: ${percent}%` }))),
+    percent == null ? null
+      : h("div", { class: "m2-status-note" }, timeLeftText({ done: percent, total: 100, step_times: status.step_times })));
+}
+
+// The section title of the results, with the Export button at its right.
+function resultsTitle(model) {
+  const button = exportButton(model);
+  return h("div", { class: "m2-section-title" }, "Results",
+    button ? h("span", { style: "margin-left: auto; font-size: 14px; font-weight: 400" }, button) : null);
 }
 
 // While the step runs: where, that you can keep using the notebook, and Stop (Claude's draft wording). A run
@@ -49,10 +62,10 @@ function runWarnings(run, lines) {
   return h("div", { class: "m2-warnings" }, seen.map((t) => h("span", { class: "m2-note warn" }, t)));
 }
 
-function results(r) {
+function results(r, model) {
   if (r.median === undefined) return null;
   return h("div", { class: "m2-section" },
-    h("div", { class: "m2-section-title" }, "Results"),
+    resultsTitle(model),
     h("div", { class: "m2-section-lead" },
       `The mouse switches from one movement to the next about every ${r.median.toFixed(1)} seconds (the median). `
       + "Fit model uses this as its target syllable length."),
@@ -80,11 +93,13 @@ function render({ model, el }) {
       problemPanel(model.get("problem")),
       runStatus(status),
       runWarnings(run, model.get("lines")),
-      results(r),
+      results(r, model),
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
       run.state === "running"
         ? runningFooter(`Computing ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`,
-          "You can keep using the notebook. Stop ends the run, and whatever it hasn't finished stays as it was.",
+          run.where === "the cluster"
+            ? "The job keeps running if you close the notebook; run this cell again to see where it stands."
+            : "You can keep using the notebook. Stop ends the run, and whatever it hasn't finished stays as it was.",
           () => model.send({ action: "stop" }))
         : runFooter(shownStatus, run, { first: "Compute", again: "Compute again", stale: "Compute again",
           note: "The settings above are saved when it starts." }, () => model.send({ action: "start", settings: draft }),
@@ -92,7 +107,9 @@ function render({ model, el }) {
     ].filter(Boolean));
   }
 
-  for (const name of ["status", "results", "run", "problem", "sections", "lines"]) model.on(`change:${name}`, paint);
+  for (const name of ["status", "results", "run", "problem", "sections", "lines", "exportable"]) {
+    model.on(`change:${name}`, paint);
+  }
   // A run, a refused start or another GUI changing the saved settings leaves what was typed in the fields.
   model.on("change:saved", () => {
     const now = structuredClone(model.get("saved"));
@@ -101,7 +118,12 @@ function render({ model, el }) {
     paint();
   });
   paint();
-  return () => { root.remove(); };
+  // Ask where a job this page shows running stands.
+  const poll = setInterval(() => {
+    const run = model.get("run");
+    if (run.state === "running" && run.where === "the cluster") model.send({ action: "poll" });
+  }, POLL_EVERY);
+  return () => { clearInterval(poll); root.remove(); };
 }
 
 export default { render };

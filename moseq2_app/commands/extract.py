@@ -14,8 +14,8 @@ what is neither done nor in progress; ``--wait`` follows the jobs until they end
 (on the command line, or listed one per line in ``--files-from``) with one set
 of settings (``--config-file``'s, then the flags), each into ``proc/`` beside
 it, reading and writing no project file (``moseq2_extract.steps.extract``).
-``moseq2 run-job`` is what a cluster job runs: an extraction, or a fit
-(``job_step``), the step its settings file's ``job:`` block names.
+``moseq2 run-job`` is what a cluster job runs: an extraction, a PCA step or a
+fit (``job_step``), the step its settings file's ``job:`` block names.
 """
 
 from __future__ import annotations
@@ -293,8 +293,8 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
 
 
 def job_step(job_file) -> str:
-    """The step a job settings file runs: its ``job:`` block's ``step`` (``extract`` or ``fit-model``), ``extract``
-    when it names none."""
+    """The step a job settings file runs: its ``job:`` block's ``step`` (``extract``, ``train-pca``,
+    ``scores-and-changepoints`` or ``fit-model``), ``extract`` when it names none."""
     try:
         data = read_yaml(str(job_file))
     except Exception:  # noqa: BLE001 -- the step reading it says what is wrong with the file
@@ -307,17 +307,18 @@ def job_step(job_file) -> str:
 @click.argument("job_file", type=click.Path(exists=True, dir_okay=False))
 @common_options
 def run_job(job_file, quiet, debug):
-    """Run the step a job's settings file names, as the job does: extract its recording, or fit the model and
-    compute the syllables' results."""
+    """Run the step a job's settings file names, as the job does: extract its recording, train PCA, compute the
+    scores and changepoints, or fit the model and compute the syllables' results."""
+    more = {}
     if job_step(job_file) == "fit-model":
         from moseq2_model import project as step
         from moseq2_viz.syllable_results import compute
 
         more = {"after": compute}
+    elif job_step(job_file) in ("train-pca", "scores-and-changepoints"):
+        from moseq2_pca import project as step
     else:
         from moseq2_extract import project as step
-
-        more = {}
 
     run_step(lambda reporter: step.run_job(job_file, reporter=reporter, **more), quiet=quiet, debug=debug)
 

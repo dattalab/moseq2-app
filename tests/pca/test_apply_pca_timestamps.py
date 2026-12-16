@@ -47,7 +47,7 @@ def test_each_session_keeps_its_own_length(tmp_path, sessions, client):
     apply_pca_dask(
         np.ones((2, 16)), h5s, yamls, use_fft=False,
         clean_params={"gaussfilter_time": 0, "medfilter_time": [0]},
-        save_file=save_file, chunk_size=4, mask_params={}, missing_data=False,
+        save_file=save_file, chunk_size=4,
         client=client, h5_path="/frames",
     )
     with h5py.File(save_file + ".h5") as f:

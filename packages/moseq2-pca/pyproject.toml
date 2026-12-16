@@ -36,7 +36,6 @@ dependencies = [
     "bokeh>=3.9.2",
     "chest>=0.2.3",
     "click>=8.5.0",
-    "dask-jobqueue>=0.9.0",
     "dask>=2026.8.0",
     "distributed>=2026.8.0",
     "h5py>=3.16.0",
