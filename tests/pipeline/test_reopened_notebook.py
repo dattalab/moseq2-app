@@ -1,10 +1,10 @@
 """A notebook saved with its GUIs open reopens with no "Error displaying widget: model not found" (note N12).
 
-Jupyter saves each output as displayed, so a saved notebook kept a view of each
-step's GUI, and a new kernel has none of those widgets: each showed the error
-until its cell ran again, and the widget renderer shows nothing else of such an
-output. Each GUI's output now carries its step's sentence ("Run this cell to
-open Setup.") and a mark, and a Jupyter server extension
+Jupyter saves each output as displayed, and a new kernel has none of the
+widgets a saved view of a step's GUI points to: such a view shows the error until
+its cell runs again, and the widget renderer shows nothing else of the output.
+So each GUI's output carries its step's sentence ("Run this cell to open
+Setup.") and a mark, and a Jupyter server extension
 (``moseq2_app.notebook._saving``), enabled by installing moseq2-app, saves each
 step cell as that sentence alone.
 """
@@ -32,7 +32,8 @@ VIEW = "application/vnd.jupyter.widget-view+json"
 #: Each step's GUI class, as its module defines it.
 STEP_GUIS = {"setup": "SetupWidget", "arena": "ArenaFrame", "extract": "ExtractWidget",
              "diagnostics": "DiagnosticsWidget", "pca": "TrainPCAWidget", "scores": "ScoresWidget",
-             "fit": "FitWidget", "apply": "ApplyWidget", "groups": "GroupsWidget", "analysis": "AnalysisWidget"}
+             "fit": "FitWidget", "names": "NamesWidget", "apply": "ApplyWidget", "groups": "GroupsWidget",
+             "analysis": "AnalysisWidget"}
 
 
 def _view(model_id: str) -> dict:

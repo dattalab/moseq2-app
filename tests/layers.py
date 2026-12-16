@@ -73,7 +73,7 @@ def trap_project(folder: Path, *, extract: Mapping = TRAP_EXTRACT, entries: Mapp
     write_yaml({
         "sessions": {str(key): {"recording": str(key), "folder": str(where), "uuid": TRAP_UUID}
                      for key, where in dict(sessions).items()},
-        "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": [],
+        "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}},
     }, str(trap.bookkeeping_file))
     for path in (trap.config_file, trap.session_config_file, trap.bookkeeping_file):
         trap.written[path] = path.read_bytes()

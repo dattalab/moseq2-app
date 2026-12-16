@@ -81,13 +81,17 @@ def test_extraction_describes_velocity_per_frame():
 
 
 def test_no_velocity_label_says_per_second_unless_it_rescales():
-    """Every label that says mm/s or cm/s for a velocity is one that multiplies by a frame rate."""
+    """Every label that says mm/s or cm/s for a velocity is one that multiplies by a frame rate. Comments are no
+    text a user reads, so they are left out: ``moseq2_viz.names``' note that a syllable's speed is in mm/s is true,
+    since ``moseq2_viz.syllable_results`` multiplies the frames' velocity by the frame rate."""
     found = []
     for package in PACKAGES:
         for path in sorted(Path(package.__file__).parent.rglob("*.py")):
             if path.name in PER_SECOND_ALLOWED:
                 continue
             for number, line in enumerate(path.read_text().splitlines(), start=1):
+                if line.lstrip().startswith("#"):
+                    continue
                 if PER_SECOND.search(line) and (path.name, line.strip()) not in PER_SECOND_LINES:
                     found.append(f"{path}:{number}: {line.strip()}")
     assert found == []

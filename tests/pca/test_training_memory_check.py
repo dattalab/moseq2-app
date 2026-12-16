@@ -17,7 +17,8 @@ checked against the job's memory, 80% of which its workers share.
 
 Each test trains on three small sessions (600 frames of 80 x 80, 15.36 MB as
 float32) with the workers' memory faked, and stops the run where dask would
-start.
+start; the memory suggested for a cluster job is checked on a project large
+enough to need more than its 2 GB floor.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import moseq2_pca.util as util
 from moseq2_pca.options import TrainPCAComputing, TrainPCAOptions, dask_settings
 from moseq2_pca.util import write_yaml
 from pca_projects import record_extractions
+from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
 FRAMES = 200
 SESSIONS = 3
@@ -223,3 +225,55 @@ def test_the_project_step_gets_the_same_check(tmp_path, sessions, workers_have):
     assert suggested_subset(message) < 1
     assert "In the notebook's Train PCA step these are Frames to train on" in message
     assert "on the command line, `moseq2 train-pca` with --train-on-subset" in message
+
+
+def test_a_large_project_is_suggested_the_memory_its_training_data_needs(tmp_path, workers_have, monkeypatch,
+                                                                          recwarn):
+    """200,000 frames of 80 x 80 are 5.12 GB as float32. A job's workers get 80% of its memory and the suggestion
+    aims at 90% of theirs, so the job needs 5.12 GB / 0.72 = 7.11 GB, 6.62 GB as SLURM counts (binary), rounded up
+    to 7GB; 6GB would leave the workers more than 90% full. The frames are declared and never written, so the files
+    are small: only the frames' count and size are read."""
+    for i in range(2):
+        folder = tmp_path / "input" / f"session-{i}"
+        folder.mkdir(parents=True)
+        with h5py.File(folder / "results.h5", "w") as f:
+            f.create_dataset("frames", shape=(100_000, 80, 80), dtype="uint8")
+    real = shutil.disk_usage
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: real(path)._replace(free=10 ** 12))
+    workers_have(ESTIMATE)
+    h5s = extractions(tmp_path / "input")
+
+    with pytest.warns(Warning) as record:
+        util.check_training_memory(h5s, config(tmp_path))
+    message = "\n".join(str(w.message) for w in record if "the dask workers have" in str(w.message))
+    assert "200,000 frames of 80 x 80 pixels from 2 sessions" in message and "5.12 GB" in message, message
+    assert suggested_memory(message) == "7GB"
+    recwarn.clear()
+
+    util.check_training_memory(h5s, config(tmp_path), job_memory="7GB")
+    assert not memory_warnings(recwarn)
+
+
+def test_the_project_step_checks_a_cluster_job_against_the_jobs_memory(tmp_path, sessions, workers_have,
+                                                                       fake_slurm):
+    """Train PCA in a project, set to run as a cluster job, checks the training data against 80% of the memory its
+    computing block gives the job, not this process's, before it submits the job."""
+    from configs import write_bookkeeping
+    from moseq2_common.project import Project
+    from moseq2_pca.project import train_pca
+
+    fake_slurm.hold()
+    workers_have(ESTIMATE * 100)
+    write_yaml({"pca": {"dask_cache_path": str(tmp_path / "cache")},
+                "computing": {"train-pca": {"cluster_type": "slurm", "memory": "10MB", "cores": 1}}},
+               str(tmp_path / "config.yaml"))
+    write_bookkeeping(tmp_path, sorted(path.relative_to(tmp_path) for path in sessions.iterdir()))
+    record_extractions(Project.at(tmp_path))
+
+    with pytest.warns(Warning) as record:
+        train_pca(Project.at(tmp_path))
+
+    message = "\n".join(str(w.message) for w in record if "the dask workers have" in str(w.message))
+    assert "the dask workers have 8.39 MB (80% of the 10MB the cluster job asks for)" in message, message
+    assert "Give the workers more memory: set memory to 2GB." in message
+    assert len(fake_slurm.calls("sbatch")) == 1

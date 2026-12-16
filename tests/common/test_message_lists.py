@@ -6,7 +6,8 @@ line, in the notebook's problem panel and on the command line alike. One or two
 stay in the sentence. ``moseq2_common.errors`` builds both forms: ``in_sentence``
 for the sentence, ``ExpectedError(items=...)`` for an error, ``with_list`` for a
 warning or status line. W25 (Diagnostics' unfinished extractions) is the example
-here, in the note's draft wording; the message itself is rewritten elsewhere.
+here, with its fixes as Diagnostics gives them; the step's own message is tested
+with the step (``tests/pipeline/test_diagnostics_step.py``).
 """
 
 from __future__ import annotations
@@ -19,12 +20,12 @@ from moseq2_app.notebook._widget import problem_of
 from moseq2_common.errors import ExpectedError, in_sentence, listed_last, with_list
 
 UNFINISHED = [f"{group}_example_{n}/depth.avi" for group in ("amphetamine", "saline") for n in range(5, 10)]
-#: W25 in the note's draft wording, built with the helper.
+#: W25 as Diagnostics words it, built with the helper.
 W25_FIX = ("wait for Extract to finish, or run it again for any that failed. To leave them out instead, untick "
            "them in Setup's recording list (the setup() cell). Then run this cell again.")
 W25_COMMAND_LINE_FIX = ("wait for `moseq2 extract` to finish, or run it again for any that failed. To leave them "
-                        "out instead, untick them in Setup's recording list. Then run `moseq2 check-extractions` "
-                        "again.")
+                        "out instead, run `moseq2 setup --exclude RECORDING` for each. Then run "
+                        "`moseq2 check-extractions` again.")
 
 
 def w25(keys) -> ExpectedError:

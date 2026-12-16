@@ -10,7 +10,10 @@ help text live together. From that class:
   typed, arguments a script passes).
 - ``read_settings`` reads a stage's section of ``config.yaml`` for ``resolve``,
   printing one message naming the keys no step of that stage reads, which it
-  ignores.
+  ignores. Settings an earlier development build of MoSeq2 1.6 wrote and this
+  version no longer uses (``REMOVED_SETTINGS``) are not unknown names: a file
+  holding any gets one message naming them all, once per file
+  (``removed_message``).
 - ``click_options`` writes the command's ``click.option`` decorators, in the
   order the command's help lists them. A number setting's flag accepts exactly
   the range its GUI control declares (``flag_type``).
@@ -65,6 +68,7 @@ from moseq2_common.errors import INLINE_UP_TO, ExpectedError, in_sentence, liste
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = [
+    "REMOVED_SETTINGS",
     "SECTIONS",
     "TOP_LEVEL_KEYS",
     "AmountRange",
@@ -95,6 +99,8 @@ __all__ = [
     "in_project",
     "read_config",
     "read_settings",
+    "removed_message",
+    "removed_settings",
     "save_settings",
     "setting_fields",
     "setting_named",
@@ -112,6 +118,31 @@ SECTIONS = ("extract", "pca", "model", "analysis", "computing")
 
 #: The keys config.yaml holds at its top level, outside the sections; ``job`` is a job settings file's.
 TOP_LEVEL_KEYS = ("camera_type", "animals", "groups", "exclude", "job")
+
+#: The settings an earlier development build of MoSeq2 1.6 wrote to config.yaml that this version reads nowhere, by
+#: where they sit in the file: ``""`` for the top level, where a section that is gone (``crowd_movies``) is named
+#: too, a section's name, or ``computing.<step>`` for a step's block. A file holding any of them gets one message
+#: naming them all, whichever step reads it (``removed_message``), instead of the message about names no step
+#: declares. No step declares any of them: a one-run switch an earlier build saved (``threads``,
+#: ``skip_completed``) has its own message, saying how to pass it.
+REMOVED_SETTINGS: Mapping[str, tuple[str, ...]] = {
+    "": ("crowd_movies", "trained_model", "trained_pca"),
+    "extract": ("cluster_type", "extract_out_script", "format", "fps", "memory", "ncpus", "partition", "prefix",
+                "recompute_bg", "skip_checks", "wall_time"),
+    "pca": ("cluster_type", "cores", "fps", "h5_mask_path", "mask_height_threshold", "mask_threshold", "memory",
+            "missing_data", "missing_data_iters", "nworkers", "processes", "queue", "recon_pcs", "timeout",
+            "wall_time"),
+    "model": ("check_every", "checkpoint_freq", "cluster_type", "default_group", "load_groups", "max_kappa",
+              "memory", "min_kappa", "n_models", "ncpus", "out_script", "partition", "prefix", "progressbar",
+              "scan_scale", "use_checkpoint", "wall_time"),
+    "computing.fit-model": ("gpus",),
+    "computing.scores-and-changepoints": ("nworkers",),
+    "computing.train-pca": ("nworkers",),
+}
+
+#: The settings of ``REMOVED_SETTINGS`` in a stage's section that said where its steps ran, which each step's block
+#: of the ``computing`` section says.
+WHERE_IT_RUNS = frozenset({"cluster_type", "cores", "memory", "ncpus", "partition", "prefix", "queue", "wall_time"})
 
 O = TypeVar("O", bound="Options")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -465,18 +496,23 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
     The keys no class of ``stage_classes`` declares share one message, each
     with the declared setting closest to it; a one-run switch
     (``setting=False``) and ``camera_type``, which is read from the top level
-    only, each get a message of their own.
+    only, each get a message of their own. A setting ``REMOVED_SETTINGS`` lists
+    for ``section`` is ignored with no message here: the file's message about
+    them names it (``removed_message``).
     """
     fields = {}
     for cls in stage_classes:
         for field in dataclasses.fields(cls):
             fields.setdefault(field.name, field)
     settings_names = {name for name, field in fields.items() if _spec(field)["setting"]}
+    removed = set(REMOVED_SETTINGS.get(section, ()))
     ignored, unknown, messages = [], [], []
     for key in settings:
         if key in settings_names and key != "camera_type":
             continue
         ignored.append(key)
+        if key in removed and key not in fields:
+            continue
         if key == "camera_type":
             messages.append(
                 f"`camera_type` in the `{section}` section of {config_file} is ignored: camera_type is read "
@@ -497,10 +533,71 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
 
 def _stray_message(config_file, stray: list[str]) -> str:
     ticked = [f"`{key}`" for key in stray]
+    held = [key for key in TOP_LEVEL_KEYS if key != "job"]
     return with_list(f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
-                     f"they are ignored: {in_sentence(ticked)}. The top level holds only camera_type, groups and "
-                     "exclude; move each of those lines into the section of its stage (extract, pca, model or "
+                     f"they are ignored: {in_sentence(ticked)}. The top level holds only {', '.join(held[:-1])} and "
+                     f"{held[-1]}; move each of those lines into the section of its stage (extract, pca, model or "
                      "analysis), or delete it, to silence this message.", ticked)
+
+
+#: What ``removed_message`` says: the settings no longer used, then, when any of them said where a step ran, where
+#: that is set (Claude's drafts).
+NO_LONGER_USED = ("{config_file} holds settings that earlier versions of MoSeq2 wrote and this version no longer "
+                  "uses, so they are ignored: {names}.")
+WHERE_IT_RUNS_NOW = "Where each step runs is set in its block of the `computing` section now."
+DELETE_TO_SILENCE = "Delete those lines from the file to silence this message."
+#: How the message names a section that is gone as a whole (Claude's draft).
+WHOLE_SECTION = "{name} (the whole section)"
+
+
+def removed_settings(data: Mapping) -> list[tuple[str, str]]:
+    """The settings of ``REMOVED_SETTINGS`` that ``data``, a config.yaml's contents, holds, in the file's order, as
+    (place, key): ``("", "trained_model")``, ``("pca", "mask_threshold")``, ``("computing.fit-model", "gpus")``."""
+    found = []
+    for key, value in data.items():
+        if key in REMOVED_SETTINGS[""]:
+            found.append(("", key))
+            continue
+        if key not in SECTIONS or not isinstance(value, Mapping):
+            continue
+        blocks = ([(f"computing.{step}", block) for step, block in value.items() if isinstance(block, Mapping)]
+                  if key == "computing" else [(key, value)])
+        for place, block in blocks:
+            found += [(place, name) for name in block if name in REMOVED_SETTINGS.get(place, ())]
+    return found
+
+
+def removed_message(config_file, data: Mapping) -> str | None:
+    """The message about the settings no longer used that ``config_file``, holding ``data``, has
+    (``removed_settings``), each named by its place in the file (`pca.mask_threshold`), a section that is gone named
+    once as a whole, with the list last; None when it has none."""
+    found = removed_settings(data)
+    if not found:
+        return None
+    names = [WHOLE_SECTION.format(name=f"`{key}`") if not place and isinstance(data.get(key), Mapping)
+             else f"`{f'{place}.' if place else ''}{key}`" for place, key in found]
+    moved = any(place in SECTIONS and key in WHERE_IT_RUNS for place, key in found)
+    text = " ".join([NO_LONGER_USED.format(config_file=config_file, names=in_sentence(names)),
+                     *([WHERE_IT_RUNS_NOW] if moved else []), DELETE_TO_SILENCE])
+    return with_list(text, names)
+
+
+#: The settings no longer used that each config file was last told to hold, by its absolute path: the message is
+#: shown once per file in a process, whichever steps read it, and again only once the file holds others.
+_REMOVED_TOLD: dict[str, tuple] = {}
+
+
+def _tell_removed(config_file, data: Mapping) -> None:
+    """Show ``removed_message`` for ``config_file`` (``_tell``), unless it was shown for the same settings in this
+    process already."""
+    path = os.path.abspath(config_file)
+    found = tuple(removed_settings(data))
+    if _REMOVED_TOLD.get(path) == found:
+        return
+    _REMOVED_TOLD[path] = found
+    message = removed_message(config_file, data)
+    if message is not None:
+        _tell(message)
 
 
 #: The messages about settings each running step's reporter has shown: a step that reads one section for
@@ -534,7 +631,9 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
     top-level ``camera_type`` is added when ``cls`` declares it. A key no step
     of the stage reads (``_ignored_settings``) and a setting at the top level
     outside the sections are left out, and a message naming them is shown
-    (``_tell``).
+    (``_tell``). The settings of the whole file that this version no longer uses
+    (``REMOVED_SETTINGS``) are named in one message of their own, shown the first
+    time a step reads the file in this process (``removed_message``).
     A class with no section, or no ``config_file``, reads nothing. A computing
     class (``SECTION`` ``computing``) reads its step's block, ``computing.<STEP>``,
     checked against its own fields; a class whose ``SECTION`` is ``""`` reads the
@@ -548,7 +647,8 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
         return {}
     data = read_config(config_file)
     check_top_level(config_file, data)
-    stray = _stray_keys(data)
+    _tell_removed(config_file, data)
+    stray = [key for key in _stray_keys(data) if key not in REMOVED_SETTINGS[""]]
     if stray:
         _tell(_stray_message(config_file, stray))
     names = {f.name for f in dataclasses.fields(cls)}

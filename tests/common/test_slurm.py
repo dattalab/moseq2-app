@@ -3,11 +3,14 @@
 ``sbatch_command`` writes the line ``moseq2 extract`` and ``moseq2 fit-model``
 run, the job's command quoted as ``--wrap``'s one argument. Where each step
 runs, on a cluster included, is its ``computing`` block; on a cluster
-``moseq2 extract`` always says each job it submits.
+``moseq2 extract`` always says each job it submits. A job on the tests' stand-in
+cluster has the CPUs and memory it asked for in its environment, as on SLURM,
+whatever the shell running the tests holds.
 """
 
 from __future__ import annotations
 
+import subprocess
 
 from click.testing import CliRunner
 
@@ -22,6 +25,24 @@ def test_sbatch_command_matches_batch_extracts_line():
         "sbatch -c 1 --mem=5GB -p short -t 3:00:00 "
         "--wrap 'moseq2-extract extract --config-file c.yaml d.dat; '"
     )
+
+
+def test_a_job_has_the_allocation_it_asked_for_not_the_shells(tmp_path, monkeypatch, fake_slurm):
+    """Inside a job, the step sizes its work from ``SLURM_CPUS_ON_NODE`` and ``SLURM_MEM_PER_NODE`` (the PCA steps'
+    local dask cluster), so the stand-in sets them from ``-c`` and ``--mem`` as SLURM does, and the shell's own, set
+    in an interactive SLURM session and unset on GitHub's runners, never reach the job."""
+    monkeypatch.setenv("SLURM_CPUS_ON_NODE", "99")
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", "1")
+    monkeypatch.setenv("SLURM_MEM_PER_CPU", "7")
+    log = tmp_path / "job.log"
+    command = 'echo "$SLURM_JOB_ID $SLURM_CPUS_ON_NODE $SLURM_MEM_PER_NODE ${SLURM_MEM_PER_CPU:-unset}"'
+
+    submitted = subprocess.run(["sbatch", "--parsable", "-c", "3", "--mem=5GB", "-o", str(log), "--wrap", command],
+                               capture_output=True, text=True, check=True)
+    job_id = submitted.stdout.strip()
+    fake_slurm.wait_for(lambda jobs: jobs[job_id]["state"] == "COMPLETED")
+
+    assert log.read_text().split() == [job_id, "3", "5120", "unset"]
 
 
 def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):

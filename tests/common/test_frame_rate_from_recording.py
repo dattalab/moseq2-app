@@ -10,8 +10,9 @@ extraction older than ``/metadata/fps`` gives its rate from its timestamps.
 So a 15 fps recording is a 15 fps session all the way through: its preview
 movie plays at 15 fps, PCA places its dropped frames and times its
 changepoints at 15 fps, and its syllables' durations are in seconds at 15 fps.
-``fps`` is not a setting: an ``fps:`` line in ``config.yaml`` is named in the
-message listing the settings no step reads, and ignored.
+``fps`` is not a setting: an ``fps:`` line in ``config.yaml``, which earlier
+development builds wrote, is named in the message listing the settings no longer
+used, and ignored.
 """
 
 from __future__ import annotations
@@ -160,7 +161,7 @@ def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_
 
 
 def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
-    """An `fps:` line in the pca section is listed with the settings no step reads; the scores run."""
+    """An `fps:` line in the pca section is listed with the settings no longer used; the scores run."""
     import moseq2_pca.steps as steps
     from configs import write_bookkeeping, write_session_labels
     from moseq2_app.cli import cli
@@ -172,9 +173,11 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
         return steps.ApplyPCAResult(scores_file=None)
 
     monkeypatch.setattr(steps, "apply_pca", record)
-    write_yaml({"camera_type": "auto", "pca": {"fps": 20, "chunk_size": 250}}, str(tmp_path / "config.yaml"))
     write_bookkeeping(tmp_path, ["aggregate_results/s0"])
     write_session_labels(tmp_path, ["aggregate_results/s0"])
+    # written after the session is listed, which reads config.yaml in this process: the message about settings no
+    # longer used comes once per file in a process, and a command runs in its own
+    write_yaml({"camera_type": "auto", "pca": {"fps": 20, "chunk_size": 250}}, str(tmp_path / "config.yaml"))
     (tmp_path / "_pca").mkdir()
     h5py.File(tmp_path / "_pca" / "pca.h5", "w").close()  # the components the scores read; they are stood in
     monkeypatch.chdir(tmp_path)
@@ -186,7 +189,7 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
     (opts,) = calls
     assert opts.chunk_size == 250
     assert not hasattr(opts, "fps")
-    assert any(line.startswith("Warning: ") and "no pca step reads, so they are ignored: `fps`" in line
+    assert any(line.startswith("Warning: ") and "no longer uses, so they are ignored: `pca.fps`." in line
                for line in result.stderr.splitlines()), result.output
 
 

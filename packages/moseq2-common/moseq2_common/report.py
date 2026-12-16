@@ -225,8 +225,7 @@ def working_on(key: str) -> Iterator[None]:
 
 # ------------------------------------------------------------------------------- how long the steps take
 
-#: How many step times a progress keeps: when its counted bar began, then its latest steps, enough for the
-#: durations of the last three steps.
+#: How many step times a progress keeps: its latest four marks, enough for the durations of the last three steps.
 KEPT_STEP_TIMES = 4
 
 

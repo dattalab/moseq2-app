@@ -80,7 +80,7 @@ def project(tmp_path):
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
                                        "uuid": "u1"}},
                 "pca": {"components": COMPONENTS, "scores": SCORES, "changepoints": CHANGEPOINTS},
-                "models": {"fitted": [CURRENT], "current": CURRENT, "analysis": {}}, "applied_models": []},
+                "models": {"fitted": [CURRENT], "current": CURRENT, "analysis": {}}},
                str(root / BOOKKEEPING))
     for name in (SCORES, CHANGEPOINTS, COMPONENTS, CURRENT):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -189,7 +189,7 @@ def test_a_project_with_no_current_model_says_to_fit_one(project):
 
     write_yaml({"sessions": {SESSION: {"recording": SESSION, "folder": "aggregate_results/cohort_mouse_1",
                                        "uuid": "u1"}},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
                str(project / BOOKKEEPING))
     (project / CURRENT).unlink()
 

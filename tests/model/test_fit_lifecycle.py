@@ -665,6 +665,19 @@ def test_usage_counts_occurrences_numbered_from_0_as_the_model_numbers_them(proj
     assert usage == [{"syllable": s, "share": pytest.approx(share)} for s, share in enumerate(shares)]
 
 
+def test_the_results_hold_no_syllable_strip(project, monkeypatch):
+    """What Fit model's GUI shows of a model is its syllables' lengths and how often each occurs, with the counts
+    beside them; a few seconds of one recording's syllables (the syllable strip) is not among them."""
+    from moseq2_model import project as model
+
+    _model_with_labels(project, monkeypatch, np.array([-5, -5, 2, 2, 2, 0, 1, 1, 0, 2]))
+
+    results = model.fit_results(project)
+
+    assert results["usage"] and results["hist"]
+    assert "strip" not in results
+
+
 def test_fit_model_counts_the_syllables_analysis_counts(project, monkeypatch):
     from moseq2_common.syllables import covering
     from moseq2_model import project as model

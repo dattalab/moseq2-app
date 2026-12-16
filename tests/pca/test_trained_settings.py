@@ -126,7 +126,8 @@ def test_components_carry_their_training_settings(project):
 
 
 def test_apply_pca_uses_the_trained_settings(project, monkeypatch):
-    """config.yaml no longer sets the filter or the height range: scoring uses the trained ones."""
+    """config.yaml no longer sets the filter or the height range: scoring uses the trained filter and no height
+    range."""
     import moseq2_pca.helpers.wrappers as wrappers
 
     used = {}

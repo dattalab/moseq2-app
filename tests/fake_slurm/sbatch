@@ -7,7 +7,8 @@ With ``--parsable`` it prints the job id alone, as the real one does; without,
 (``FAKE_SLURM_PENDING``, ``FAKE_SLURM_FAIL``). ``sbatch --fake-run <id>`` is the
 job itself, started in a session of its own: it marks the job running, runs its
 command (or ends it in the state ``FAKE_SLURM_FAIL`` names) and records how it
-ended.
+ended. The command runs with the job's own allocation in its environment, as
+SLURM sets it (``allocation``), in place of any the submitting shell has.
 """
 
 import os
@@ -27,6 +28,9 @@ EXIT_CODES = {"OUT_OF_MEMORY": "0:125", "TIMEOUT": "0:15", "FAILED": "1:0", "NOD
 VALUED = {"-J": "name", "--job-name": "name", "-o": "log", "--output": "log", "-c": "cpus", "-p": "partition",
           "-t": "time", "--wrap": "command"}
 
+#: Megabytes in each unit a ``--mem`` value may carry, as SLURM reads it (megabytes when it carries none).
+MEGABYTES = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1024 ** 2}
+
 
 def parse(args):
     job = {"parsable": False}
@@ -42,6 +46,24 @@ def parse(args):
             name, value = word.split("=", 1)
             job[VALUED[name]] = value
     return job
+
+
+def megabytes(memory):
+    """``SLURM_MEM_PER_NODE`` for a ``--mem`` value: whole megabytes (``40GB`` is ``40960``)."""
+    value = memory.strip().upper().removesuffix("B")
+    unit = value[-1:] if value[-1:] in MEGABYTES else ""
+    return str(int(float(value[:len(value) - len(unit)]) * MEGABYTES[unit or "M"]))
+
+
+def allocation(job_id, args):
+    """The environment a job runs in: the submitting shell's, without its own ``SLURM_`` variables, and the job's
+    id, CPUs (``-c``, 1 when not asked) and memory (``--mem``), as SLURM sets them in a job."""
+    asked = parse(args)
+    env = {name: value for name, value in os.environ.items() if not name.startswith("SLURM_")}
+    env.update(SLURM_JOB_ID=job_id, SLURM_CPUS_ON_NODE=asked.get("cpus") or "1")
+    if asked.get("memory"):
+        env["SLURM_MEM_PER_NODE"] = megabytes(asked["memory"])
+    return env
 
 
 def submit(args):
@@ -80,7 +102,7 @@ def run(job_id):
     if job.get("ends"):
         _cluster.update(job_id, state=job["ends"], exit_code=EXIT_CODES.get(job["ends"], "0:0"), pid=None)
         return 0
-    env = {**os.environ, "SLURM_JOB_ID": job_id}
+    env = allocation(job_id, job.get("args") or [])
     log = open(job["log"], "w") if job.get("log") else open(os.devnull, "w")
     with log:
         code = subprocess.call(["/bin/sh", "-c", job["command"]], stdin=subprocess.DEVNULL, stdout=log,

@@ -7,7 +7,8 @@ test's own Python, puts that folder first on ``PATH`` and points
 (``tests/fake_slurm/_cluster.py``). No real SLURM command runs.
 
 A submitted job starts at once as a local process running its ``--wrap``
-command, unless the test holds the queue (``hold``), in which case it stays
+command, with the CPUs and memory it asked for in its ``SLURM_`` variables in
+place of the shell's, unless the test holds the queue (``hold``), in which case it stays
 pending until the test moves it on (``set``). ``fail`` makes a job end in a
 SLURM state without running, or ``sbatch`` refuse it; ``no_accounting`` makes
 ``sacct`` answer as a cluster with accounting turned off; ``slow_cancel`` makes

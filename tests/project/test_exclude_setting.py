@@ -60,8 +60,8 @@ def make_project(root, exclude=None):
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS},
                 "pca": {"scores": "_pca/pca_scores.h5"},
-                "models": {"fitted": ["models/model.p"], "current": "models/model.p", "analysis": {}},
-                "applied_models": []}, str(root / "moseq2-project.yaml"))
+                "models": {"fitted": ["models/model.p"], "current": "models/model.p", "analysis": {}}},
+               str(root / "moseq2-project.yaml"))
     for name in ("_pca/pca_scores.h5", "models/model.p"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(b"\0")

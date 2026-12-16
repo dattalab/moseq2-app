@@ -7,8 +7,7 @@ It sits in the project folder beside ``config.yaml`` and lists:
   ``aggregate_results/`` (``folder``, holding the extraction ``results.h5``,
   ``SESSION_FILE``) and its uuid;
 - each step's current outputs: the PCA components, scores and changepoints, the
-  fitted models and which one is current, each model's analysis folder, and the
-  applied models.
+  fitted models and which one is current, and each model's analysis folder.
 
 It holds nothing that is a setting (groups are in ``config.yaml``) and nothing
 copied from an output. Every path in it is relative to the project folder, with
@@ -89,7 +88,6 @@ class Bookkeeping:
     pca: dict[str, str] = field(default_factory=dict)
     #: ``fitted`` (a list of models), ``current`` (one of them, or None), ``analysis`` ({model: folder}).
     models: dict[str, object] = field(default_factory=lambda: {"fitted": [], "current": None, "analysis": {}})
-    applied_models: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -98,7 +96,6 @@ class Bookkeeping:
             "pca": dict(self.pca),
             "models": {"fitted": list(self.models.get("fitted") or []), "current": self.models.get("current"),
                        "analysis": dict(self.models.get("analysis") or {})},
-            "applied_models": list(self.applied_models),
         }
 
 
@@ -149,8 +146,7 @@ def _load(project: Project) -> Bookkeeping:
                                 uuid=entry.get("uuid"))
     models = {"fitted": [], "current": None, "analysis": {}}
     models.update(data.get("models") or {})
-    return Bookkeeping(sessions=sessions, pca=dict(data.get("pca") or {}), models=models,
-                       applied_models=list(data.get("applied_models") or []))
+    return Bookkeeping(sessions=sessions, pca=dict(data.get("pca") or {}), models=models)
 
 
 def update(project: Project, change: Callable[[Bookkeeping], None]) -> Bookkeeping:

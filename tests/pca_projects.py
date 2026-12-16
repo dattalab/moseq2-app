@@ -160,7 +160,7 @@ def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: 
         write_extraction(folder / "aggregate_results" / where / "results.h5", uuid, where, start)
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{where}", "uuid": uuid}
                              for key, where, uuid, _ in sessions},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
                str(folder / "moseq2-project.yaml"))
     if recorded:
         for key, where, *_ in sessions:

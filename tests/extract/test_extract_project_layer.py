@@ -14,7 +14,6 @@ when it took the project itself.
 
 from __future__ import annotations
 
-import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -89,8 +88,8 @@ def project(tmp_path):
     copy_session(folder)
     project_steps.generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
     write_yaml({KEY: {"noise_tolerance": 25}}, str(folder / "session_config.yaml"))
-    write_yaml({"sessions": {}, "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}},
-                "applied_models": []}, str(folder / "moseq2-project.yaml"))
+    write_yaml({"sessions": {}, "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
+               str(folder / "moseq2-project.yaml"))
     return Project.at(folder)
 
 
@@ -104,7 +103,7 @@ def list_session(project, key=KEY, uuid=LISTED_UUID):
     """List ``key`` in ``project``'s moseq2-project.yaml with ``uuid``, in its default folder."""
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{key.split('/')[0]}",
                                    "uuid": uuid}},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
                str(project.bookkeeping_file))
 
 

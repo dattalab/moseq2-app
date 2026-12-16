@@ -43,7 +43,7 @@ ZEBRA, YAK, XERUS = (key for key, *_ in SESSIONS)
 READ = [XERUS, ZEBRA]
 READ_FOLDERS = ["c_recorded_first", "a_recorded_last"]
 
-EXCLUDE_LINE = f"Leaving out the 1 sessions unticked in Setup's recording list: {YAK}."
+EXCLUDE_LINE = f"Leaving out {YAK}, unticked in Setup's recording list."
 
 
 def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:
@@ -72,7 +72,7 @@ def root(tmp_path, monkeypatch):
         write_extraction(root / "aggregate_results" / folder / "results.h5", uuid, key.split("/")[1], start)
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS},
-                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}, "applied_models": []},
+                "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}}},
                str(root / "moseq2-project.yaml"))
     record_extractions(Project.at(root))
     return root

@@ -128,9 +128,9 @@ def changepoints_config(pca_file, scores_file):
             "dask_cache_path": str(pca_file) + "_cache"}
 
 
-def test_changepoints_do_not_read_the_components(tmp_path, no_dask):
-    """64 x 64 sessions and an 80 x 80 PCA: the changepoints come from random projections of the frames, never
-    from the components, so the frame size is not checked against them."""
+def test_changepoints_do_not_check_the_frame_size_against_the_components(tmp_path, no_dask):
+    """64 x 64 sessions and an 80 x 80 PCA: the changepoints come from random projections of the frames, not from
+    the components, so no frame-size check stops them before dask starts."""
     make_sessions(tmp_path / "input", {"uuid-a": (64, 64), "uuid-b": (64, 64)})
     pca_file = make_pca(tmp_path / "_pca", 80 * 80)
     scores_file = tmp_path / "_pca" / "pca_scores.h5"
