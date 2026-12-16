@@ -101,7 +101,7 @@ def test_scores_get_an_empty_row_for_a_single_drop_at_exact_spacing(tmp_path, cl
     apply_pca_dask(
         np.ones((2, 16)), [str(h5)], [str(h5)], use_fft=False,
         clean_params={"gaussfilter_time": 0, "medfilter_time": [0]},
-        save_file=save_file, chunk_size=64, mask_params={}, missing_data=False,
+        save_file=save_file, chunk_size=64,
         client=client, h5_path="/frames",
     )
     with h5py.File(save_file + ".h5", "r") as f:

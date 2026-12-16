@@ -6,7 +6,6 @@ import os
 import sys
 import asyncio
 import h5py
-import time
 import dask
 import logging
 import psutil
@@ -21,6 +20,7 @@ from copy import deepcopy
 from contextlib import contextmanager
 from moseq2_common import report
 from moseq2_common.bookkeeping import recording_order
+from moseq2_common.computing import gigabytes
 from moseq2_common.errors import ExpectedError
 from moseq2_common.frames import clean_frames as clean_frames_spatial, odd_kernel
 from moseq2_common.h5 import extraction_labels
@@ -28,7 +28,6 @@ from moseq2_common.records import StepInputError
 from moseq2_common.timestamps import frame_steps, timestamps_path
 from moseq2_common.yaml import write_yaml
 from dask.distributed import Client
-from dask_jobqueue import SLURMCluster
 from os.path import join, exists, abspath, expanduser
 
 
@@ -728,8 +727,8 @@ def dask_messages_to(log_file):
     distributed logs freely to the console (worker memory warnings, a dashboard
     port already in use, shutdown chatter), and next to a command's own output
     users could not tell those from a failure. Only this process's loggers are
-    moved: workers started as separate processes (local_processes True, or a
-    SLURM cluster) log where they always have.
+    moved: workers started as separate processes (local_processes True) log
+    where they always have.
 
     Args:
     log_file (str): path to the command's log file; it is appended to.
@@ -821,9 +820,13 @@ def local_workers(nworkers):
 #: only when the disk lacks room for what would be spilled.
 TRAINING_MEMORY_WARN = 1.0
 
-#: The suggested train_on_subset and SLURM workers aim at this fraction of the
-#: workers' memory, leaving the rest for each worker's own overhead.
+#: The suggested train_on_subset and cluster job memory aim at this fraction of
+#: the workers' memory, leaving the rest for each worker's own overhead.
 TRAINING_MEMORY_TARGET = 0.9
+
+#: The share of the memory a process may use that its local dask workers are
+#: given (get_env_cpu_and_mem), which sizes the memory a cluster job needs.
+WORKERS_SHARE = 0.8
 
 
 class TrainingMemoryWarning(Warning):
@@ -868,14 +871,13 @@ def _free_disk(path):
         return None
 
 
-def _train_pca_memory():
-    """The memory each Train PCA cluster job asks for by default."""
-    from moseq2_pca.options import TrainPCAComputing
+def _job_memory_for(needed):
+    """The memory, in whole gigabytes as SLURM reads them (binary), a cluster job needs for its workers to hold
+    ``needed`` bytes of training data within TRAINING_MEMORY_TARGET of their memory; at least 2."""
+    return max(2, int(np.ceil(needed / (WORKERS_SHARE * TRAINING_MEMORY_TARGET) / SLURM_MEMORY_UNITS['G'])))
 
-    return TrainPCAComputing().memory
 
-
-def check_training_memory(h5s, config_data):
+def check_training_memory(h5s, config_data, job_memory=None):
     """
     Before train-pca starts, compare the memory its training data needs with
     what the dask workers have; warn when it is more, saying how to make it
@@ -883,21 +885,20 @@ def check_training_memory(h5s, config_data):
 
     Training holds every training frame in the workers' memory at once, as
     float32 after cleaning: the mean over all frames must finish before any
-    frame can be centred for the SVD. With missing-data PCA the frame masks are
-    held too. When that is more than the workers have, dask spills the excess
-    to disk at dask_cache_path, and every pass of the SVD reads it back, so
-    training slows with how much is spilled and how fast that disk is. When the
-    disk lacks room for what would be spilled, the run would fail partway, so
-    it stops before starting.
+    frame can be centred for the SVD. The workers run on the computer the step
+    runs on and share 80% of the memory this process may use, which in a
+    cluster job is the job's (local_workers). When that is less than the
+    training data, dask spills the excess to disk at dask_cache_path, and every
+    pass of the SVD reads it back, so training slows with how much is spilled
+    and how fast that disk is. When the disk lacks room for what would be
+    spilled, the run would fail partway, so it stops before starting.
 
     Args:
     h5s (list): paths to the sessions' extracted h5 files.
     config_data (dict): train-pca's parameters.
+    job_memory (str or None): the memory of the cluster job the step is about to be submitted as (such as
+        64GB), whose workers are compared instead of this process's; None for the step running here.
     """
-    cluster_type = config_data.get('cluster_type', 'local')
-    if cluster_type not in ('local', 'slurm'):
-        return
-
     h5_path = config_data.get('h5_path', '/frames')
     subset = config_data.get('train_on_subset', 1)
     lengths, pixels = [], None
@@ -911,8 +912,7 @@ def check_training_memory(h5s, config_data):
     if not lengths:
         return
 
-    missing_data = config_data.get('missing_data')
-    bytes_per_frame = float(np.prod(pixels)) * (4 + (1 if missing_data else 0))
+    bytes_per_frame = float(np.prod(pixels)) * 4
 
     def used_frames(fraction):
         return sum(int(n * fraction) for n in lengths)
@@ -920,18 +920,15 @@ def check_training_memory(h5s, config_data):
     n_frames = used_frames(subset)
     needed = n_frames * bytes_per_frame
 
-    nworkers = int(config_data.get('nworkers', 1))
-    if cluster_type == 'local':
-        n, per_worker = local_workers(nworkers)
-        have = n * per_worker
-        workers = (f'{n} local worker{"s" if n != 1 else ""} of {_format_bytes(per_worker)}, '
-                   f'80% of the memory this process may use')
+    in_job = job_memory is not None or bool(os.environ.get('SLURM_JOB_ID') or os.environ.get('SLURM_JOBID'))
+    if job_memory is not None:
+        have = WORKERS_SHARE * gigabytes(job_memory) * SLURM_MEMORY_UNITS['G']
+        workers = f'80% of the {job_memory} the cluster job asks for'
     else:
-        processes = max(1, int(config_data.get('processes', 1)))
-        jobs = int(np.ceil(nworkers / processes))
-        have = jobs * dask.utils.parse_bytes(config_data['memory'])
-        workers = (f'{jobs} SLURM job{"s" if jobs != 1 else ""} of {config_data["memory"]}, '
-                   f'from nworkers {nworkers} and memory {config_data["memory"]}')
+        n, per_worker = local_workers(int(config_data.get('nworkers', 1)))
+        have = n * per_worker
+        whose = 'this cluster job has' if in_job else 'this process may use'
+        workers = f'{n} worker{"s" if n != 1 else ""} of {_format_bytes(per_worker)}, 80% of the memory {whose}'
 
     ratio = needed / have
     if ratio <= TRAINING_MEMORY_WARN:
@@ -945,29 +942,25 @@ def check_training_memory(h5s, config_data):
     # a train_on_subset that brings the training data under the workers' memory
     fit_subset = _round_down(subset * TRAINING_MEMORY_TARGET * have / needed)
     fit_frames = used_frames(fit_subset)
-    # SLURM workers of the memory already set (Train PCA's Memory per job when there is none)
-    memory = config_data.get('memory') or _train_pca_memory()
-    per_job = dask.utils.parse_bytes(memory)
-    processes = max(1, int(config_data.get('processes', 1)))
-    jobs_needed = int(np.ceil(needed / (TRAINING_MEMORY_TARGET * per_job)))
-    slurm_workers = jobs_needed * processes
+    # a cluster job whose workers hold all of it
+    memory = f'{_job_memory_for(needed)}GB'
+    more = (f'set memory to {memory}' if in_job else
+            f'run it as a SLURM cluster job: set cluster_type slurm, memory {memory} and partition to your '
+            'cluster\'s partition')
 
     size = ' x '.join(str(p) for p in pixels)
     what = (f'Training PCA on {n_frames:,} frames of {size} pixels from {len(lengths)} '
             f'session{"s" if len(lengths) != 1 else ""} (train_on_subset {subset:g}, of '
-            f'{sum(lengths):,} frames in all) needs about {_format_bytes(needed)} of memory'
-            f'{" with the missing-data masks" if missing_data else ""}, and the dask workers have '
-            f'{_format_bytes(have)} ({workers}): {ratio:.1f} times what they have.')
+            f'{sum(lengths):,} frames in all) needs about {_format_bytes(needed)} of memory, and the dask workers '
+            f'have {_format_bytes(have)} ({workers}): {ratio:.1f} times what they have.')
     remedies = (
         f'  - Train on fewer frames: set train_on_subset to {fit_subset:g} '
         f'({fit_frames:,} frames, about {_format_bytes(fit_frames * bytes_per_frame)}).\n'
-        f'  - If you have a SLURM cluster, run the workers there: set cluster_type slurm, '
-        f'nworkers {slurm_workers}, memory {memory} per worker '
-        f'({_format_bytes(jobs_needed * per_job)} in all), and partition to your cluster\'s partition.\n'
+        f'  - Give the workers more memory: {more}.\n'
         f'In the notebook\'s Train PCA step these are Frames to train on, under More settings '
-        f'({fit_subset:g} is {fit_subset * 100:g}%), and Run on, Jobs at once, Memory per job and Partition, '
-        f'under Where it runs; on the command line, `moseq2 train-pca` with --train-on-subset, --cluster-type, '
-        f'--nworkers, --memory and --partition.'
+        f'({fit_subset:g} is {fit_subset * 100:g}%), and Run on, Memory per job and Partition, under Where it '
+        f'runs; on the command line, `moseq2 train-pca` with --train-on-subset, --cluster-type, --memory and '
+        f'--partition.'
     )
 
     if no_room:
@@ -987,121 +980,80 @@ def check_training_memory(h5s, config_data):
     )
 
 
-def initialize_dask(nworkers=50, processes=1, memory='4GB', cores=1,
-                    wall_time='01:00:00', queue='debug', local_processes=False,
-                    cluster_type='local', timeout=10,
-                    cache_path=expanduser('~/moseq2_pca'),
-                    dashboard_port='8787', data_size=None, **kwargs):
+#: How many seconds closing dask waits for its client and cluster to close gracefully.
+CLOSE_TIMEOUT = 5
+
+
+def initialize_dask(nworkers=50, cores=1, local_processes=False, cluster_type='local',
+                    cache_path=expanduser('~/moseq2_pca'), dashboard_port='8787', data_size=None, **kwargs):
     """
-    Initialize dask client, cluster, workers, etc.
+    Start a dask cluster on the computer the step runs on (this one, or a cluster job's node), and its client.
 
     Args:
-    nworkers (int): number of dask workers to initialize
-    processes (int): number of processes per worker
-    memory (str): amount of memory to allocate to dask cluster
-    cores (int): number of cores to use.
-    wall_time (str): amount of time to allow program to run
-    queue (str): logging mode
-    local_processes (bool): flag to use processes or threads when using a local cluster
-    cluster_type (str): indicate what cluster to use (local or slurm)
-    timeout (int): how many minutes to wait for workers to initialize
+    nworkers (int): number of dask workers asked for; local_workers decides how many start
+    cores (int): cores each worker uses
+    local_processes (bool): run each worker as a process of its own rather than as a thread
+    cluster_type (str): ``local``, the only kind (moseq2_pca.options.dask_settings)
     cache_path (str or Pathlike): path to store cached data
     dashboard_port (str): port number to find dask statistics
     data_size (float): size of the dask array in number of bytes.
-    kwargs: extra keyward arguments
+    kwargs: extra keyword arguments for the client
 
     Returns:
     client (dask Client): initialized Client
     cluster (dask Cluster): initialized Cluster
     workers (dask Workers): intialized workers
     """
+    if cluster_type != 'local':
+        raise NotImplementedError(f'dask runs on the computer the step runs on (cluster_type local), not '
+                                  f'{cluster_type!r}.')
 
     report.current().status(f'Access dask dashboard at http://localhost:{dashboard_port}')
 
-    if cluster_type == 'local':
+    requested = nworkers
+    nworkers, mem_limit = local_workers(nworkers)
+    if nworkers < requested:
+        report.current().status(f'Reducing number of workers to {nworkers} to account for worker base memory '
+                                'and the number of CPUs')
 
-        requested = nworkers
-        nworkers, mem_limit = local_workers(nworkers)
-        if nworkers < requested:
-            report.current().status(f'Reducing number of workers to {nworkers} to account for worker base memory '
-                                    'and the number of CPUs')
+    # display some diagnostic info
+    if data_size is not None:
+        report.current().status(f'Dataset size: {round(data_size / 1e9, 2)}GB')
+    report.current().status(f'Setting number of workers to: {nworkers}')
+    report.current().status(f'Overriding memory per worker to {round(mem_limit / 1e9, 2)}GB')
 
-        # display some diagnostic info
-        if data_size is not None:
-            report.current().status(f'Dataset size: {round(data_size / 1e9, 2)}GB')
-        report.current().status(f'Setting number of workers to: {nworkers}')
-        report.current().status(f'Overriding memory per worker to {round(mem_limit / 1e9, 2)}GB')
+    client = Client(processes=local_processes,
+                    threads_per_worker=1,
+                    memory_limit=mem_limit,
+                    n_workers=nworkers,
+                    dashboard_address=dashboard_port,
+                    local_directory=cache_path,
+                    **kwargs)
+    cluster = client.cluster
 
-        client = Client(processes=local_processes,
-                        threads_per_worker=1,
-                        memory_limit=mem_limit,
-                        n_workers=nworkers,
-                        dashboard_address=dashboard_port,
-                        local_directory=cache_path,
-                        **kwargs)
-        cluster = client.cluster
-
-    elif cluster_type == 'slurm':
-
-        cluster = SLURMCluster(processes=processes,
-                               n_workers=nworkers,
-                               cores=cores,
-                               memory=memory,
-                               queue=queue,
-                               walltime=wall_time,
-                               local_directory=cache_path,
-                               scheduler_options={'dashboard_address': dashboard_port},
-                               **kwargs)
-        client = Client(cluster)
-    else:
-        raise NotImplementedError('Specified cluster not supported. Supported types are: "slurm", "local"')
-
-    if client is not None:
-
-        client_info = client.scheduler_info()
-        if 'services' in client_info.keys() and 'bokeh' in client_info['services'].keys():
-            ip = client_info['address'].split('://')[1].split(':')[0]
-            port = client_info['services']['bokeh']
-            hostname = platform.node()
-            report.current().status(f'Web UI served at {ip}:{port} (if port forwarding use internal IP not localhost)')
-            report.current().status(f'Tunnel command:\n ssh -NL {port}:{ip}:{port} {hostname}')
-            report.current().status(
-                f'Tunnel command (gcloud):\n gcloud compute ssh {hostname} -- -NL {port}:{ip}:{port}')
-
-    if cluster_type == 'slurm':
-
-        active_workers = len(client.scheduler_info()['workers'])
-        start_time = time.time()
-        with warnings.catch_warnings(), report.progress("Intializing workers", nworkers) as pbar:
-            warnings.simplefilter('ignore')
-
-            elapsed_time = (time.time() - start_time) / 60
-
-            while active_workers < nworkers and elapsed_time < timeout:
-                if report.current().stop_requested():
-                    # the caller closes dask only once this returns, so a stop while the jobs queue closes it here
-                    close_dask(client, cluster, timeout)
-                    report.checkpoint()
-                tmp = len(client.scheduler_info()['workers'])
-                if tmp - active_workers > 0:
-                    pbar.advance(tmp - active_workers)
-                active_workers = tmp
-                time.sleep(1)
-                elapsed_time = (time.time() - start_time) / 60
+    client_info = client.scheduler_info()
+    if 'services' in client_info.keys() and 'bokeh' in client_info['services'].keys():
+        ip = client_info['address'].split('://')[1].split(':')[0]
+        port = client_info['services']['bokeh']
+        hostname = platform.node()
+        report.current().status(f'Web UI served at {ip}:{port} (if port forwarding use internal IP not localhost)')
+        report.current().status(f'Tunnel command:\n ssh -NL {port}:{ip}:{port} {hostname}')
+        report.current().status(
+            f'Tunnel command (gcloud):\n gcloud compute ssh {hostname} -- -NL {port}:{ip}:{port}')
 
     workers = cluster.workers
 
     return client, cluster, workers
 
 
-def close_dask(client, cluster, timeout):
+def close_dask(client, cluster, timeout=CLOSE_TIMEOUT):
     """
     Shut down the Dask client and cluster, and dump all cache data.
 
     Args:
     client (Dask Client): Client object
     cluster (dask Cluster): initialized Cluster
-    timeout (int): Time to wait for client to close gracefully (minutes)
+    timeout (float): seconds to wait for client and cluster to close gracefully
 
     Returns:
     """

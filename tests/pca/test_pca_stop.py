@@ -2,9 +2,8 @@
 
 A PCA step stops at its reporter's next checkpoint once the person asks it to
 (the GUI's Stop; ``moseq2_common.report.checkpoint``): at the next extraction
-read, recording scored or changepoints set up or found, missing-data
-iteration, and, while dask computes the components, at the progress bar's
-next redraw. Each output is written whole or not at all, so the outputs from
+read, recording scored or changepoints set up or found, and, while dask
+computes the components, at the progress bar's next redraw. Each output is written whole or not at all, so the outputs from
 before are kept, and the settings the run saved stay in ``config.yaml`` as
 typed, for the next run. Scores and changepoints writes the scores first:
 stopped while it finds the changepoints, it keeps the new scores and the
@@ -77,16 +76,15 @@ def test_stopping_training_keeps_the_pca_from_before_and_the_settings_typed(proj
     reporter = StopAt("Reading the extractions")
 
     with pytest.raises(StepStopped):
-        train_pca(project, settings={"rank": 5, "missing_data": True, "cores": 2}, replace_existing=True,
-                  reporter=reporter)
+        train_pca(project, settings={"rank": 5, "cores": 2}, replace_existing=True, reporter=reporter)
 
     assert _made(components) == made
-    assert _config(project) == _typed(config, {"rank": 5, "missing_data": True}, {"cores": 2}, "train-pca")
+    assert _config(project) == _typed(config, {"rank": 5}, {"cores": 2}, "train-pca")
     assert _leftovers(project) == []
     # the PCA from before was trained without the settings now saved
     assert step_status(project, "train-pca").text == (
-        "Out of date: Train PCA's settings changed since the PCA was trained: Allow for a hidden mouse "
-        "(`pca.missing_data`) false → true, Components to compute (`pca.rank`) 25 → 5.")
+        "Out of date: Train PCA's settings changed since the PCA was trained: Components to compute (`pca.rank`) "
+        "25 → 5.")
     assert not any(line.startswith("Training interrupted.") for line in reporter.statuses)  # before dask started
 
 

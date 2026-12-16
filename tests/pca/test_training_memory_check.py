@@ -12,7 +12,8 @@ be centred. What does not fit, dask spills to disk at ``dask_cache_path``,
 which is slower but finishes, so the check warns, however far over, with the
 estimate and what to change, in numbers. It stops only when the disk under
 ``dask_cache_path`` has less free space than would be spilled, since then the
-run would fail partway.
+run would fail partway. A step about to be submitted as a cluster job is
+checked against the job's memory, 80% of which its workers share.
 
 Each test trains on three small sessions (600 frames of 80 x 80, 15.36 MB as
 float32) with the workers' memory faked, and stops the run where dask would
@@ -58,7 +59,11 @@ def sessions(tmp_path):
 
 @pytest.fixture
 def workers_have(monkeypatch):
-    """Fake the memory the local workers are given, and stop where dask would start."""
+    """Fake the memory the local workers are given, and stop where dask would start. The step runs outside a
+    SLURM job, whatever session runs the tests."""
+    for name in ("SLURM_JOB_ID", "SLURM_JOBID"):
+        monkeypatch.delenv(name, raising=False)
+
     def fake(memory):
         monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (memory, 4))
 
@@ -96,9 +101,14 @@ def warned(sessions, tmp_path, cfg):
     return "\n".join(messages)
 
 
-def suggested_slurm(message):
-    match = re.search(r"cluster_type slurm, nworkers (\d+), memory (\S+) per worker", message)
-    return int(match.group(1)), match.group(2)
+def suggested_memory(message):
+    """The memory per cluster job the warning suggests, run here (as a cluster job) or in a job (raised)."""
+    match = re.search(r"(?:set cluster_type slurm, memory|set memory to) (\d+GB)", message)
+    return match.group(1)
+
+
+def extractions(sessions):
+    return sorted(str(path / "results.h5") for path in sessions.iterdir())
 
 
 def test_training_that_fits_says_nothing(tmp_path, sessions, workers_have, recwarn):
@@ -119,7 +129,8 @@ def test_a_little_over_warns_and_goes_on(tmp_path, sessions, workers_have):
     assert "600 frames" in message
     assert str(tmp_path / "cache") in message
     assert suggested_subset(message) < 1
-    assert suggested_slurm(message)
+    assert "run it as a SLURM cluster job: set cluster_type slurm, memory 2GB and partition" in message
+    assert suggested_memory(message) == "2GB"
 
 
 def test_far_over_with_disk_room_only_warns(tmp_path, sessions, workers_have):
@@ -139,13 +150,10 @@ def test_the_suggested_subset_fits(tmp_path, sessions, workers_have, recwarn):
     assert not memory_warnings(recwarn)
 
 
-def test_the_suggested_slurm_workers_fit(tmp_path, sessions, workers_have, recwarn):
+def test_a_cluster_job_with_the_suggested_memory_fits(tmp_path, sessions, workers_have, recwarn):
     workers_have(ESTIMATE / 5)
-    nworkers, memory = suggested_slurm(warned(sessions, tmp_path, config(tmp_path, memory="4MB")))
-    assert memory == "4MB" and nworkers == 5
-    with pytest.raises(ReachedDask):
-        train(sessions, tmp_path, config(tmp_path, cluster_type="slurm", nworkers=nworkers,
-                                         memory=memory))
+    memory = suggested_memory(warned(sessions, tmp_path, config(tmp_path)))
+    util.check_training_memory(extractions(sessions), config(tmp_path), job_memory=memory)
     assert not memory_warnings(recwarn)
 
 
@@ -175,13 +183,16 @@ def test_far_over_without_disk_room_stops(tmp_path, sessions, workers_have, monk
     assert "12.29 MB" in str(e.value) and "10.00 MB free" in str(e.value)
 
 
-def test_slurm_workers_that_are_too_small(tmp_path, sessions, workers_have):
-    """On SLURM the workers have nworkers times memory."""
+def test_a_cluster_jobs_workers_have_80_percent_of_its_memory(tmp_path, sessions, workers_have):
+    """Checked before the step is submitted as a cluster job, the workers have 80% of the memory the job asks for,
+    whatever this process may use, and the warning says to raise the job's memory."""
     workers_have(ESTIMATE * 100)
-    message = warned(sessions, tmp_path, config(tmp_path, cluster_type="slurm", nworkers=1,
-                                                  memory="3MB"))
-    assert "15.36 MB" in message
-    assert suggested_slurm(message) == (6, "3MB")
+    with pytest.warns(Warning) as record:
+        util.check_training_memory(extractions(sessions), config(tmp_path), job_memory="10MB")
+    message = "\n".join(str(w.message) for w in record if "the dask workers have" in str(w.message))
+    assert "needs about 15.36 MB of memory, and the dask workers have 8.39 MB (80% of the 10MB the cluster job " \
+           "asks for): 1.8 times what they have." in message
+    assert "Give the workers more memory: set memory to 2GB." in message
 
 
 def test_the_estimate_counts_the_subset(tmp_path, sessions, workers_have, recwarn):

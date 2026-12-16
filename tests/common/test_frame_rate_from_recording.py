@@ -134,7 +134,7 @@ def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_
     apply_pca_dask(
         np.ones((2, 16)), [h5], [yml], use_fft=False,
         clean_params={"gaussfilter_time": 0, "medfilter_time": [0]},
-        save_file=scores_file, chunk_size=64, mask_params={}, missing_data=False,
+        save_file=scores_file, chunk_size=64,
         client=client, h5_path="/frames",
     )
     with h5py.File(scores_file + ".h5", "r") as f:
@@ -144,9 +144,8 @@ def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_
 
     cps_file = str(tmp_path / "changepoints")
     get_changepoints_dask(
-        {"k": 6, "sigma": 3.5, "peak_height": 0.5, "peak_neighbors": 1, "rps": 50},
-        np.random.default_rng(1).random((2, 16)), [h5], [yml],
-        save_file=cps_file, chunk_size=64, mask_params={}, missing_data=False, client=client,
+        {"k": 6, "sigma": 3.5, "peak_height": 0.5, "peak_neighbors": 1, "rps": 50}, [h5], [yml],
+        save_file=cps_file, chunk_size=64, client=client,
     )
     with h5py.File(cps_file + ".h5", "r") as f:
         assert f["metadata/fps"][()] == RATE

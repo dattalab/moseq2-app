@@ -1,9 +1,9 @@
 """PCA components carry the settings they were trained with.
 
 The frames Train PCA learns its components from are filtered (the Gaussian,
-median and tail filters), cut to a height range and, for missing-data PCA,
-masked. The scores and the changepoints must prepare each session's frames the
-same way, or the scores describe frames the components never saw. So the
+median and tail filters) and cut to a height range. The scores and the
+changepoints must prepare each session's frames the same way, or the scores
+describe frames the components never saw. So the
 components file holds those settings, as a YAML attribute ``/settings`` of the
 ``.h5``, and Scores and changepoints takes them from there
 (``moseq2_pca.steps.TRAINED_SETTINGS``); there is no ``pca.yaml`` beside it.
@@ -15,7 +15,9 @@ as they are (decision 9), and going ahead scores with the trained values.
 Components named from elsewhere (``components_file``) stop it before any work
 instead, naming the setting, both values and both files, and saying to set it
 back or train again. A setting typed for ``moseq2 train-pca`` is saved to
-``config.yaml`` before training, so the two always agree after it.
+``config.yaml`` before training, so the two always agree after it. Components
+an earlier version trained with missing-data PCA, which this version no longer
+has, say to train again.
 """
 
 from __future__ import annotations
@@ -119,7 +121,7 @@ def test_components_carry_their_training_settings(project):
     assert set(stored) == set(TRAINED_SETTINGS)
     for key, value in TRAINED.items():
         assert stored[key] == value, key
-    assert stored["missing_data"] is False and stored["use_fft"] is False
+    assert "missing_data" not in stored and stored["use_fft"] is False
     assert not (project / "_pca" / "pca.yaml").exists()
 
 
@@ -135,7 +137,8 @@ def test_apply_pca_uses_the_trained_settings(project, monkeypatch):
     scores_and_changepoints(project, even_if_out_of_date=True)
 
     assert tuple(used["clean_params"]["gaussfilter_space"]) == (2.25, 1.5)
-    assert (used["mask_params"]["min_height"], used["mask_params"]["max_height"]) == (5, 100)
+    # the height range is training's alone: scoring took it only to fill in masked pixels, which it no longer does
+    assert "mask_params" not in used and "missing_data" not in used
 
 
 def w10(project, setting, trained, configured):
@@ -196,6 +199,28 @@ def test_components_without_settings_stop_apply_pca(project):
 
     with pytest.raises(ValueError, match=r"Train PCA again: `moseq2 train-pca` \(or the notebook's Train PCA step\)"):
         scores_and_changepoints(project)
+
+
+def test_components_trained_with_missing_data_pca_say_to_train_again(project):
+    """Components an earlier version trained with missing-data PCA stop the scores before any work: this version
+    scores the frames as extraction saved them, which is not how those components saw them."""
+    from moseq2_pca.helpers.data import SETTINGS_ATTRIBUTE, TrainedSettingsError
+
+    from moseq2_common.yaml import dump_block_yaml
+
+    components = project / "_pca" / "pca.h5"
+    with h5py.File(components, "a") as f:
+        f.attrs[SETTINGS_ATTRIBUTE] = dump_block_yaml({**stored_settings(components), "missing_data": True})
+
+    with pytest.raises(TrainedSettingsError) as raised:
+        scores_and_changepoints(project, even_if_out_of_date=True)
+
+    assert str(raised.value) == (
+        f"The PCA components in {components} were trained with missing-data PCA, which filled in the parts of the "
+        "mouse that cables or implants hid. This version has no missing-data PCA: it takes the extracted frames as "
+        "they are, so these components cannot score them the way they were trained.")
+    assert raised.value.fix == "train PCA again: `moseq2 train-pca` (or the notebook's Train PCA step)."
+    assert not (project / "_pca" / "pca_scores.h5").exists()
 
 
 def test_a_trained_setting_typed_for_train_pca_is_saved_so_the_later_steps_run(project, monkeypatch):

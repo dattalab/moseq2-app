@@ -355,9 +355,9 @@ class Step:
     #: The reasons of its outputs, together: by default each output's, each root once, and an output missing while
     #: others are there as unfinished.
     combine: Callable[[Walk, str, Mapping[str, OutputState], Sequence[Output]], list[Reason]] | None = None
-    #: Its status line when up to date, and while it runs.
+    #: Its status line when up to date, and while it runs (None from ``running_text``: the judgement's own line).
     current: Callable[[Project, Judged], str] | None = None
-    running_text: Callable[[object], str] | None = None
+    running_text: Callable[[object], str | None] | None = None
     #: Its status line in every state, in place of the judgement's (Extract's counts), or None for the judgement's.
     text: Callable[[Project, Judged], str | None] | None = None
 
@@ -748,8 +748,9 @@ class Walk:
         """The judgement's status line for ``judged`` (module docstring)."""
         declared = declared or _declared(judged.step)
         if judged.state == "running":
-            if declared.running_text is not None:
-                return declared.running_text(judged.running)
+            text = declared.running_text(judged.running) if declared.running_text is not None else None
+            if text is not None:
+                return text
             holder = judged.running if isinstance(judged.running, Mapping) else {}
             return RUNNING.format(when=time_of_day(holder.get("started")) or "earlier",
                                   where=_RUNNING_WHERE.get(holder.get("where"), ""))

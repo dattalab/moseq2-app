@@ -94,16 +94,16 @@ def test_a_frame_with_no_mouse_becomes_the_mean_pose(scores, grouped, project, p
     obviously better one.
     """
     from moseq2_pca.helpers.data import trained_cleaning
-    from moseq2_pca.pca.util import _scores
     from moseq2_pca.util import clean_frames
 
     with h5py.File(pca / "pca.h5") as f:
         components = f["components"][:]
-    use_fft, clean_params, mask_params, missing_data = trained_cleaning(str(pca / "pca.h5"))
-    assert not use_fft and not missing_data
+    use_fft, clean_params = trained_cleaning(str(pca / "pca.h5"))
+    assert not use_fft
 
     no_mouse = clean_frames(np.zeros((3, 80, 80), dtype="float32"), **clean_params)
-    projected = _scores(no_mouse.reshape(3, PIXELS), components, None, mask_params)
+    # the projection the scores make of every frame (moseq2_pca.pca.util.apply_pca_dask)
+    projected = no_mouse.reshape(3, PIXELS).dot(components.T)
     np.testing.assert_array_equal(projected, np.zeros((3, RANK)))
 
     with h5py.File(scores) as f:
