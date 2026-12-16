@@ -25,8 +25,8 @@ import moseq2_pca.util as util
 from moseq2_app.cli import cli
 from moseq2_common.yaml import read_yaml, write_yaml
 
-#: What the Extract notebook's PCA cell set before training (cell 13, a Kinect v2 project).
-NOTEBOOK_PCA_SETTINGS = {"gaussfilter_space": (1.5, 1), "medfilter_space": [0], "medfilter_time": [0]}
+#: Train PCA settings a project sets away from their defaults.
+PROJECT_PCA_SETTINGS = {"rank": 20, "train_on_subset": 0.5}
 
 
 @pytest.fixture
@@ -172,7 +172,7 @@ def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatc
     for front_end in ("cli", "notebook"):
         project = _project(tmp_path / front_end)
         data = read_yaml(str(project / "config.yaml"))
-        data["pca"].update(NOTEBOOK_PCA_SETTINGS)
+        data["pca"].update(PROJECT_PCA_SETTINGS)
         write_yaml(data, str(project / "config.yaml"))
         projects.append(project)
 

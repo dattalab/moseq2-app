@@ -35,10 +35,6 @@ CAMERA_PRESETS: dict[str, dict[str, dict]] = {
             "tail_filter_size": [15, 15],
             "crop_size": [120, 120],
         },
-        "pca": {
-            "gaussfilter_space": [2.25, 1.5],
-            "tailfilter_size": [13, 13],
-        },
     },
     "kinect": {},
 }

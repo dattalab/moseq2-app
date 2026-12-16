@@ -50,9 +50,13 @@ or a components file that does not exist, is empty or cannot be read
 timestamps disagree in number (``moseq2_pca.util.check_frame_counts``)
 (``check_extractions``).
 
-The components carry the settings they were trained with (``TRAINED_SETTINGS``:
-the filters, the height range and FFT), as their ``.h5``'s ``/settings``
-attribute. ``apply_pca`` prepares each extraction's frames with those values.
+Every step reads each extraction's frames as extraction saved them, as float32,
+with no filter and no height range. The components carry the setting they were
+trained with (``TRAINED_SETTINGS``: whether they were trained on each frame's
+Fourier transform), as their ``.h5``'s ``/settings`` attribute, and ``apply_pca``
+takes each frame's transform when they were. Components an earlier version
+trained on frames it cleaned first are refused, saying to train again
+(``moseq2_pca.helpers.data.read_trained_settings``).
 """
 
 from __future__ import annotations
@@ -225,8 +229,9 @@ def apply_pca(extractions: Sequence[str], components_file: str, output_file: str
               computing: ComputingOptions | None = None, record: Record | None = None,
               replace_existing: bool | None = None, components_advice: str = COMPONENTS_ADVICE,
               reporter: Reporter | None = None) -> ApplyPCAResult:
-    """Compute the PC scores of ``extractions`` with the components in ``components_file``, preparing the frames
-    with the settings the components were trained with; write them to ``output_file``.
+    """Compute the PC scores of ``extractions`` with the components in ``components_file``, from each frame as
+    extraction saved it (or its Fourier transform, when the components were trained on that); write them to
+    ``output_file``.
 
     ``computing`` gives the cores it may use (None: ``ScoresComputing()``, every core). ``components_advice`` is
     what the message for unusable components says to do. When the output exists and ``opts.overwrite_pca_apply`` is off,

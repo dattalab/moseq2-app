@@ -1,5 +1,5 @@
 """
-Utility and helper functions for finding and reading files, filtering operations, Dask initialization, and changepoint helper functions.
+Utility and helper functions for finding and reading files, Dask initialization, and changepoint helper functions.
 """
 
 import os
@@ -22,7 +22,6 @@ from moseq2_common import report
 from moseq2_common.bookkeeping import recording_order
 from moseq2_common.computing import gigabytes
 from moseq2_common.errors import ExpectedError
-from moseq2_common.frames import clean_frames as clean_frames_spatial, odd_kernel
 from moseq2_common.h5 import extraction_labels
 from moseq2_common.records import StepInputError
 from moseq2_common.timestamps import frame_steps, timestamps_path
@@ -134,56 +133,6 @@ def gaussian_kernel1d(n=None, sig=3):
     kernel /= np.sum(kernel)
 
     return kernel
-
-
-def clean_frames(frames, medfilter_space=None, gaussfilter_space=None,
-                 medfilter_time=None, gaussfilter_time=None, detrend_time=None,
-                 tailfilter=None, tail_threshold=5):
-    """
-    Filter spatial/temporal noise from frames using Median and Gaussian filters,
-    given kernel sizes for each respective requested filter. The spatial filters
-    are moseq2_common.frames.clean_frames; the temporal filters follow them.
-    An even median kernel, spatial or temporal, rounds up to the next odd size
-    (moseq2_common.frames.odd_kernel).
-
-    Args:
-    frames (numpy.ndarray): frames to filter.
-    medfilter_space (list): median spatial filter kernel.
-    gaussfilter_space (list): gaussian spatial filter kernel.
-    medfilter_time (list): median temporal filter.
-    gaussfilter_time (list): gaussian temporal filter.
-    detrend_time (int): number of frames to lag for.
-    tailfilter (int): size of tail-filter kernel.
-    tail_threshold (int): threshold value to use for tail filtering
-
-    Returns:
-    out (numpy.ndarray): filtered frames.
-    """
-
-    out = clean_frames_spatial(frames, medfilter_space=medfilter_space,
-                               gaussfilter_space=gaussfilter_space,
-                               tail_filter=tailfilter, tail_threshold=tail_threshold)
-
-    if medfilter_time is not None and np.all(np.array(medfilter_time) > 0):
-        medfilter_time = [odd_kernel(medfilt) for medfilt in medfilter_time]
-        for idx, i in np.ndenumerate(frames[0]):
-            for medfilt in medfilter_time:
-                out[:, idx[0], idx[1]] = \
-                    scipy.signal.medfilt(out[:, idx[0], idx[1]], medfilt)
-
-    if gaussfilter_time is not None and gaussfilter_time > 0:
-        kernel = gaussian_kernel1d(sig=gaussfilter_time)
-        for idx, i in np.ndenumerate(frames[0]):
-            out[:, idx[0], idx[1]] = \
-                np.convolve(out[:, idx[0], idx[1]], kernel, mode='same')
-
-    if detrend_time is not None and detrend_time > 0:
-        kernel = gaussian_kernel1d(sig=detrend_time)
-        for idx, i in np.ndenumerate(frames[0]):
-            out[:, idx[0], idx[1]] = \
-                out[:, idx[0], idx[1]] - gauss_smooth(out[:, idx[0], idx[1]], kernel=kernel)
-
-    return out
 
 
 #: The whole frames per second ``frame_rate_from_timestamps`` accepts. Depth
@@ -886,7 +835,7 @@ def check_training_memory(h5s, config_data, job_memory=None):
     fit, and stop when the disk cannot hold what dask would spill.
 
     Training holds every training frame in the workers' memory at once, as
-    float32 after cleaning: the mean over all frames must finish before any
+    float32: the mean over all frames must finish before any
     frame can be centred for the SVD. The workers run on the computer the step
     runs on and share 80% of the memory this process may use, which in a
     cluster job is the job's (local_workers). When that is less than the

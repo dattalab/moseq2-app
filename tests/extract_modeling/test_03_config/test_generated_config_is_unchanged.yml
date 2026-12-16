@@ -156,27 +156,13 @@ pca:
   chunk_size: 4000
   dask_port: '8787'
   dims: 300
-  gaussfilter_space:
-  - 1.5
-  - 1
-  gaussfilter_time: 0
   h5_path: /frames
   klags: 6
   local_processes: false
-  max_height: 120
-  medfilter_space:
-  - 0
-  medfilter_time:
-  - 0
-  min_height: 10
   neighbors: 1
   pca_path: /components
   rank: 25
   sigma: 3.5
-  tailfilter_shape: ellipse
-  tailfilter_size:
-  - 9
-  - 9
   threshold: 0.5
   train_on_subset: 1
   use_fft: false

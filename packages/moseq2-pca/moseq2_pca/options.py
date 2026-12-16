@@ -6,13 +6,15 @@ its command-line flags, its click type, its one plain-language help text and,
 for a setting a step's GUI shows, its control (``moseq2_common.options.Control``);
 the ``moseq2`` commands' options, the notebook's GUIs and the settings docs are
 all made from these. The files a step reads and writes are not settings: they are
-its arguments. PCA takes the extracted frames as they are: hiding cables and
-implants is extraction's work.
+its arguments. PCA trains on the extracted frames as they are, read as float32:
+extraction saves each frame as heights in millimetres, already clipped, so no
+setting here filters the frames, cuts them to a height range or trims the tail,
+and hiding cables and implants is extraction's work.
 
 The three computations' classes read ``config.yaml``'s ``pca`` section
-(``PCA_STAGE``), whose height range and chunk size are PCA's own, apart from
-extraction's. Where a step runs is a block of its own under ``config.yaml``'s
-``computing`` section (``COMPUTING``): ``computing.train-pca`` for Train PCA and
+(``PCA_STAGE``), whose chunk size is PCA's own, apart from extraction's. Where a
+step runs is a block of its own under ``config.yaml``'s ``computing`` section
+(``COMPUTING``): ``computing.train-pca`` for Train PCA and
 ``computing.scores-and-changepoints`` for Scores and changepoints, which runs
 both the scores and the changepoints. On a SLURM cluster each step is one job,
 asking for ``PCA_JOB_CPUS`` cores, the block's memory and its time, which runs
@@ -66,30 +68,6 @@ class DaskOptions(Options):
 class TrainPCAOptions(PCAInputOptions, DaskOptions):
     """Train PCA: learn the components."""
 
-    gaussfilter_space: tuple = option((1.5, 1), '--gaussfilter-space', type=(float, float),
-                                      help="How much each frame is blurred before training, as the width of a "
-                                           "Gaussian in pixels across and down.")
-    gaussfilter_time: float = option(0, '--gaussfilter-time', type=float,
-                                     help="How much each pixel is smoothed over time before training, as the width "
-                                          "of a Gaussian in frames; 0 for none.")
-    medfilter_space: tuple = option((0,), '--medfilter-space', type=int, multiple=True,
-                                    help="The size, in pixels, of a median filter applied to each frame before "
-                                         "training; 0 for none.")
-    medfilter_time: tuple = option((0,), '--medfilter-time', type=int, multiple=True,
-                                   help="The length, in frames, of a median filter applied to each pixel over time "
-                                        "before training; 0 for none.")
-    min_height: int = option(10, '--min-height', type=int,
-                             help="Pixels lower than this above the floor, in mm, are set to the floor before "
-                                  "training.")
-    max_height: int = option(120, '--max-height', type=int,
-                             help="Pixels higher than this above the floor, in mm, are set to the floor before "
-                                  "training.")
-    tailfilter_size: tuple = option((9, 9), '--tailfilter-size', type=(int, int),
-                                    help="The size, in pixels across and down, of the filter that takes the tail "
-                                         "out of each frame.")
-    tailfilter_shape: str = option('ellipse', '--tailfilter-shape', type=str,
-                                   help="The shape of the filter that takes the tail out of each frame: ellipse, "
-                                        "rect or cross.")
     use_fft: bool = option(False, '--use-fft', type=bool, is_flag=True,
                            help="Train on each frame's 2D Fourier transform instead of the frame itself.")
     train_on_subset: float = option(1, '--train-on-subset', type=float,

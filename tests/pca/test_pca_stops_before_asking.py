@@ -142,7 +142,8 @@ def test_the_command_line_stops_on_the_sessions_as_before(root, step, bookkeepin
 @pytest.fixture
 def trained(root):
     """``root`` with two sessions listed and components trained with config.yaml's settings, with the record of
-    that run, recorded in ``moseq2-project.yaml``; config.yaml's ``max_height`` then set to another value."""
+    that run, recorded in ``moseq2-project.yaml``; config.yaml's ``use_fft``, the setting the components carry, then
+    switched on."""
     from moseq2_common.options import setting_fields
     from moseq2_common.records import start_record, write_record
     from moseq2_pca.options import TrainPCAOptions
@@ -173,14 +174,14 @@ def trained(root):
     opts = TrainPCAOptions.resolve(config={key: value for key, value in config["pca"].items() if key in fields})
     write_record(components, start_record("train-pca", opts, extractions, project=Project.at(root)).finish(
         {"files": [str(components)]}))
-    assert config["pca"]["max_height"] == 120
-    config["pca"]["max_height"] = 100
+    assert config["pca"]["use_fft"] is False
+    config["pca"]["use_fft"] = True
     write_yaml(config, str(root / "config.yaml"))
     return root
 
 
 #: Why Train PCA is out of date in ``trained``, as the question names it.
-TRAINED_AGAIN = "Train PCA's settings changed since the PCA was trained: `pca.max_height` 120 → 100"
+TRAINED_AGAIN = "Train PCA's settings changed since the PCA was trained: `pca.use_fft` false → true"
 
 
 def test_the_notebook_asks_about_changed_trained_settings_before_whether_to_overwrite(trained, monkeypatch,

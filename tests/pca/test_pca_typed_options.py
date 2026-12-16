@@ -59,25 +59,9 @@ def test_train_pca_rank(typed, expected, tmp_path, received):
 
 
 # A config value that is falsy (0, 0.0, False) still replaces the option's
-# default. ``min_height: 0`` keeps every pixel above the floor where the default
-# zeroes those below 10 mm, and ``sigma: 0`` turns off the changepoint
-# smoothing, which ``get_changepoints`` handles as its own case. A typed option
-# still wins over either.
-
-
-@pytest.mark.parametrize(
-    "typed, expected",
-    [((), 0), (("--min-height", "15"), 15), (("--min-height", "10"), 10)],
-    ids=["not-typed", "typed-other", "typed-default"],
-)
-def test_train_pca_zero_min_height_from_config(typed, expected, tmp_path, received):
-    config = tmp_path / "config.yaml"
-    write_yaml({"pca": {"min_height": 0}}, str(config))
-
-    result = moseq2(tmp_path, "train-pca", *typed)
-    assert result.exit_code == 0, result.output
-
-    assert received[0]["min_height"] == expected
+# default. ``sigma: 0`` turns off the changepoint smoothing, which
+# ``get_changepoints`` handles as its own case. A typed option still wins over
+# it.
 
 
 @pytest.fixture

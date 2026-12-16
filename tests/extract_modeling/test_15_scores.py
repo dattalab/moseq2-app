@@ -77,7 +77,7 @@ def test_a_frame_with_no_mouse_becomes_the_mean_pose(scores, grouped, project, p
     """4. Current behaviour, captured.
 
     A frame in which the extraction found no mouse is all zeros, and it goes
-    through the same filtering and projection as every other frame. It comes
+    through the same projection as every other frame. It comes
     out as a vector of zeros, which in this basis is not a gap: it is the mean
     pose exactly. Nothing else in the file marks it, so the model in cell 18
     reads it as the animal having held the average posture.
@@ -93,16 +93,14 @@ def test_a_frame_with_no_mouse_becomes_the_mean_pose(scores, grouped, project, p
     them as NaN for the model to skip, is a different decision rather than an
     obviously better one.
     """
-    from moseq2_pca.helpers.data import trained_cleaning
-    from moseq2_pca.util import clean_frames
+    from moseq2_pca.helpers.data import trained_fft
 
     with h5py.File(pca / "pca.h5") as f:
         components = f["components"][:]
-    use_fft, clean_params = trained_cleaning(str(pca / "pca.h5"))
-    assert not use_fft
+    assert not trained_fft(str(pca / "pca.h5"))
 
-    no_mouse = clean_frames(np.zeros((3, 80, 80), dtype="float32"), **clean_params)
-    # the projection the scores make of every frame (moseq2_pca.pca.util.apply_pca_dask)
+    no_mouse = np.zeros((3, 80, 80), dtype="float32")
+    # the projection the scores make of every frame, as extraction saved it (moseq2_pca.pca.util.apply_pca_dask)
     projected = no_mouse.reshape(3, PIXELS).dot(components.T)
     np.testing.assert_array_equal(projected, np.zeros((3, RANK)))
 

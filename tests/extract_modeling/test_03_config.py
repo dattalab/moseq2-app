@@ -15,9 +15,9 @@ problem. A change to any default turns it red on purpose.
 
 Generating the config is the one place the camera's preset is chosen.
 ``'azure'`` (an Azure Kinect or an Orbbec Femto) writes ``camera_type: azure``
-and that camera's depth range, filters and crop in ``extract`` and its PCA
-filters in ``pca``, the same as ``moseq2 setup --camera-type azure`` in a new
-folder; ``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, so extraction
+and that camera's depth range, filters and crop in ``extract``, and leaves
+``pca`` at its defaults, the same as ``moseq2 setup --camera-type azure`` in a
+new folder; ``'kinect'`` (or ``'k2'``) writes ``camera_type: auto``, so extraction
 tells the camera from the file, and ``'auto'`` takes ``'azure'`` when every
 recording is an ``.mkv``. Later steps read the key, and no notebook cell sets
 it. Setup never replaces an existing ``config.yaml``: it saves its own settings
@@ -45,8 +45,6 @@ AZURE_OVERRIDES = {
     ("extract", "spatial_filter_size"): [5],
     ("extract", "tail_filter_size"): [15, 15],
     ("extract", "crop_size"): [120, 120],
-    ("pca", "gaussfilter_space"): [2.25, 1.5],
-    ("pca", "tailfilter_size"): [13, 13],
     (None, "camera_type"): "azure",
 }
 

@@ -10,7 +10,6 @@ from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_common.errors import in_sentence
 from moseq2_common.records import StepInputError
 from os.path import join, exists
-from moseq2_common.frames import select_strel
 
 
 def get_pca_paths(config_data, output_dir):
@@ -19,7 +18,7 @@ def get_pca_paths(config_data, output_dir):
     Returns paths to saved pre-trained PCA components and PCA Scores files.
 
     Args:
-    config_data (dict): dict of relevant PCA parameters (image filtering etc.)
+    config_data (dict): the step's PCA settings
     output_dir (str): path to directory to store PCA data
 
     Returns:
@@ -64,15 +63,24 @@ def changepoint_settings(config_data):
     }
 
 
-#: The Train PCA settings a components file carries (``write_trained_settings``): the filters, the height
-#: range and FFT. The scores prepare each session's frames with these values, the ones the components were
-#: trained on.
-TRAINED_SETTINGS = ('gaussfilter_space', 'gaussfilter_time', 'medfilter_space', 'medfilter_time',
-                    'tailfilter_shape', 'tailfilter_size', 'min_height', 'max_height', 'use_fft')
+#: The Train PCA settings a components file carries (``write_trained_settings``): whether it trained on each
+#: frame's 2D Fourier transform. The scores prepare each session's frames the same way (``trained_fft``).
+TRAINED_SETTINGS = ('use_fft',)
+
+#: The settings an earlier version of Train PCA cleaned the frames with before training, which the components it
+#: trained carry: Gaussian and median filters over each frame and over time, the tail filter and the height range.
+#: This version trains and scores on the frames as extraction saved them, so components that carry any of these
+#: are refused (``read_trained_settings``).
+CLEANING_SETTINGS = ('gaussfilter_space', 'gaussfilter_time', 'medfilter_space', 'medfilter_time',
+                     'tailfilter_shape', 'tailfilter_size', 'min_height', 'max_height')
+
+#: What to do about components this version cannot score with.
+TRAIN_AGAIN = 'train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).'
 
 class TrainedSettingsError(StepInputError, ValueError):
     """The PCA components cannot be used with these settings: ``config.yaml`` sets one they were trained with to
-    another value, or the components do not say what they were trained with."""
+    another value, or the components do not say what they were trained with, or they were trained on frames an
+    earlier version cleaned first."""
 
 
 #: The attribute of the components ``.h5`` holding ``TRAINED_SETTINGS``, as one YAML text block.
@@ -88,23 +96,23 @@ def read_trained_settings(pca_file):
     """
     The settings the components in ``pca_file`` were trained with (``TRAINED_SETTINGS``).
 
-    Components trained by an earlier version with missing-data PCA, which filled in the parts of the mouse a mask
-    hid, cannot be used: this version scores the frames as they are, not as those components saw them.
+    Components trained by an earlier version cannot be used when they were trained on frames it prepared in a way
+    this version does not: with missing-data PCA, which filled in the parts of the mouse a mask hid, or on frames it
+    cleaned first (``CLEANING_SETTINGS``). This version trains and scores on the frames as extraction saved them.
 
     Args:
     pca_file (str): path to the components file.
 
     Returns:
-    (dict): each setting's trained value, as YAML holds it (lists for tuples).
+    (dict): each setting's trained value, as YAML holds it.
     """
     with h5py.File(pca_file, 'r') as f:
         text = f.attrs.get(SETTINGS_ATTRIBUTE)
     if text is None:
         raise TrainedSettingsError(
-            f'The PCA components in {pca_file} do not say which settings they were trained with (filters, '
-            'height range), so their scores and changepoints cannot be computed the same way. '
-            'They were trained by MoSeq2 1.5.0 or earlier. Train PCA again: `moseq2 train-pca` (or the '
-            'notebook\'s Train PCA step).'
+            f'The PCA components in {pca_file} do not say which settings they were trained with, so their scores '
+            'cannot be computed the same way. They were trained by MoSeq2 1.5.0 or earlier. Train PCA again: '
+            '`moseq2 train-pca` (or the notebook\'s Train PCA step).'
         )
     stored = read_yaml(io.StringIO(text.decode() if isinstance(text, bytes) else text)) or {}
     if stored.get('missing_data'):
@@ -112,39 +120,36 @@ def read_trained_settings(pca_file):
             f'The PCA components in {pca_file} were trained with missing-data PCA, which filled in the parts of '
             'the mouse that cables or implants hid. This version has no missing-data PCA: it takes the extracted '
             'frames as they are, so these components cannot score them the way they were trained.',
-            fix='train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).')
+            fix=TRAIN_AGAIN)
+    cleaned = [f'{key} {stored[key]}' for key in CLEANING_SETTINGS if key in stored]
+    if cleaned:
+        raise TrainedSettingsError(
+            f'The PCA components in {pca_file} were trained by an earlier version of MoSeq2, on frames it cleaned '
+            f'first with {in_sentence(cleaned, below="the {n} settings listed below")}. This version trains and '
+            'scores on the extracted frames as they are, with no filters and no height range, so these components '
+            'cannot score them the way they were trained.',
+            fix=TRAIN_AGAIN, items=cleaned)
     missing = [key for key in TRAINED_SETTINGS if key not in stored]
     if missing:
         raise TrainedSettingsError(
             f'The PCA components in {pca_file} do not say which '
             f'{in_sentence(missing, below="of the {n} settings listed below")} they were trained with.',
-            fix='train PCA again: `moseq2 train-pca` (or the notebook\'s Train PCA step).', items=missing)
+            fix=TRAIN_AGAIN, items=missing)
     return {key: stored[key] for key in TRAINED_SETTINGS}
 
 
-def trained_cleaning(pca_file):
+def trained_fft(pca_file):
     """
-    How the components in ``pca_file`` were trained to see frames, as the scoring functions take it.
+    Whether the components in ``pca_file`` were trained on each frame's 2D Fourier transform, so the scores take the
+    transform of each frame too.
 
     Args:
     pca_file (str): path to the components file.
 
     Returns:
-    use_fft (bool): indicates whether to use FFT
-    clean_params (dict): dict of image filtering parameters
+    use_fft (bool): whether to score each frame's Fourier transform.
     """
-    trained = read_trained_settings(pca_file)
-
-    use_fft = trained['use_fft']
+    use_fft = read_trained_settings(pca_file)['use_fft']
     if use_fft:
         report.current().status('Will use FFT...')
-
-    clean_params = {
-        'gaussfilter_space': trained['gaussfilter_space'],
-        'gaussfilter_time': trained['gaussfilter_time'],
-        'tailfilter': select_strel(trained['tailfilter_shape'], tuple(trained['tailfilter_size'])),
-        'medfilter_time': trained['medfilter_time'],
-        'medfilter_space': trained['medfilter_space'],
-    }
-
-    return use_fft, clean_params
+    return use_fft

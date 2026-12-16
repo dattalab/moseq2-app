@@ -18,9 +18,8 @@ from moseq2_common.h5 import h5_to_dict
 from moseq2_common import report
 from moseq2_pca.viz import plot_pca_results, changepoint_dist
 from os.path import abspath, join, exists, splitext, basename, dirname
-from moseq2_pca.helpers.data import changepoint_settings, get_pca_paths, trained_cleaning, write_trained_settings
+from moseq2_pca.helpers.data import changepoint_settings, get_pca_paths, trained_fft, write_trained_settings
 from moseq2_pca.pca.util import apply_pca_dask, apply_pca_local, train_pca_dask, get_changepoints_dask
-from moseq2_common.frames import select_strel
 from moseq2_pca.util import find_extractions, initialize_dask, set_dask_config, close_dask, \
             check_timestamps, check_frame_shapes, check_frames_match_pca, \
             check_training_memory, dask_messages_to
@@ -73,7 +72,7 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
 
     Args:
     input_dir (str or list): the sessions, a folder or h5 files (``load_and_check_data``)
-    config_data (dict): dict of relevant PCA parameters (image filtering etc.)
+    config_data (dict): the step's PCA settings
     output_dir (str): path to directory to store PCA data
     output_file (str): pca model filename
 
@@ -98,15 +97,6 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
             if ow.lower() != 'y':
                 return config_data
 
-    # Hold all frame filtering parameters in a single dict
-    clean_params = {
-        'gaussfilter_space': config_data['gaussfilter_space'],
-        'gaussfilter_time': config_data['gaussfilter_time'],
-        'tailfilter': select_strel(config_data['tailfilter_shape'], config_data['tailfilter_size']),
-        'medfilter_time': config_data['medfilter_time'],
-        'medfilter_space': config_data['medfilter_space']
-    }
-
     logging.basicConfig(filename=f'{output_dir}/train.log', level=logging.ERROR)
 
     # Load all open h5 file references
@@ -126,12 +116,8 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
             )[np.sort(np.random.choice(len(temp_extracted), num_frames, replace=False))]
         )
 
-    # To extracted frames, then read them into chunked Dask arrays
+    # The frames to train on, as extraction saved them
     stacked_array = da.concatenate(arrays, axis=0)
-
-    # Filter out depth value extreme values; Generally same values used during extraction
-    stacked_array[stacked_array < config_data['min_height']] = 0
-    stacked_array[stacked_array > config_data['max_height']] = 0
 
     config_data['data_size'] = stacked_array.nbytes
 
@@ -144,8 +130,8 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
 
         # Compute Principal Components
         try:
-            output_dict = train_pca_dask(dask_array=stacked_array, clean_params=clean_params,
-                                         use_fft=config_data['use_fft'], rank=config_data['rank'], client=client)
+            output_dict = train_pca_dask(dask_array=stacked_array, use_fft=config_data['use_fft'],
+                                         rank=config_data['rank'], client=client)
         except BaseException:
             # Clearing all data from Dask client in case of interrupted PCA; no components were computed, so
             # the step stops with the error
@@ -178,7 +164,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
 
     Args:
     input_dir (str or list): the sessions, a folder or h5 files (``load_and_check_data``)
-    config_data (dict): dict of relevant PCA parameters (image filtering etc.)
+    config_data (dict): the step's PCA settings
     output_dir (str): path to directory to store PCA data
     output_file (str): pca model filename
 
@@ -217,15 +203,14 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
     check_frames_match_pca(h5s, dicts, pca_components, config_data['pca_file'],
                            config_data.get('h5_path', '/frames'))
 
-    # The filters and height range the components were trained with
-    use_fft, clean_params = trained_cleaning(pca_file)
+    # Whether the components were trained on each frame's Fourier transform
+    use_fft = trained_fft(pca_file)
 
     with warnings.catch_warnings():
         # Compute PCA Scores locally (without dask)
         if config_data['cluster_type'] == 'nodask':
             apply_pca_local(pca_components=pca_components, h5s=h5s, yamls=yamls,
-                            use_fft=use_fft, clean_params=clean_params,
-                            save_file=save_file, chunk_size=config_data['chunk_size'],
+                            use_fft=use_fft, save_file=save_file, chunk_size=config_data['chunk_size'],
                             h5_path=config_data['h5_path'], verbose=config_data['verbose'])
 
         else:
@@ -238,8 +223,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
                 # Compute PCA Scores
                 try:
                     apply_pca_dask(pca_components=pca_components, h5s=h5s, yamls=yamls,
-                                   use_fft=use_fft, clean_params=clean_params,
-                                   save_file=save_file, chunk_size=config_data['chunk_size'],
+                                   use_fft=use_fft, save_file=save_file, chunk_size=config_data['chunk_size'],
                                    client=client, h5_path=config_data['h5_path'], verbose=config_data['verbose'])
                 except BaseException:
                     # Clearing all data from Dask client in case of interrupted PCA; the scores were not all
@@ -259,7 +243,7 @@ def compute_changepoints_wrapper(input_dir, config_data, output_dir, output_file
 
     Args:
     input_dir (str or list): the sessions, a folder or h5 files (``load_and_check_data``)
-    config_data (dict): dict of relevant PCA parameters (image filtering etc.)
+    config_data (dict): the step's PCA settings
     output_dir (str): path to directory to store PCA data
     output_file (str): pca model filename
 

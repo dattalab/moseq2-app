@@ -293,6 +293,8 @@ def _shown(value):
     """A setting's value as config.yaml writes it."""
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_shown(v) for v in value) + "]"
+    if isinstance(value, bool):
+        return "true" if value else "false"
     return str(value)
 
 

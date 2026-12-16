@@ -4,7 +4,7 @@ A 1.6 ``config.yaml`` holds ``camera_type`` at its top level and the settings
 of each stage in a section of their own: ``extract``, ``pca``, ``model`` and
 ``analysis``, and ``computing`` holds where each step runs, in a block of its
 own (``extract``, ``train-pca``, ``scores-and-changepoints``). A name that means
-different things in two stages (``max_height``, ``chunk_size``) or a compute
+different things in two stages (``chunk_size``) or a compute
 resource (``cluster_type``) has a value per stage or step, so setting it for
 extraction leaves PCA alone. Both front ends
 of a step resolve the same section the same way, with no difference in value or
@@ -107,16 +107,19 @@ def run_pca(command, project, *typed):
         os.chdir(before)
 
 
-def test_pca_height_range_is_independent_of_extraction(tmp_path, pca_steps):
-    """Extraction's height range stays extraction's: PCA keeps its own default."""
-    sectioned(tmp_path / "config.yaml", extract={"max_height": 110}, pca={"min_height": 5})
+def test_pca_has_no_height_range_of_its_own(tmp_path, pca_steps):
+    """Extraction's height range stays extraction's, and PCA has none: a height range in the ``pca`` section is
+    named as a setting no PCA step reads, and train-pca runs."""
+    config = sectioned(tmp_path / "config.yaml", extract={"max_height": 110}, pca={"min_height": 5, "max_height": 90})
 
     result = run_pca("train-pca", tmp_path)
 
-    (opts,) = options_of(pca_steps["train_pca"])
-    assert opts.min_height == 5
-    assert opts.max_height == 120
     assert result.exit_code == 0, result.output
+    (opts,) = options_of(pca_steps["train_pca"])
+    assert not hasattr(opts, "min_height") and not hasattr(opts, "max_height")
+    message = (f"{config} has settings in its `pca` section that no pca step reads, so they are ignored: "
+               "`max_height` and `min_height`.")
+    assert message in " ".join(result.output.split()), result.output
 
 
 def test_choosing_slurm_for_extraction_leaves_pca_local(tmp_path, pca_steps):
@@ -142,16 +145,16 @@ def test_choosing_slurm_for_extraction_leaves_pca_local(tmp_path, pca_steps):
 def test_unrecognized_settings_are_listed_and_ignored(tmp_path, pca_steps):
     """Keys no PCA step declares are named in one message, each with its closest name, and train-pca runs."""
     config = sectioned(tmp_path / "config.yaml",
-                       pca={"chunk_size": 250, "gausfilter_space": [2, 2], "zzz_unheard_of": 1})
+                       pca={"chunk_size": 250, "train_on_subest": 0.5, "zzz_unheard_of": 1})
 
     result = run_pca("train-pca", tmp_path)
 
     assert result.exit_code == 0, result.output
     (opts,) = options_of(pca_steps["train_pca"])
     assert opts.chunk_size == 250
-    assert opts.gaussfilter_space == (1.5, 1)
+    assert opts.train_on_subset == 1
     message = (f"{config} has settings in its `pca` section that no pca step reads, so they are ignored: "
-               "`gausfilter_space` (did you mean `gaussfilter_space`?) and `zzz_unheard_of`. "
+               "`train_on_subest` (did you mean `train_on_subset`?) and `zzz_unheard_of`. "
                "Correct or delete those lines to silence this message.")
     assert message in result.output, result.output
     assert result.output.count("no pca step reads") == 1, result.output
@@ -202,23 +205,25 @@ def test_camera_type_inside_a_section_is_ignored(tmp_path, capsys):
 def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
     """A setting at the top level beside the sections is named and ignored, and the step runs."""
     config = tmp_path / "config.yaml"
-    write_yaml({"camera_type": "auto", "pca": {"min_height": 5}, "chunk_size": 250}, str(config))
+    write_yaml({"camera_type": "auto", "pca": {"rank": 30}, "chunk_size": 250}, str(config))
 
     result = run_pca("train-pca", tmp_path)
 
     assert result.exit_code == 0, result.output
     (opts,) = options_of(pca_steps["train_pca"])
     assert opts.chunk_size == 4000
-    assert opts.min_height == 5
+    assert opts.rank == 30
     for named in (str(config), "`chunk_size`", "top level", "ignored"):
         assert named in result.output, (named, result.output)
 
 
-def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca_steps, monkeypatch):
-    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which train-pca reads. The
+def test_command_line_pca_on_an_mkv_project_trains_with_the_defaults(tmp_path, pca_steps, monkeypatch):
+    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which holds no PCA setting: PCA
+    trains on the extracted frames as they are whatever the camera, so train-pca reads PCA's defaults. The
     recordings are empty stand-ins that are never extracted, so Extract is out of date and train-pca is told to go
     ahead."""
     from moseq2_app.cli import cli as moseq2
+    from moseq2_pca.options import TrainPCAOptions
 
     for name in ("session_0", "session_1"):
         (tmp_path / name).mkdir()
@@ -231,8 +236,7 @@ def test_command_line_pca_on_an_mkv_project_uses_the_azure_filters(tmp_path, pca
     result = run_pca("train-pca", tmp_path, "--even-if-out-of-date")
 
     (opts,) = options_of(pca_steps["train_pca"])
-    assert opts.gaussfilter_space == (2.25, 1.5)
-    assert opts.tailfilter_size == (13, 13)
+    assert opts == TrainPCAOptions()
     assert result.exit_code == 0, result.output
 
 

@@ -75,8 +75,6 @@ dask_cache_path: /data/_pca
 dask_port: '8787'
 data_size: 4603980800
 dims: 300
-gaussfilter_space: [1.5, 1]
-gaussfilter_time: 0
 h5_path: /frames
 input_dir: /data
 inputs: [/data/aggregate_results/2019-03-20_14-37-10_amphetamine_example_7_000062_results_00.h5,
@@ -101,8 +99,6 @@ inputs: [/data/aggregate_results/2019-03-20_14-37-10_amphetamine_example_7_00006
   /data/aggregate_results/2019-03-21_13-58-13_amphetamine_example_9_000081_results_00.h5]
 klags: 6
 local_processes: false
-medfilter_space: [0]
-medfilter_time: [0]
 memory: 15GB
 min_height: 10
 neighbors: 1
