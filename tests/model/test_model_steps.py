@@ -134,3 +134,26 @@ def test_apply_model_uses_the_model_s_own_settings(tmp_path, scores, steps, opti
     assert applied["changed"]["run_parameters"]["npcs"] == 10
     for as_fit, changed in zip(applied["as_fit"]["labels"], applied["changed"]["labels"]):
         np.testing.assert_array_equal(as_fit, changed)
+
+
+def test_fitting_recordings_the_scores_lack_says_both_ways_on(steps):
+    """N10: a fit that includes recordings the scores file has no scores for says to compute them, or to leave the
+    recordings out in Setup; more than two are listed last, one per line (N11)."""
+    from moseq2_common.errors import ExpectedError
+
+    scores = {"s0": np.zeros((5, 10))}
+
+    with pytest.raises(ExpectedError) as raised:
+        steps._selected(scores, ["s0", "s1", "s2", "s3"], "pca_scores.h5")
+
+    assert raised.value.message == ("pca_scores.h5 has no scores for the 3 recordings listed below, by their uuids, "
+                                    "which the fit includes.")
+    assert raised.value.items == ["s1", "s2", "s3"]
+    assert raised.value.fix == ("compute the scores again for every included recording (`moseq2 "
+                                "scores-and-changepoints`, or the notebook's Scores and changepoints step), then fit "
+                                "again. To leave a recording out instead, untick it in Setup's recording list (or "
+                                "`moseq2 setup --exclude`), then fit again.")
+    with pytest.raises(ExpectedError) as raised:
+        steps._selected(scores, ["s0", "s1"], "pca_scores.h5")
+    assert raised.value.message == "pca_scores.h5 has no scores for s1, which the fit includes."
+    assert list(steps._selected(scores, ["s0"], "pca_scores.h5")) == ["s0"]

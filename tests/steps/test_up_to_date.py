@@ -303,7 +303,8 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
 def test_a_recording_added_without_its_extraction_is_nothing_to_run_on(chain):
     """An included recording with no extraction is an input missing: the PCA steps wait, with no question."""
     _add_session(chain, extracted=False)
-    waiting = "Waiting for Extract: 1 recording hasn't finished extracting."
+    waiting = ("Waiting for Extract: 1 recording hasn't finished extracting. To go on without it, untick it in "
+               "Setup's recording list (or `moseq2 setup --exclude`).")
     _check(_rows(chain), {
         "train-pca": ("blocked", waiting, None),
         "scores-and-changepoints": ("blocked", waiting, None),
