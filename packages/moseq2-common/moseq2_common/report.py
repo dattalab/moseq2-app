@@ -28,11 +28,22 @@ asked to stop (``stop_requested``). Python ``logging`` (loggers named
 
 A step running where no one watches it, such as a cluster job, reports through
 a ``ProgressFileReporter``: a small JSON file replaced whole every couple of
-seconds (``{"state", "stage", "done", "total", "updated", "message", "fix",
-"command_line_fix", "help_page", "job"}``), which whoever follows the step
-reads with ``read_progress``. The file belongs to the run that wrote it last: a
-run whose file a newer run of the step replaced or removed writes nothing more
-there.
+seconds (``{"state", "stage", "done", "total", "counting", "step_times",
+"updated", "message", "fix", "command_line_fix", "help_page", "job"}``), which
+whoever follows the step reads with ``read_progress``. The file belongs to the
+run that wrote it last: a run whose file a newer run of the step replaced or
+removed writes nothing more there.
+
+A run followed live says how far it has got and how long it has left. Its
+progress keeps ``counting``, whether its counted bar has begun (a run that has
+started and not yet begun counting is starting up: an extraction estimating
+the background before its first batch), and ``step_times``, ``[seconds, done]``
+marks (``mark_step``): when the counted bar began, then each of its latest
+steps, the last ``KEPT_STEP_TIMES`` of them, which is enough for the durations
+of the last three steps that a time left is estimated from. A notebook GUI's
+reporter keeps the same in each row it draws; such a reporter also marks the
+work on each of a run's items (``working_on``), so a row reads as starting from
+when its item's work begins.
 """
 
 from __future__ import annotations
@@ -43,6 +54,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -50,8 +62,9 @@ from typing import Protocol, TextIO, runtime_checkable
 
 from moseq2_common.errors import ExpectedError, StepStopped
 
-__all__ = ["Progress", "ProgressFileReporter", "Reporter", "TerminalReporter", "checkpoint", "current",
-           "default_reporter", "iterate", "progress", "read_progress", "reporting", "running"]
+__all__ = ["KEPT_STEP_TIMES", "Progress", "ProgressFileReporter", "Reporter", "TerminalReporter", "checkpoint",
+           "current", "default_reporter", "iterate", "mark_step", "progress", "read_progress", "reporting", "running",
+           "working_on"]
 
 
 @runtime_checkable
@@ -197,6 +210,33 @@ def iterate(items: Iterable, label: str, *, total: int | None = None, unit: str 
             bar.advance()
 
 
+@contextlib.contextmanager
+def working_on(key: str) -> Iterator[None]:
+    """Mark the block as a run's work on its item ``key`` (a recording, say), for a reporter that draws one row per
+    item: a notebook GUI's reporter (its own ``working_on``) shows the row as starting until the item's counted bar
+    begins, and as failed or stopped when the block raises before then. Other reporters draw nothing for it."""
+    mark = getattr(current(), "working_on", None)
+    if mark is None:
+        yield
+        return
+    with mark(key):
+        yield
+
+
+# ------------------------------------------------------------------------------- how long the steps take
+
+#: How many step times a progress keeps: when its counted bar began, then its latest steps, enough for the
+#: durations of the last three steps.
+KEPT_STEP_TIMES = 4
+
+
+def mark_step(step_times: Iterable, done: int, *, when: float | None = None) -> list:
+    """``step_times`` (``[seconds, done]`` marks, seconds since the epoch) with the mark of ``done`` steps at ``when``
+    (now when None) added, keeping the last ``KEPT_STEP_TIMES``."""
+    mark = [round(time.time() if when is None else when, 3), done]
+    return [*[list(m) for m in step_times][-(KEPT_STEP_TIMES - 1):], mark]
+
+
 # ------------------------------------------------------------------------------- a progress file
 
 
@@ -212,7 +252,10 @@ class _FileBar:
         self._owner = owner
         self._counted = owner._follows(label)
         self._also = owner._also.progress(label, total, unit=unit) if owner._also is not None else _NoProgress()
-        owner._set(stage=label, **({"done": 0, "total": total} if self._counted else {}))
+        if self._counted:
+            owner._set(stage=label, done=0, total=total, counting=True, step_times=mark_step([], 0))
+        else:
+            owner._set(stage=label)
 
     def advance(self, n: int = 1) -> None:
         if self._counted:
@@ -234,9 +277,10 @@ class ProgressFileReporter:
     rewritten whole (through a temporary name) every ``every`` seconds; on leaving it says ``finished``, or
     ``failed`` with an expected error's text as ``message``, its fix as ``fix``, its fix in the command line's
     words as ``command_line_fix`` and its help page as ``help_page``. ``stage`` is the last status
-    line or bar label; ``done`` and ``total`` count the bar labelled ``bar`` (every bar when None);
-    ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job running it
-    (``SLURM_JOB_ID``), or None. Every call is passed on to ``also`` as well, when given (a job's log).
+    line or bar label; ``done`` and ``total`` count the bar labelled ``bar`` (every bar when None), ``counting``
+    says whether that bar has begun, and ``step_times`` holds when it began and when its latest steps were done
+    (``mark_step``); ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job
+    running it (``SLURM_JOB_ID``), or None. Every call is passed on to ``also`` as well, when given (a job's log).
 
     Entering takes the file for this run. From then on it is written only while it holds what this reporter wrote
     last: once a newer run of the step has replaced or removed it (a fit started while a stopped one was still
@@ -250,9 +294,9 @@ class ProgressFileReporter:
         self._bar = bar
         self._also = also
         self._lock = threading.Lock()
-        self._state = {"state": "running", "stage": "", "done": 0, "total": None, "updated": None, "message": None,
-                       "fix": None, "command_line_fix": None, "help_page": None,
-                       "job": os.environ.get("SLURM_JOB_ID")}
+        self._state = {"state": "running", "stage": "", "done": 0, "total": None, "counting": False,
+                       "step_times": [], "updated": None, "message": None, "fix": None, "command_line_fix": None,
+                       "help_page": None, "job": os.environ.get("SLURM_JOB_ID")}
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         #: One write at a time; the text this reporter wrote last, while the file is its own; whether it no longer is.
@@ -287,6 +331,7 @@ class ProgressFileReporter:
     def _advance(self, n: int) -> None:
         with self._lock:
             self._state["done"] += n
+            self._state["step_times"] = mark_step(self._state["step_times"], self._state["done"])
 
     def write(self) -> None:
         """Write the file now, whole, while it is this run's (class docstring)."""

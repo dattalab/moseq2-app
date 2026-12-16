@@ -1,7 +1,8 @@
 """Times of day as a person reads them (``moseq2_common.clock.time_of_day``).
 
 12-hour, ``2:05 pm`` today and ``2026-12-07 at 2:05 pm`` on another day; with
-``at=True``, ``at 2:05 pm`` and ``on 2026-12-07 at 2:05 pm``. A time written
+``at=True``, ``at 2:05 pm`` and ``on 2026-12-07 at 2:05 pm``; with
+``seconds=True``, ``2:05:09 pm``. A time written
 with a UTC offset is read in the computer's local time. Every time of day the
 packages write for a person goes through it: no package's Python formats an
 hour, and no notebook script reads a clock.
@@ -55,6 +56,12 @@ def test_at_gives_the_form_a_sentence_takes_after_a_verb():
     assert time_of_day(datetime(2026, 12, 8, 0, 37), at=True, now=NOW) == "at 12:37 am"
     assert time_of_day(datetime(2026, 12, 8, 12, 0), at=True, now=NOW) == "at 12:00 pm"
     assert time_of_day(datetime(2026, 12, 7, 14, 5), at=True, now=NOW) == "on 2026-12-07 at 2:05 pm"
+
+
+def test_seconds_for_a_time_that_moves_every_few_seconds():
+    assert time_of_day(datetime(2026, 12, 8, 14, 5, 9), seconds=True, now=NOW) == "2:05:09 pm"
+    assert time_of_day(datetime(2026, 12, 8, 0, 0, 0), seconds=True, now=NOW) == "12:00:00 am"
+    assert time_of_day(datetime(2026, 12, 7, 23, 59, 59), seconds=True, now=NOW) == "2026-12-07 at 11:59:59 pm"
 
 
 def test_iso_text_as_records_hold_it():

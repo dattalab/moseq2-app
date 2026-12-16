@@ -1,9 +1,10 @@
 // Step 3, Extract: what this run will do (one row per recording), where it runs, more settings
-// folded away, and a footer with the button that starts it. While it runs, the rows show progress.
+// folded away, and a footer with the button that starts it. While it runs, the rows show progress,
+// each extracting row the time it has left, and the list when the page last heard how the run stands.
 // State from Python: `recordings` (each with its plan), `sections`, `saved`, `run` and `problem`.
-// While a run on the cluster is shown, the page asks Python every few seconds where the jobs stand.
+// While a run is shown going on, the page asks Python every few seconds where it stands.
 
-// How often, in milliseconds, the page asks where a cluster run's jobs stand.
+// How often, in milliseconds, the page asks where a run going on stands.
 const POLL_EVERY = 3000;
 
 const PLAN = {
@@ -22,16 +23,18 @@ function planSummary(recordings) {
     h("span", { class: "m2-chip done" }, `${n("done")} up to date`));
 }
 
-function runSummary(items) {
+function runSummary(items, checked) {
   const states = Object.values(items);
   const n = (s) => states.filter((v) => v.state === s).length;
   return h("div", { class: "m2-summary" },
     n("done") ? h("span", { class: "m2-chip done" }, `${n("done")} extracted`) : null,
     n("running") ? h("span", { class: "m2-chip new" }, `${n("running")} extracting`) : null,
+    n("starting") ? h("span", { class: "m2-chip new" }, `${n("starting")} initializing`) : null,
     n("queued") ? h("span", { class: "m2-chip muted" }, `${n("queued")} in the queue`) : null,
     n("waiting") ? h("span", { class: "m2-chip muted" }, `${n("waiting")} waiting`) : null,
     n("failed") ? h("span", { class: "m2-chip failed" }, `${n("failed")} failed`) : null,
-    n("cancelled") ? h("span", { class: "m2-chip muted" }, `${n("cancelled")} cancelled`) : null);
+    n("cancelled") ? h("span", { class: "m2-chip muted" }, `${n("cancelled")} cancelled`) : null,
+    lastUpdated(checked));
 }
 
 function percent(item) {
@@ -45,6 +48,7 @@ function planRow(r, item) {
       : item.state === "failed" ? h("span", { class: "m2-chip failed" }, "Failed")
       : item.state === "queued" ? h("span", { class: "m2-chip muted" }, "In the queue")
       : item.state === "cancelled" ? h("span", { class: "m2-chip muted" }, "Cancelled")
+      : item.state === "starting" ? h("span", { class: "m2-chip new" }, "Initializing extraction")
       : item.state === "waiting" || item.state === "stopped" ? h("span", { class: "m2-chip muted" }, "Waiting")
       : h("span", { class: "m2-chip new" }, `Extracting, ${percent(item)}%`);
   } else {
@@ -54,17 +58,20 @@ function planRow(r, item) {
       r.plan === "redo" ? `Redo: ${r.reason}` : p.label);
   }
   const running = item && (item.state === "running" || item.state === "done");
+  const extracting = item && item.state === "running";
   return h("div", { class: "m2-plan-row" },
     h("span", { class: r.plan === "done" && !item ? "m2-check-name m2-dim" : "m2-check-name" }, r.label),
     chip,
-    r.meta ? h("span", { class: "m2-check-meta" }, r.meta) : null,
+    r.meta || extracting ? h("div", { class: "m2-plan-meta" },
+      h("span", { class: "m2-check-meta" }, r.meta || ""),
+      extracting ? h("span", { class: "m2-check-meta" }, timeLeftText(item)) : null) : null,
     running ? h("div", { class: "m2-bar" }, h("span", { style: `width: ${item.state === "done" ? 100 : percent(item)}%` })) : null,
     item && item.problem && item.problem.title ? problemPanel(item.problem, "m2-in-row") : null);
 }
 
 // Sorting the list: by name, or by what happens to each recording (problems and work first).
-const STATE_ORDER = { failed: 0, running: 1, queued: 2, waiting: 2, stopped: 2, cancelled: 2, "in progress": 2, new: 3,
-  redo: 4, done: 5 };
+const STATE_ORDER = { failed: 0, running: 1, starting: 1, queued: 2, waiting: 2, stopped: 2, cancelled: 2,
+  "in progress": 2, new: 3, redo: 4, done: 5 };
 
 function sortRows(rows, run, sort) {
   const key = (r) => {
@@ -92,6 +99,7 @@ function render({ model, el }) {
   let draft = structuredClone(model.get("saved"));
   let sort = { by: "state", desc: false };
   const folds = {};
+  const keepScroll = scrollKeeper();  // the list of recordings keeps its place as updates rebuild it
   const root = h("div", { class: `m2 phase-${model.get("phase")}` });
   el.append(root);
 
@@ -114,7 +122,7 @@ function render({ model, el }) {
       return h("div", { class: "m2-footer dirty" },
         h("div", { class: "m2-footer-text" },
           h("div", { class: "m2-footer-title" }, cluster ? "Extracting on the cluster" : "Extracting on this computer"),
-          cluster ? "The jobs keep running if you close the notebook; run this cell again to see where they stand."
+          cluster ? "The jobs keep running if you close the notebook; run this cell again when you come back to see where they stand."
             : "You can keep using the notebook; this list keeps up."),
         h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button",
           onclick: () => model.send({ action: "stop" }) }, "Stop")));
@@ -157,25 +165,25 @@ function render({ model, el }) {
       problemPanel(model.get("problem")),
       h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, active ? "Progress" : "What this run will do"),
-        active ? runSummary(run.items) : planSummary(recordings),
-        h("div", { class: "m2-plan" },
+        active ? runSummary(run.items, run.state === "running" ? run.checked : null) : planSummary(recordings),
+        keepScroll(h("div", { class: "m2-plan" },
           sortHeader(sort, (s) => { sort = s; paint(); }),
-          sortRows([...shownRows, ...extra], active ? run : {}, sort).map((r) => planRow(r, active ? run.items[r.id] : null))),
+          sortRows([...shownRows, ...extra], active ? run : {}, sort).map((r) => planRow(r, active ? run.items[r.id] : null)))),
         active ? warnings(model.get("lines")) : null),
       ...model.get("sections").map(settingsSection),
       actionFooter(run, targets)].filter(Boolean));
   }
 
-  model.on("change:run", paint);
+  onRunChange(model, root, paint);
   model.on("change:recordings", paint);
   model.on("change:problem", paint);
   model.on("change:sections", paint);
   model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
   paint();
-  // Ask where a cluster run's jobs stand while this page shows the run going on.
+  // Ask where the run stands while this page shows it going on: a cluster run's rows follow its jobs, and on
+  // either kind the list's "Last updated" moves.
   const poll = setInterval(() => {
-    const run = model.get("run");
-    if (run.state === "running" && run.where === "the cluster") model.send({ action: "poll" });
+    if (model.get("run").state === "running") model.send({ action: "poll" });
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }

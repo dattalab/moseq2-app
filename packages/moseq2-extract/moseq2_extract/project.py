@@ -40,12 +40,13 @@ two compute the same thing.
 On a cluster, each job reports through a ``ProgressFileReporter`` into its
 recording's ``PROGRESS_FILE``. ``cluster_runs`` reads the submission records,
 the progress files and one ``squeue`` (then one ``sacct``) into where each
-recording's job stands, and why one failed; a recording whose job is queued or
-running is ``in progress`` in the plan, so a rerun neither submits it again nor
-redoes it. ``stop`` cancels the jobs, and ``follow`` reports each job's changes
-until every one has ended. Nothing depends on the process that submitted the
-jobs staying alive: a notebook opened later, or ``moseq2 extract`` run again,
-reads the same records.
+recording's job stands, how far it has got (whether its batches have begun,
+and when its latest batches were done), and why one failed; a recording whose
+job is queued or running is ``in progress`` in the plan, so a rerun neither
+submits it again nor redoes it. ``stop`` cancels the jobs, and ``follow``
+reports each job's changes until every one has ended. Nothing depends on the
+process that submitted the jobs staying alive: a notebook opened later, or
+``moseq2 extract`` run again, reads the same records.
 
 Head/tail detection (``head_tail_detection``) is, in order: the classifier
 ``extract.flip_classifier`` names; the one trained in the project
@@ -96,7 +97,7 @@ from moseq2_common.project import Project, check_not_old, lock_holder, read_excl
     step_lock
 from moseq2_common.reading import once
 from moseq2_common.records import start_record
-from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
+from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting, working_on
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
     sbatch_command, submit
 from moseq2_common.trained import TRAINED_MODEL, restore_learned_settings, trained
@@ -815,7 +816,7 @@ def _extract_here(project, targets, detection, computing, up_to_date, reporter) 
     extracted, failed = [], {}
     for item in targets:
         try:
-            with reporting(_OneRecording(reporter, item.key)):
+            with working_on(item.key), reporting(_OneRecording(reporter, item.key)):
                 _extract_recording(project, str(item.recording), options[item.key])
         except StepStopped:
             raise
@@ -944,6 +945,12 @@ class RecordingRun:
     #: Chunks extracted, and the recording's chunks, as its progress file last said; None before it says.
     done: int | None = None
     total: int | None = None
+    #: Whether its progress file says the chunks have begun; False while the job sets up (the background, the
+    #: arena) or has written no progress file yet.
+    counting: bool = False
+    #: When the chunks began and when the latest were done, as its progress file last said: ``(seconds, done)``
+    #: pairs (``moseq2_common.report.mark_step``).
+    step_times: tuple = ()
     #: Why it failed: what happened and what to do, as an expected error.
     problem: ExpectedError | None = None
     #: When the progress file behind ``done`` was written.
@@ -1051,17 +1058,31 @@ def _own_problem(progress: Mapping) -> ExpectedError:
                          help_page=progress.get("help_page") or None)
 
 
-def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> tuple:
-    """(done, total, updated) from ``progress``, unless the run seen before, of the same job, was read from a newer
-    file: a progress file read through a cache may be older than the last one seen, or missing."""
+def _step_times(value) -> tuple:
+    """A progress file's ``step_times`` as ``(seconds, done)`` pairs; none when it holds anything else."""
+    try:
+        return tuple((float(when), int(done)) for when, done in value)
+    except (TypeError, ValueError):
+        return ()
+
+
+def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> dict:
+    """How far the job has got (``done``, ``total``, ``counting``, ``step_times``) and when that was written
+    (``updated``), from ``progress``, unless the run seen before, of the same job, was read from a newer file: a
+    progress file read through a cache may be older than the last one seen, or missing. A progress file without
+    ``counting`` has begun counting once it has a total."""
     same = before is not None and before.job_id == job_id
+    kept = dict(done=before.done, total=before.total, updated=before.updated, counting=before.counting,
+                step_times=before.step_times) if same else None
     if progress is None:
-        return (before.done, before.total, before.updated) if same else (None, None, None)
+        return kept or dict(done=None, total=None, updated=None, counting=False, step_times=())
     if same and before.updated:
         newer, older = _when(before.updated), _when(progress.get("updated"))
         if newer is not None and (older is None or older < newer):
-            return before.done, before.total, before.updated
-    return progress.get("done"), progress.get("total"), progress.get("updated")
+            return kept
+    return dict(done=progress.get("done"), total=progress.get("total"), updated=progress.get("updated"),
+                counting=bool(progress.get("counting", progress.get("total") is not None)),
+                step_times=_step_times(progress.get("step_times") or ()))
 
 
 def _has_ended(progress: Mapping | None) -> bool:
@@ -1106,9 +1127,9 @@ def cluster_runs(project: Project, *, previous: Mapping[str, RecordingRun] | Non
             runs[key] = before
             continue
         read = progress[key]
-        done, total, updated = _counts(read, before, job_id)
-        stamp = dict(key=key, job_id=job_id, done=done, total=total, updated=updated,
-                     submitted=record.get("submitted"))
+        counts = _counts(read, before, job_id)
+        done, total, updated = counts["done"], counts["total"], counts["updated"]
+        stamp = dict(key=key, job_id=job_id, submitted=record.get("submitted"), **counts)
         job = states.get(job_id)
         if _has_ended(read) and job is not None and job.state in ("queued", "running"):
             runs[key] = RecordingRun(state=job.state, **stamp)

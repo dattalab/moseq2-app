@@ -6,7 +6,11 @@ reporter current in the thread (``reporting``); outside any, a
 its own. ``checkpoint`` stops a step when its reporter says the person asked to.
 A ``ProgressFileReporter`` writes its progress file only while the file is still
 its own: once a newer run of the step has replaced or removed it, the run
-writes nothing more there, how it ended included.
+writes nothing more there, how it ended included. The file says whether the
+bar it counts has begun (``counting``) and when the latest steps of that bar
+were done (``step_times``, the last ``KEPT_STEP_TIMES`` marks), which a time
+left is estimated from; ``working_on`` marks a run's work on one of its items
+for a reporter that draws a row per item.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,3 +128,68 @@ def test_a_run_entering_takes_the_progress_file_it_finds(tmp_path):
         assert json.loads(path.read_text())["stage"] == "Fitting"
 
     assert json.loads(path.read_text())["state"] == "finished"
+
+
+def test_a_progress_file_says_when_its_counted_bar_began_and_its_latest_steps_were_done(tmp_path, monkeypatch):
+    """Before the counted bar begins the file says it is not counting yet, with no step times; once it begins, it
+    keeps when it began and when each step was done, the last four, so the last three steps' durations. A bar it
+    does not count changes neither."""
+    clock = iter(range(100, 200))
+    monkeypatch.setattr(report, "time", SimpleNamespace(time=lambda: float(next(clock))))
+    path = tmp_path / "extract-progress.json"
+    run = report.ProgressFileReporter(path, every=3600, bar="Processing batches")
+
+    with run, report.reporting(run):
+        run.write()
+        before = json.loads(path.read_text())
+        with report.progress("Loading the arena", 2) as other:
+            other.advance(2)
+        run.write()
+        still = json.loads(path.read_text())
+        with report.progress("Processing batches", 6) as bar:
+            run.write()
+            begun = json.loads(path.read_text())
+            for _ in range(6):
+                bar.advance()
+            run.write()
+            counted = json.loads(path.read_text())
+
+    assert (before["counting"], before["step_times"], before["total"]) == (False, [], None)
+    assert (still["counting"], still["step_times"], still["done"]) == (False, [], 0)
+    assert (begun["counting"], begun["step_times"], begun["done"], begun["total"]) == (True, [[100.0, 0]], 0, 6)
+    assert counted["step_times"] == [[103.0, 3], [104.0, 4], [105.0, 5], [106.0, 6]]
+    assert len(counted["step_times"]) == report.KEPT_STEP_TIMES
+    assert json.loads(path.read_text())["state"] == "finished"
+
+
+def test_a_step_advanced_several_at_once_is_one_mark():
+    marks = report.mark_step([], 0, when=10.0)
+    marks = report.mark_step(marks, 5, when=20.0)
+    marks = report.mark_step(marks, 6, when=21.5)
+
+    assert marks == [[10.0, 0], [20.0, 5], [21.5, 6]]
+    assert report.mark_step([[1, 1], [2, 2], [3, 3], [4, 4]], 5, when=5.0) == [[2, 2], [3, 3], [4, 4], [5.0, 5]]
+
+
+def test_working_on_marks_an_item_for_a_reporter_that_draws_rows_and_nothing_for_others():
+    import contextlib
+
+    class Rows(CollectingReporter):
+        def __init__(self):
+            super().__init__()
+            self.marked = []
+
+        @contextlib.contextmanager
+        def working_on(self, key):
+            self.marked.append(("begin", key))
+            yield
+            self.marked.append(("end", key))
+
+    rows, plain = Rows(), CollectingReporter()
+    with report.reporting(rows), report.working_on("a/depth.avi"):
+        report.current().status("estimating the background")
+    with report.reporting(plain), report.working_on("a/depth.avi"):
+        report.current().status("estimating the background")
+
+    assert rows.marked == [("begin", "a/depth.avi"), ("end", "a/depth.avi")]
+    assert rows.statuses == plain.statuses == ["estimating the background"]
