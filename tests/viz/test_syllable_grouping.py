@@ -10,7 +10,7 @@ alignment check refuses labels shifted from the frames they describe. The
 transitions' order is networkx's Louvain with a fixed seed, so the same counts
 give the same order. Crowd movies turn each animal to face right at bout onset
 where it stands, all one length and size, written as browsers play them, and
-tile into one movie whose tiles play in step.
+tile into one movie whose tiles play in step, each in its place.
 """
 
 from __future__ import annotations
@@ -119,11 +119,13 @@ def test_transition_communities_are_the_same_every_time_and_ordered_by_how_much_
 # ------------------------------------------------------------------------------- crowd movies
 
 
-def _sessions(frames: int = 120):
+def _sessions(frames: int = 120, nose: bool = False):
     """One recording: a bright bar centred in an 80-pixel crop, the animal wandering and turning in a 160-pixel
-    arena."""
+    arena; with ``nose``, the bar's right end, where the extraction leaves the nose, is brighter."""
     crop = np.zeros((frames, 80, 80), dtype=np.uint8)
     crop[:, 36:44, 20:60] = 60
+    if nose:
+        crop[:, 36:44, 52:60] = 110
     t = np.arange(frames)
     return {"a": crowd_in_place.SessionFrames(frames=crop, centroid_x=80 + 10 * np.sin(t / 20),
                                               centroid_y=80 + 10 * np.cos(t / 20), heading=t / 30)}
@@ -160,19 +162,55 @@ def test_a_crowd_movie_is_one_size_and_length_and_plays_in_a_browser(tmp_path):
     assert crowd_in_place.crowd_matrix_rotated_in_place([(1, 5, "a")], _sessions(), SETTINGS) is None
 
 
+def _nose_and_body(frame):
+    """Where the nose and the rest of the body are in a crowd frame of ``_sessions(nose=True)``'s animal: the mean
+    (x, y) of the pixels at each one's height."""
+    def mean_xy(mask):
+        ys, xs = np.nonzero(mask)
+        return np.array([xs.mean(), ys.mean()])
+
+    return mean_xy((frame >= 95) & (frame <= 125)), mean_xy((frame >= 40) & (frame <= 75))
+
+
+@pytest.mark.parametrize("onset", [15, 45], ids=["heading 0.5 rad at onset", "heading 1.5 rad at onset"])
+def test_each_animal_faces_right_at_its_bouts_onset_and_then_turns_as_it_did(onset):
+    """Whichever way the animal was heading when the bout began, its nose is right of its body, level with it, at
+    onset; 30 frames later it has turned the 1 rad it turned in the arena (its heading grows 1/30 rad a frame)."""
+    frames = crowd_in_place.crowd_matrix_rotated_in_place([(onset, onset + 12, "a")], _sessions(nose=True),
+                                                          SETTINGS)
+    pad = SETTINGS["pad"]
+
+    nose, body = _nose_and_body(frames[pad])
+    later_nose, later_body = _nose_and_body(frames[pad + 30])
+
+    assert nose[0] - body[0] > 10 and abs(nose[1] - body[1]) < 2, (nose, body)
+    turned = np.arctan2(*(later_nose - later_body)[::-1])
+    assert abs(abs(turned) - 1.0) < 0.15, turned
+
+
 def test_movies_tile_into_one_that_plays_in_step(tmp_path):
+    """Three movies tile into a 2 x 2 grid, each in its own place, left to right and then down, the fourth place
+    empty."""
     import av
 
     frames = crowd_in_place.crowd_matrix_rotated_in_place([(15, 25, "a")], _sessions(), SETTINGS)
-    movies = [crowd_in_place.write_crowd_movie(frames, tmp_path / f"m{i}.mp4", SETTINGS) for i in range(3)]
+    movies = [crowd_in_place.write_crowd_movie(np.full_like(frames, level), tmp_path / f"m{i}.mp4", SETTINGS)
+              for i, level in enumerate((30, 70, 110))]
 
     tiled = crowd_in_place.tile_movies(movies, ["0", "1", "2"], tmp_path / "G1.mp4")
 
     crowd_in_place.check_browser_mp4(tiled)
     assert crowd_in_place.grid_shape(3) == (2, 2) and crowd_in_place.grid_shape(40) == (6, 7)
+    side = 266
     with av.open(str(tiled)) as container:
         stream = container.streams.video[0]
-        assert (stream.width, stream.height, stream.frames) == (2 * 266, 2 * 266, frames.shape[0])
+        assert (stream.width, stream.height, stream.frames) == (2 * side, 2 * side, frames.shape[0])
+    first = crowd_in_place._decoded(tiled)[0][0].astype(int)
+    colours = [crowd_in_place._decoded(movie)[0][0][200, 200].astype(int) for movie in movies]
+    centres = [first[r * side + side // 2, c * side + side // 2] for r, c in ((0, 0), (0, 1), (1, 0), (1, 1))]
+    for i, centre in enumerate(centres[:3]):
+        assert int(np.argmin([np.abs(centre - colour).sum() for colour in colours])) == i, (centres, colours)
+    assert centres[3].max() < 16, centres[3]
 
 
 def test_a_movie_browsers_cannot_play_is_refused(tmp_path):

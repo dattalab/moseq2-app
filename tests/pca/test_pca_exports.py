@@ -9,7 +9,8 @@ component's value there (the components drawn as images). Scores and
 changepoints writes ``changepoints``, a row per changepoint of every recording
 with its time and how long the movement before it was held (the histogram's
 times), ``recordings``, a row per recording, and ``example``, the frames of the
-GUI's example with their first three components' scores as computed.
+GUI's example with their first three components' scores as computed. Each
+export is checked against the outputs of the run that wrote it.
 """
 
 from __future__ import annotations
@@ -59,21 +60,26 @@ def _number(text):
     return float(text) if text != "" else None
 
 
-def test_train_pca_exports_the_variance_curve_and_every_component(computed):
-    with h5py.File(pca.components_path(computed), "r") as f:
+def assert_train_pca_exports(project):
+    """Train PCA's exports hold the variance curve and every component of ``project``'s components file."""
+    with h5py.File(pca.components_path(project), "r") as f:
         ratio = f["explained_variance_ratio"][()]
+        explained = f["explained_variance"][()]
+        singular = f["singular_values"][()]
         components = f["components"][()]
         mean = f["mean"][()].reshape(-1)
 
-    assert [path.name for path in export_files(computed, "train-pca")] == ["components.csv", "variance.csv"]
-    variance = _rows(computed, "train-pca", "variance")
+    assert [path.name for path in export_files(project, "train-pca")] == ["components.csv", "variance.csv"]
+    variance = _rows(project, "train-pca", "variance")
     assert list(variance[0]) == ["component", "share_of_shape_change", "cumulative_share", "explained_variance",
                                  "singular_value"]
     assert [int(row["component"]) for row in variance] == list(range(1, len(ratio) + 1))
     np.testing.assert_allclose([_number(row["share_of_shape_change"]) for row in variance], ratio, rtol=1e-6)
     np.testing.assert_allclose([_number(row["cumulative_share"]) for row in variance], np.cumsum(ratio), rtol=1e-6)
+    np.testing.assert_allclose([_number(row["explained_variance"]) for row in variance], explained, rtol=1e-6)
+    np.testing.assert_allclose([_number(row["singular_value"]) for row in variance], singular, rtol=1e-6)
 
-    pixels = _rows(computed, "train-pca", "components")
+    pixels = _rows(project, "train-pca", "components")
     n = len(components)
     assert list(pixels[0]) == ["row", "column", "average_shape", *(f"component_{k + 1}" for k in range(n))]
     assert len(pixels) == SIDE * SIDE
@@ -85,14 +91,20 @@ def test_train_pca_exports_the_variance_curve_and_every_component(computed):
                                rtol=1e-6, atol=1e-12)
 
 
-def test_scores_and_changepoints_export_every_changepoint_and_recording(computed):
-    found = read_changepoints(pca.changepoints_path(computed))
+def test_train_pca_exports_the_variance_curve_and_every_component(computed):
+    assert_train_pca_exports(computed)
+
+
+def assert_scores_and_changepoints_exports(project):
+    """Scores and changepoints' exports hold every changepoint of ``project``'s changepoints file and a row per
+    recording."""
+    found = read_changepoints(pca.changepoints_path(project))
     keys = [key for key, *_ in SESSIONS]
     uuids = [uuid for _, _, uuid, _ in SESSIONS]
 
-    assert [path.name for path in export_files(computed, "scores-and-changepoints")] == [
+    assert [path.name for path in export_files(project, "scores-and-changepoints")] == [
         "changepoints.csv", "example.csv", "recordings.csv"]
-    changepoints = _rows(computed, "scores-and-changepoints", "changepoints")
+    changepoints = _rows(project, "scores-and-changepoints", "changepoints")
     assert list(changepoints[0]) == ["recording", "session", "changepoint", "seconds", "seconds_held"]
     for key, uuid in zip(keys, uuids):
         rows = [row for row in changepoints if row["session"] == key]
@@ -106,7 +118,7 @@ def test_scores_and_changepoints_export_every_changepoint_and_recording(computed
     held = [_number(row["seconds_held"]) for row in changepoints if row["seconds_held"] != ""]
     np.testing.assert_allclose(sorted(held), sorted(found.durations()))
 
-    recordings = _rows(computed, "scores-and-changepoints", "recordings")
+    recordings = _rows(project, "scores-and-changepoints", "recordings")
     assert [row["session"] for row in recordings] == keys
     for row, uuid in zip(recordings, uuids):
         assert (int(row["frames"]), int(row["dropped_frames"]), int(row["changepoints"])) == (
@@ -116,12 +128,17 @@ def test_scores_and_changepoints_export_every_changepoint_and_recording(computed
         assert _number(row["median_seconds_held"]) == pytest.approx(np.median(np.diff(found.times[uuid])))
 
 
-def test_the_example_holds_the_frames_the_gui_draws_with_their_scores(computed):
-    results = pca.scores_results(computed)
-    with h5py.File(pca.scores_path(computed), "r") as f:
+def test_scores_and_changepoints_export_every_changepoint_and_recording(computed):
+    assert_scores_and_changepoints_exports(computed)
+
+
+def assert_example_exported(project):
+    """The example export holds the frames the GUI draws with their scores in ``project``'s scores file."""
+    results = pca.scores_results(project)
+    with h5py.File(pca.scores_path(project), "r") as f:
         scores = f["scores"][SESSIONS[0][2]][()]
 
-    example = _rows(computed, "scores-and-changepoints", "example")
+    example = _rows(project, "scores-and-changepoints", "example")
 
     window = round(pca.EXAMPLE_SECONDS * RATE)
     start = (FRAMES - window) // 2
@@ -135,7 +152,12 @@ def test_the_example_holds_the_frames_the_gui_draws_with_their_scores(computed):
                                scores[start:start + window, :3], rtol=1e-6)
 
 
+def test_the_example_holds_the_frames_the_gui_draws_with_their_scores(computed):
+    assert_example_exported(computed)
+
+
 def test_moseq2_writes_the_same_exports(tmp_path):
+    """The command line's runs write the same exports, each holding the numbers of the outputs its run wrote."""
     from moseq2_app.cli import cli
 
     project = pca_project(tmp_path / "project")
@@ -148,6 +170,6 @@ def test_moseq2_writes_the_same_exports(tmp_path):
     finally:
         os.chdir(before)
 
-    assert [path.name for path in export_files(project, "train-pca")] == ["components.csv", "variance.csv"]
-    assert [path.name for path in export_files(project, "scores-and-changepoints")] == [
-        "changepoints.csv", "example.csv", "recordings.csv"]
+    assert_train_pca_exports(project)
+    assert_scores_and_changepoints_exports(project)
+    assert_example_exported(project)

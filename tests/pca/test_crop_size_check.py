@@ -17,7 +17,6 @@ import pytest
 
 from moseq2_pca.helpers.wrappers import (apply_pca_wrapper, compute_changepoints_wrapper,
                                          train_pca_wrapper)
-from moseq2_pca.util import write_yaml
 
 SHAPES = {"uuid-80": (80, 80), "uuid-also-80": (80, 80), "uuid-120": (120, 120)}
 
@@ -39,7 +38,7 @@ def sessions(tmp_path):
     return tmp_path / "input", paths
 
 
-CONFIG = {"cluster_type": "local", "h5_path": "/frames", "missing_data": False, "use_fft": False}
+CONFIG = {"cluster_type": "local", "h5_path": "/frames", "use_fft": False}
 
 
 @pytest.mark.parametrize(

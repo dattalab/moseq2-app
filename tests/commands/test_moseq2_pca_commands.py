@@ -153,14 +153,17 @@ def test_run_again_while_queued_says_where_the_job_stands_and_stop_cancels_it(tm
 
 
 def test_standalone_forms_run_on_this_computer(tmp_path):
-    """The standalone forms take this computer's cores and nothing about a cluster."""
+    """The standalone forms take this computer's cores (``--cores``) and none of a cluster job's settings."""
     trap, files = _trap_with_extractions(tmp_path / "trap")
 
     for command in ("train-pca", "scores-and-changepoints"):
-        result = _run(["standalone", command, *files, "--cluster-type", "slurm"], trap.folder)
+        assert "--cores" in _run(["standalone", command, "--help"], trap.folder).output
+        for flag, value in (("--cluster-type", "slurm"), ("--partition", "short"), ("--memory", "16GB"),
+                            ("--wall-time", "1:00:00")):
+            result = _run(["standalone", command, *files, flag, value], trap.folder)
 
-        assert result.exit_code == 2, result.output
-        assert "No such option '--cluster-type'" in result.stderr
+            assert result.exit_code == 2, result.output
+            assert f"No such option '{flag}'" in result.stderr
 
 
 def test_moseq2_train_pca_asks_before_replacing_on_a_terminal_and_stops_without_one(tmp_path, monkeypatch):

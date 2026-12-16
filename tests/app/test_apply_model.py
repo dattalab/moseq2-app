@@ -204,6 +204,34 @@ def test_a_recording_added_later_is_labelled_the_next_time_and_one_left_out_is_n
     assert model.recordings_to_label(added) == []
 
 
+def test_labelling_more_keeps_the_labels_added_before_while_the_scores_are_as_they_were(added):
+    """Labels Apply model added from the PC scores as they are now are kept when it labels another recording
+    (``_add_labels``): the new labels follow them, every earlier label is unchanged, and the model's record notes
+    the recordings labelled before and the new one."""
+    from moseq2_model import project as model
+    from moseq2_model.util import save_dict
+
+    _apply(added)
+    before = _labels(added)
+    cat = np.arange(len(before[FITTED_UUIDS[0]])) % 3
+    new = Path(added.folder) / model.NEW_LABELS_FILE
+    save_dict(str(new), {"keys": ["uuid-cat"], "labels": [cat], "metadata": {"groups": {"uuid-cat": "default"}}})
+    write_record(new, {"step": "apply-model",
+                       "notes": {"sessions": [CAT[0]], "uuids": ["uuid-cat"], "groups": {CAT[0]: "default"}}})
+
+    model._add_labels(added, model_file(added), new)
+
+    labels = _labels(added)
+    assert list(labels) == [*FITTED_UUIDS, *NEW_UUIDS, "uuid-cat"]
+    for uuid in [*FITTED_UUIDS, *NEW_UUIDS]:
+        np.testing.assert_array_equal(labels[uuid], before[uuid])
+    np.testing.assert_array_equal(labels["uuid-cat"], cat)
+    notes = read_record(model_file(added))["notes"]["applied"]["notes"]
+    assert notes["sessions"] == [*(key for key, *_ in NEW), CAT[0]]
+    assert notes["uuids"] == [*NEW_UUIDS, "uuid-cat"]
+    assert set(notes["groups"]) == {*(key for key, *_ in NEW), CAT[0]}
+
+
 def test_nothing_new_to_label_says_so_and_writes_nothing(fitted, tmp_path):
     from moseq2_app import apply
     from moseq2_model import project as model
@@ -334,6 +362,8 @@ def test_recordings_the_scores_lack_say_both_ways_on(tmp_path, monkeypatch):
 
     with pytest.raises(ExpectedError) as one:
         model._check_scores_cover(None, recordings[:2], "scores")
+    with pytest.raises(ExpectedError) as two:
+        model._check_scores_cover(None, recordings[:3], "scores")
     with pytest.raises(ExpectedError) as several:
         model._check_scores_cover(None, recordings, "scores")
 
@@ -343,6 +373,9 @@ def test_recordings_the_scores_lack_say_both_ways_on(tmp_path, monkeypatch):
                              "instead, untick it in Setup's recording list.")
     assert one.value.command_line_fix == ("run `moseq2 scores-and-changepoints`, then `moseq2 apply-model` again. To "
                                           "leave it out instead, run `moseq2 setup --exclude RECORDING`.")
+    assert two.value.message == (f"The PC scores in {scores} have none for new_1/depth.avi and new_2/depth.avi, "
+                                 "which were extracted after the scores were computed.")
+    assert "untick them in Setup's recording list" in two.value.fix
     assert several.value.message == (f"The PC scores in {scores} have none for the 4 recordings to label listed below, "
                                      "which were extracted after the scores were computed.")
     assert "untick them in Setup's recording list" in several.value.fix

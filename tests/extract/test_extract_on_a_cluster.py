@@ -283,8 +283,7 @@ def test_an_older_progress_file_keeps_the_batch_times_seen_before(tmp_path, raw_
     assert extraction.cluster_runs(project, previous=again)[KEYS[0]].step_times == ()
 
 
-def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, raw_sessions, fake_slurm,
-                                                                     monkeypatch):
+def test_a_job_keeps_when_its_latest_four_batches_were_done(tmp_path, raw_sessions, fake_slurm, monkeypatch):
     from moseq2_common.report import KEPT_STEP_TIMES, read_progress
     from moseq2_extract import project as extraction
 
