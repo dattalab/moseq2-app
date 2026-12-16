@@ -6,7 +6,7 @@ The research outputs are saved arrays (``REFERENCE``), made by the research code
 modernization project); the research code is never imported here. Per recording:
 
 - the probe's per-frame measurements on 24 background samples at grid scales 1.0 and 0.45, its
-  arena coverage, and its cable counts at 1.0;
+  arena coverage, and its cable counts at 1.0 (and the probe's decision: each is a mouse);
 - 300 consecutive frames tracked with the research defaults (a mouse: area 1,600 mm², height 40 mm,
   clip 150 mm, ceiling 200 mm, blob area 60 to 13,500 mm², reference-area caps 8,500 mm² and 90 mm),
   the reference area updated on every recorded area as the research tracker does: per frame the
@@ -34,7 +34,7 @@ import depth_scenes
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth import models
 from moseq2_extract.depth.grid import build_arena_grid
-from moseq2_extract.depth.probe import probe_scale
+from moseq2_extract.depth.probe import probe_recording, probe_scale
 from moseq2_extract.depth.reader import open_recording
 from moseq2_extract.depth.roi3d import with_min_seed_area
 from moseq2_extract.depth.segment import grid_canvas
@@ -149,6 +149,16 @@ def test_the_probe_measures_each_frame_as_the_research_probe(real, session, labe
         assert summary.cable_frames == int(ref["probe100_cable_valid"].sum())
         assert summary.cable_low == int((ref["probe100_nb55"] >= 8).sum())
         assert summary.cable_high == int((ref["probe100_nb85"] >= 5).sum())
+
+
+def test_the_probe_calls_each_real_mouse_a_mouse(real, session):
+    ref, _, samples, stage1 = real
+    probe = probe_recording(samples, stage1, session, str(ref["path"]))
+    assert (probe.grid_scale, probe.pixel_size_mm, probe.pup, probe.burn_in) == (1.0, 2.0, False, False)
+    assert probe.n_found >= 22 and probe.n_found_zoomed == 0
+    assert 1000.0 < probe.area_mm2 < 2200.0 and 25.0 < probe.height_mm < 60.0
+    assert not probe.cable_detected and probe.full_arena_scale == 1.0
+    assert probe.min_seed_area_mm2 == 150.0 and probe.height_clip_mm == 150.0
 
 
 def test_the_same_frames_are_tracked(tracked):
