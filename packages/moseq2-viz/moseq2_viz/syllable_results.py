@@ -5,8 +5,10 @@ Once Fit model's run has saved the model and made it the project's current one
 the app hands it (the ``moseq2 fit-model`` process, the notebook's fit process
 and a cluster job alike), so moseq2-model never imports this package. The run
 counts as finished only once these are done. Everything is over the included
-recordings the model labels, whatever their groups, since groups are assigned
-later, and over the syllables every view shows: the n that make up 99% of the
+recordings the model was fitted to, whatever their groups, since groups are
+assigned later (labels Apply model adds to the model afterwards are left out, as
+Fit model's own results leave them out, and adding them leaves these up to
+date), and over the syllables every view shows: the n that make up 99% of the
 times syllables occur, syllables 0 to n - 1 in the model's numbering
 (``moseq2_common.syllables.shown_syllables``).
 
@@ -89,7 +91,7 @@ from moseq2_common import report
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path
 from moseq2_common.errors import ExpectedError, in_sentence, listed_last, with_list
 from moseq2_common.project import Project
-from moseq2_common.records import Record, atomic_output, start_record, unchanged, write_sidecar
+from moseq2_common.records import Record, atomic_output, read_record, start_record, unchanged, write_sidecar
 from moseq2_common.report import Reporter, checkpoint, reporting
 from moseq2_common.syllables import SHARE, shown_syllables
 from moseq2_common.up_to_date import Walk, input_entry
@@ -193,13 +195,14 @@ class _Context:
     folder: Path
     scores: Path
     components: Path
-    #: The recordings the results cover (included, and labelled by the model), by session key in recording order,
+    #: The recordings the results cover (included, and fitted by the model), by session key in recording order,
     #: with each one's uuid and extraction.
     keys: list[str]
     uuids: dict[str, str]
     extractions: dict[str, Path]
-    #: The model file's contents as read (its syllables in the model's numbering), its labels by uuid, the uuids in
-    #: the order of its labels, its frame rate, and how many syllables every view shows.
+    #: The model file's contents as read (its syllables in the model's numbering), the labels of the recordings it
+    #: was fitted to by uuid, those uuids in the order of its labels, its frame rate, and how many syllables every
+    #: view shows.
     contents: dict
     labels: dict[str, np.ndarray]
     order: list[str]
@@ -220,7 +223,8 @@ def _context(project: Project) -> _Context:
     train = [str(key) for key in contents.get("train_list") or keys]
     if train != keys:
         raise ExpectedError(ORDER.format(model=model), fix=ORDER_FIX)
-    labels = {uuid: np.asarray(item) for uuid, item in zip(keys, contents["labels"])}
+    added = _added_uuids(model)
+    labels = {uuid: np.asarray(item) for uuid, item in zip(keys, contents["labels"]) if uuid not in added}
     index = _index(project, quiet=True)
     files = [entry for entry in index["files"] if str(entry["uuid"]) in labels]
     return _Context(
@@ -228,9 +232,21 @@ def _context(project: Project) -> _Context:
         components=_components_file(project), keys=[entry["key"] for entry in files],
         uuids={entry["key"]: str(entry["uuid"]) for entry in files},
         extractions={entry["key"]: Path(entry["path"][0]) for entry in files},
-        contents=contents, labels=labels, order=keys,
+        contents=contents, labels=labels, order=[uuid for uuid in keys if uuid not in added],
         fps=float((contents.get("run_parameters") or {}).get("fps") or 30.0),
         n=shown_syllables(list(labels.values())))
+
+
+def _added_uuids(model: Path) -> set[str]:
+    """The uuids of the recordings whose labels Apply model added to ``model`` after it was fitted, as the model's
+    record notes them (``applied``, moseq2-model's labelling); none when its record can't be read."""
+    try:
+        record = read_record(model)
+    except Exception:  # noqa: BLE001 -- a record that can't be read notes no labels added
+        return set()
+    applied = (record.get("notes") or {}).get("applied") if isinstance(record, Mapping) else None
+    noted = (applied.get("notes") or {}) if isinstance(applied, Mapping) else {}
+    return {str(uuid) for uuid in noted.get("uuids") or []}
 
 
 def _scores_index(scores: Path, uuids: Sequence[str]) -> dict[str, np.ndarray]:
@@ -578,7 +594,7 @@ def _crowd_movies(ctx: _Context) -> None:
 
 def _whitening(ctx: _Context, raw: Mapping[str, np.ndarray], npcs: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The model's whitening (mean, Cholesky factor, offset), checked against the scores: whitened over the frames
-    the model was fitted to (every recording it labels, each up to its validation frames, ``_labelled_rows``), they
+    the model was fitted to (each recording it was fitted to up to its validation frames, ``_labelled_rows``), they
     must give the model's own within 1e-6, which confirms these are the scores the model was fitted to."""
     run = ctx.contents.get("run_parameters") or {}
     whiten = str(run.get("whiten", "all"))

@@ -306,6 +306,33 @@ def test_a_new_fit_makes_the_old_results_out_of_date_until_they_are_computed_aga
     assert "the syllables' results are unfinished" in [r.text for r in Walk(copy).step("fit-model").own]
 
 
+def test_labels_apply_model_adds_after_the_fit_leave_the_results_as_they_are(copy):
+    """Apply model adds the labels of a recording extracted after the fit to the model (``_add_labels``); the
+    results stay those of the recordings the model was fitted to, up to date, and a run computes none of them."""
+    from apply_projects import NEW, add_recordings
+    from moseq2_common.records import write_record
+    from moseq2_model import project as model
+    from moseq2_model.util import save_dict
+    from moseq2_viz import syllable_results
+    from moseq2_viz.model.util import parse_model_results
+    from moseq2_viz.syllable_files import STAGES
+
+    fitted = syllable_results._context(copy)
+    add_recordings(copy, NEW[:1])
+    key, _, uuid, _ = NEW[0]
+    new = Path(copy.folder) / model.NEW_LABELS_FILE
+    save_dict(str(new), {"keys": [uuid], "labels": [np.zeros(200, dtype=np.int64)],
+                         "metadata": {"groups": {uuid: "default"}}})
+    write_record(new, {"step": "apply-model", "notes": {"sessions": [key], "uuids": [uuid]}})
+    model._add_labels(copy, fitted.model, new)
+
+    assert uuid in [str(k) for k in parse_model_results(str(fitted.model))["keys"]]
+    after = syllable_results._context(copy)
+    assert (after.keys, after.order, after.n) == (fitted.keys, fitted.order, fitted.n)
+    assert set(_outputs(copy).values()) == {"current"}
+    assert syllable_results.compute(copy, reporter=CollectingReporter()).skipped == list(STAGES)
+
+
 # ------------------------------------------------------------------------------- the checks the method makes
 
 
