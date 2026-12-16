@@ -1,10 +1,9 @@
 """The sbatch line, in one place, and what a step's cluster job asks for.
 
 ``sbatch_command`` writes the line ``moseq2 extract`` and ``moseq2 fit-model``
-run, the job's command quoted as ``--wrap``'s one argument, with
-``--gres=gpu:N`` when the job asks for GPUs. Where each step runs, on a cluster
-included, is its ``computing`` block; on a cluster ``moseq2 extract`` always
-says each job it submits.
+run, the job's command quoted as ``--wrap``'s one argument. Where each step
+runs, on a cluster included, is its ``computing`` block; on a cluster
+``moseq2 extract`` always says each job it submits.
 """
 
 from __future__ import annotations
@@ -25,16 +24,8 @@ def test_sbatch_command_matches_batch_extracts_line():
     )
 
 
-def test_sbatch_command_asks_for_the_gpus_a_fit_asks_for():
-    assert sbatch_command("python -m moseq2_app run-job models/fit-job.yaml; ", ncpus=8, memory="16GB",
-                          partition="gpu", wall_time="2:00:00", prefix="module load x; ", gpus=1) == (
-        "sbatch -c 8 --mem=16GB -p gpu -t 2:00:00 --gres=gpu:1 "
-        "--wrap 'module load x; python -m moseq2_app run-job models/fit-job.yaml; '"
-    )
-
-
 def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):
-    """A fit's job asks for what an extraction job asks for, 16GB and a time set from its work, and no GPU.
+    """A fit's job asks for what an extraction job asks for, 16GB and a time set from its work.
 
     ``auto`` gives a fit's job three times what its frames take for its rounds,
     at least an hour (``moseq2_model.options.wall_time_hours``). The model
@@ -45,7 +36,8 @@ def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):
     from moseq2_extract.options import ExtractComputing
     from moseq2_model.options import FitComputing, wall_time_hours
 
-    assert (FitComputing().memory, FitComputing().wall_time, FitComputing().gpus) == ("16GB", "auto", 0)
+    assert (FitComputing().memory, FitComputing().wall_time) == ("16GB", "auto")
+    assert "gpus" not in FitComputing().as_dict()
     assert (ExtractComputing().memory, ExtractComputing().wall_time) == ("16GB", "auto")
     # the walkthrough's 719,372 frames take 22 s a round: 300 rounds are 1.8 hours, three times that 5.5
     assert (wall_time_hours(719_372, 300), wall_time_hours(600, 3)) == (6, 1)
@@ -56,7 +48,7 @@ def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     written = read_yaml(str(config))
     computing = written["computing"]["fit-model"]
-    assert (computing["memory"], computing["wall_time"], computing["gpus"]) == ("16GB", "auto", 0)
+    assert (computing["memory"], computing["wall_time"]) == ("16GB", "auto") and "gpus" not in computing
     assert "memory" not in written["model"] and "wall_time" not in written["model"]
 
 

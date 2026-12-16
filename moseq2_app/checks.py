@@ -1,4 +1,4 @@
-"""Setup's installation checks: is MoSeq2 installed whole, and what will model fitting run on.
+"""Setup's installation check: is MoSeq2 installed whole.
 
 ``installation_checks()`` gives one ``Check`` per question, in the order Setup
 shows them, each a tile in the notebook's Setup step and a line from
@@ -8,8 +8,6 @@ shows them, each a tile in the notebook's Setup step and a line from
   drives) are installed at one version. Parts at different versions are
   critical: a step can fail, or compute differently, when one part expects
   another's newer or older code. The fix is the upgrade line.
-- ``model_fitting``: the devices jax sees. Fitting runs on a GPU when there is
-  one; without one it still works, much more slowly, so that is a warning.
 
 A check reads the installation and writes nothing. MoSeq2 reads recordings
 without ffmpeg, so no check asks for it.
@@ -36,14 +34,14 @@ UPGRADE = "`python -m pip install --upgrade moseq2-app`, then restart the kernel
 class Check:
     """One installation check, as Setup shows it."""
 
-    #: Which check: ``moseq2`` or ``model_fitting``.
+    #: Which check: ``moseq2``.
     id: str
     #: ``good``, ``warning`` or ``critical``.
     status: str
-    #: The tile's label and value ("Model fitting", "1 GPU").
+    #: The tile's label and value ("MoSeq2", "1.6.0").
     label: str
     value: str
-    #: What was found, as a sentence's start ("Model fitting will use 1 GPU"), and what it means.
+    #: What was found, as a sentence's start ("MoSeq2 1.6.0"), and what it means.
     title: str
     explanation: str
     #: What to do about a problem; None when there is nothing to do.
@@ -71,26 +69,6 @@ def _moseq2() -> Check:
                  "", fix=UPGRADE, help=SETUP_HELP)
 
 
-def _gpus() -> int:
-    """How many GPUs jax sees; none when jax cannot say."""
-    try:
-        import jax
-
-        return sum(1 for device in jax.devices() if device.platform in ("gpu", "cuda", "rocm"))
-    except Exception:  # noqa: BLE001 -- jax that cannot list its devices fits on no GPU
-        return 0
-
-
-def _model_fitting() -> Check:
-    gpus = _gpus()
-    if gpus:
-        devices = "1 GPU" if gpus == 1 else f"{gpus} GPUs"
-        return Check("model_fitting", "good", "Model fitting", devices, f"Model fitting will use {devices}",
-                     "Fitting the model runs on the GPU, which is much faster than on the CPU.")
-    return Check("model_fitting", "warning", "Model fitting", "CPU", "Model fitting will use the CPU",
-                 "No GPU was found, so fitting works but takes much longer.", help=SETUP_HELP)
-
-
 def installation_checks() -> list[Check]:
     """The installation checks, in the order Setup shows them (module docstring)."""
-    return [_moseq2(), _model_fitting()]
+    return [_moseq2()]

@@ -59,9 +59,6 @@ def train_pca(ctx, even_if_out_of_date, quiet, debug, **_):
     the project first; where it runs is the project's computing settings for train-pca. When Extract is out of
     date or running, it asks whether to go ahead with the extractions as they are; without a terminal it stops,
     unless --even-if-out-of-date is given.
-
-    When `moseq2 setup --trained-model` names a model fitted before, it copies that model's PCA into the _pca
-    folder instead, with the settings it was trained with.
     """
     from moseq2_pca import project as pca
 

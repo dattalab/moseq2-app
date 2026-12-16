@@ -251,8 +251,8 @@ def test_a_project_copied_with_new_file_times_shows_the_same_status(tmp_path, in
 
 @pytest.mark.parametrize("labelling", [False, True])
 def test_a_running_fit_says_how_far_it_has_got(tmp_path, in_folder, monkeypatch, labelling):
-    """While a fit (or labelling with a model fitted before) runs, Fit model's line says how far it has got, as its
-    GUI does, and Analysis waits for it."""
+    """While a fit (or labelling new recordings with the project's model) runs, Fit model's line says how far it has
+    got, as its GUI does, and Analysis waits for it."""
     from moseq2_model import project as model
 
     project = pca_project(tmp_path / "project")

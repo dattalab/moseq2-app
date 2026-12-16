@@ -32,7 +32,7 @@ VIEW = "application/vnd.jupyter.widget-view+json"
 #: Each step's GUI class, as its module defines it.
 STEP_GUIS = {"setup": "SetupWidget", "arena": "ArenaFrame", "extract": "ExtractWidget",
              "diagnostics": "DiagnosticsWidget", "pca": "TrainPCAWidget", "scores": "ScoresWidget",
-             "fit": "FitWidget", "groups": "GroupsWidget", "analysis": "AnalysisWidget"}
+             "fit": "FitWidget", "apply": "ApplyWidget", "groups": "GroupsWidget", "analysis": "AnalysisWidget"}
 
 
 def _view(model_id: str) -> dict:

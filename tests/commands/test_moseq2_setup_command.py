@@ -8,8 +8,7 @@ KEY`` takes it back, each named by its session key; a key that is no recording
 of the project stops before anything is written. ``moseq2 standalone
 generate-config`` writes the one file named and reads no project file;
 ``moseq2 standalone download-flip-classifier`` downloads the published
-classifier for the animals and camera given. Downloads and jax's devices are
-stood in for.
+classifier for the animals and camera given. Downloads are stood in for.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -32,12 +30,6 @@ from layers import listing, trap_project
 
 TWO = ("saline_example_0", "saline_example_1")
 KEYS = tuple(f"{name}/depth.avi" for name in TWO)
-
-
-@pytest.fixture(autouse=True)
-def cpu_only(monkeypatch):
-    """Model fitting's check sees one CPU, as on a computer without a GPU."""
-    monkeypatch.setattr("jax.devices", lambda *args, **kwargs: [SimpleNamespace(platform="cpu")])
 
 
 def _run(args, cwd):
@@ -70,9 +62,7 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     assert "Recordings: 2 found, all included." in lines
     assert "Head/tail detection: adult C57 mice." in lines
     assert any(line.startswith("MoSeq2: ") for line in lines)
-    assert "Model fitting: CPU" in lines
-    assert ("Warning: Model fitting will use the CPU. No GPU was found, so fitting works but takes much longer."
-            in lines)
+    assert not any("Model fitting" in line or "GPU" in line for line in lines)
     assert sorted(p.name for p in folder.iterdir()) == ["config.yaml", *TWO], "nothing downloaded"
 
     again = _run(["setup", "--animals", "fiber", "--camera-type", "kinect"], folder)

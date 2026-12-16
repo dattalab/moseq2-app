@@ -49,9 +49,9 @@ def test_a_generated_config_holds_a_computing_block_per_installed_step(tmp_path)
                   "extract_out_script"}
     assert not slurm_keys & set(data["extract"])
     assert not {"threads", "compress_threads"} & set(data["extract"])
-    # a fit asks for no GPU unless one is set
-    assert data["computing"]["fit-model"] == {"cluster_type": "local", "cores": None, "partition": "short",
-                                              "memory": "16GB", "wall_time": "auto", "prefix": "", "gpus": 0}
+    for step in ("fit-model", "apply-model"):
+        assert data["computing"][step] == {"cluster_type": "local", "cores": None, "partition": "short",
+                                           "memory": "16GB", "wall_time": "auto", "prefix": ""}, step
     assert not (slurm_keys | {"scan_scale", "min_kappa", "max_kappa", "n_models", "out_script", "load_groups",
                               "progressbar"}) & set(data["model"])
 
