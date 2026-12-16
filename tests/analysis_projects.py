@@ -16,9 +16,10 @@ by uuid.
 each with its step replaced by a recorder, so a test of what a run decides costs
 nothing to compute.
 
-``name_syllables`` names syllables as the Name syllables step saves them: in the
-analysis folder's names file (``moseq2_viz.project.NAMES_FILE``), with the
-record that names the model they were given for (``moseq2_viz.labels``).
+``name_syllables`` names syllables as the Name syllables step saves them
+(``moseq2_viz.labels.save_syllable_names``): in the analysis folder's names file
+(``moseq2_viz.project.NAMES_FILE``), with the record that names the model they
+were given for.
 """
 
 from __future__ import annotations
@@ -106,23 +107,9 @@ def only_parts(monkeypatch, keys=None) -> list[str]:
 
 
 def name_syllables(project: Project, names: dict[int, str]) -> Path:
-    """Save ``names`` (by syllable; an empty name clears one) in ``project``'s names file, keeping every other
-    entry, with the record naming the current model, as the Name syllables step saves them; the file."""
-    from moseq2_common.records import atomic_output
-    from moseq2_common.yaml import write_yaml
-    from moseq2_viz.labels import SYLLABLE_LABELS_STEP, read_syllable_labels, save_record
-    from moseq2_viz.project import NAMES_FILE, analysis_folder, model_file
+    """Save ``names`` (by syllable; an empty name clears one) as the Name syllables step saves them
+    (``moseq2_viz.labels.save_syllable_names``); the names file."""
+    from moseq2_viz.labels import names_file, save_syllable_names
 
-    path = analysis_folder(project) / NAMES_FILE
-    saved: dict[Any, Any] = {}
-    if path.is_file():
-        for key, value in read_syllable_labels(path).items():
-            saved[int(key)] = value
-    for syllable, name in names.items():
-        entry = saved.get(syllable)
-        saved[syllable] = {**(entry if isinstance(entry, dict) else {}), "label": name}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_output(path) as temporary:
-        write_yaml(saved, str(temporary))
-    save_record(path, SYLLABLE_LABELS_STEP, [model_file(project)], project=project)
-    return path
+    save_syllable_names(project, names)
+    return names_file(project)

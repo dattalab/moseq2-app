@@ -1,4 +1,4 @@
-// Step 9, Analysis: what is computed (a row for each part), then how the groups compare, every syllable labelled
+// Step 10, Analysis: what is computed (a row for each part), then how the groups compare, every syllable labelled
 // with its name from the Name syllables step: the comparison settings with the Export button, how the groups
 // differ syllable by syllable in the measure chosen, the behavioral summary, each group's transitions in the order
 // of the communities, and the syllables that move alike. Every mark gives its numbers on hover. While Fit model

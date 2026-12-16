@@ -1,4 +1,4 @@
-"""Step 9, Analysis, as a GUI: what is computed, then how the groups compare: syllable by syllable, in their
+"""Step 10, Analysis, as a GUI: what is computed, then how the groups compare: syllable by syllable, in their
 transitions and in their behavior overall, and which syllables move alike.
 
 ``analysis()`` opens it on the project in the notebook's folder. Opening it
