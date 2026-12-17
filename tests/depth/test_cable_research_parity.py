@@ -14,7 +14,9 @@ research code is never imported here. Compared:
   research run's own model output;
 - each of those frames' crop: its heights, height-prior heights, flags and scalars, within the
   rounding of the crop's affine matrix (``test_the_same_crops``);
-- the repair model fitted on the research run's crops and heading flips, and the two repaired slabs;
+- the repair model fitted on the research run's crops and heading flips, to rounding and up to the sign of
+  each component (the package takes only the eigenpairs it keeps, whose signs the eigensolver chooses),
+  and the two repaired slabs;
 - the striation cleaner on the research run's warped frames, whole and in slabs.
 
 Stage 1 is the package's own, built from the recording's background samples as extraction builds it;
@@ -292,22 +294,30 @@ def repair_model(ref):
     return fit_repair_model(_stats(ref), lambda idx: (heights[idx], flags[idx]), float(ref["H_med_probe"]))
 
 
+def _same_basis(basis, mean, components, variances, noise) -> np.ndarray:
+    """Check ``basis`` against the research's; returns each component's sign relative to the research's."""
+    np.testing.assert_array_equal(basis.mean, mean)
+    assert basis.components.shape == components.shape
+    signs = np.where(np.sum(basis.components * components, axis=0) < 0.0, -1.0, 1.0)
+    np.testing.assert_allclose(basis.components * signs[None, :], components, rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(basis.variances, variances, rtol=1e-10, atol=0.0)
+    assert basis.noise == pytest.approx(float(noise), rel=1e-10, abs=0.0)
+    return signs
+
+
 def test_the_same_repair_model(ref, repair_model):
     model = repair_model
     assert model.enabled == bool(ref["model_enabled"])
     assert model.n_clean == int(ref["model_n_clean"]) and model.used_em_fallback == bool(ref["model_em"])
     assert model.used_mixture == bool(ref["model_mixture"])
-    np.testing.assert_array_equal(model.basis.mean, ref["model_mu"])
-    np.testing.assert_array_equal(model.basis.components, ref["model_V"])
-    np.testing.assert_array_equal(model.basis.variances, ref["model_lam"])
-    assert model.basis.noise == float(ref["model_sigma2"])
-    assert model.temperature == float(ref["model_mix_tau"]) and model.family_dims == int(ref["model_d_cl"])
-    np.testing.assert_array_equal(model.centres, ref["model_centers"])
+    signs = _same_basis(model.basis, ref["model_mu"], ref["model_V"], ref["model_lam"], ref["model_sigma2"])
+    assert model.temperature == pytest.approx(float(ref["model_mix_tau"]), rel=1e-10, abs=0.0)
+    assert model.family_dims == int(ref["model_d_cl"])
+    np.testing.assert_allclose(model.centres * signs[None, :model.family_dims], ref["model_centers"], rtol=0.0,
+                               atol=1e-8)
     for c, family in enumerate(model.families):
-        np.testing.assert_array_equal(family.mean, ref[f"model_local{c}_mu"])
-        np.testing.assert_array_equal(family.components, ref[f"model_local{c}_V"])
-        np.testing.assert_array_equal(family.variances, ref[f"model_local{c}_lam"])
-        assert family.noise == float(ref[f"model_local{c}_sigma2"])
+        _same_basis(family, ref[f"model_local{c}_mu"], ref[f"model_local{c}_V"], ref[f"model_local{c}_lam"],
+                    ref[f"model_local{c}_sigma2"])
 
 
 def test_the_same_repaired_slabs(ref, repair_model):

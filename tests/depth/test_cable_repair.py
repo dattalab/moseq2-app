@@ -3,6 +3,11 @@
 Every session here is ``cable_scenes.ego_session``: an oval body with a dome of heights, and a strip
 of cable at 145 mm across it in part of the session. The repair runs as extraction runs it: the
 model fitted once (``fit_repair_model``), then the session repaired slab by slab (``repair_slab``).
+
+The package's repair computes over the active pixels and the frames that need it, and adds each frame's
+covered pixels as the cable grows; ``cable_previous_forms`` holds the same repair over every pixel. The two
+agree to rounding: the same bases up to each component's sign, and repaired heights within 1.53e-5 mm
+with the same cable masks.
 """
 
 from __future__ import annotations
@@ -11,10 +16,12 @@ import numpy as np
 import pytest
 from scipy.ndimage import binary_dilation
 
+import cable_previous_forms as previous
 from cable_scenes import crop_flags, ego_session, frame_stats, reader
+from moseq2_extract.depth.cable import repair
 from moseq2_extract.depth.cable.frame import HEIGHT_CAP_MM
 from moseq2_extract.depth.cable.repair import (RepairConstants, fit_basis, fit_repair_model, poisson_stitch,
-                                               repair_constants, repair_slab, slabs)
+                                               repair_constants, repair_slab, slabs, solve_latents)
 
 H_MED = 40.0
 
@@ -194,3 +201,174 @@ def test_the_repair_is_deterministic():
     flags = crop_flags(body, cable=cable, seed=cable)
     first = _repair(heights, flags, slab=128)[0]
     assert np.array_equal(first, _repair(heights, flags, slab=128)[0])
+
+
+#: The largest difference in repaired heights the fast repair may show against the previous one.
+REPAIR_TOLERANCE_MM = 1.53e-5
+
+
+def _same_basis(got, want) -> np.ndarray:
+    """Check ``got`` against ``want`` to rounding; returns each component's sign relative to ``want``'s."""
+    np.testing.assert_allclose(got.mean, want.mean, rtol=0.0, atol=1e-9)
+    assert got.components.shape == want.components.shape
+    signs = np.where(np.sum(got.components * want.components, axis=0) < 0.0, -1.0, 1.0)
+    np.testing.assert_allclose(got.components * signs[None, :], want.components, rtol=0.0, atol=1e-8)
+    np.testing.assert_allclose(got.variances, want.variances, rtol=1e-9, atol=0.0)
+    assert got.noise == pytest.approx(want.noise, rel=1e-9, abs=0.0)
+    assert got.shape == want.shape
+    return signs
+
+
+def _stem_session():
+    """A session whose cable reaches the body only from outside it, as ``frame.exterior_touch`` finds it."""
+    truth, _, body, _ = ego_session(120, cable_fraction=0.0)
+    yy, xx = np.mgrid[0:80, 0:80]
+    stem = body & (yy >= 30) & (yy <= 43) & (xx >= 39) & (xx <= 42)
+    wire = ~body & (yy >= 18) & (yy <= 34) & (xx >= 39) & (xx <= 42)
+    heights = truth.copy()
+    exterior = np.zeros_like(body)
+    heights[70:] = np.where(stem[70:], truth[70:] + 45.0, truth[70:])
+    exterior[70:] = wire[70:]
+    return heights, heights, crop_flags(body, exterior=exterior), None, None
+
+
+def _sessions():
+    truth, heights, body, cable = ego_session(140, cable_fraction=0.45)
+    yield "clean-pool", (heights, heights, crop_flags(body, cable=cable, seed=cable), None, None)
+    truth, heights, body, cable = ego_session(120, cable_fraction=1.0)
+    yield "masked-em-fit", (heights, heights, crop_flags(body, cable=cable, seed=cable), None, None)
+    truth, heights, body, cable = ego_session(400, cable_fraction=0.4)
+    yield "posture-families", (heights, heights, crop_flags(body, cable=cable, seed=cable), None, 128)
+    truth, heights, body, cable = ego_session(260, cable_fraction=1.0)
+    yield "masked-em-fit-with-families", (heights, heights, crop_flags(body, cable=cable, seed=cable), None, 100)
+    truth, heights, body, cable = ego_session(120, cable_fraction=0.5, strip_half_width=8.0)
+    prior = np.clip(truth + np.random.default_rng(123).normal(0.0, 2.0, size=truth.shape), 0.0, 200.0)
+    yield "height-prior", (heights, prior.astype(np.float32), crop_flags(body, cable=cable, seed=cable), None, None)
+    truth, heights, body, cable = ego_session(140, cable_fraction=0.45)
+    found = np.ones(140, dtype=bool)
+    found[100:103] = False
+    body[100:103] = False
+    heights[100:103] = 0.0
+    yield "frames-without-an-animal", (heights, heights, crop_flags(body, cable=cable & body, seed=cable & body),
+                                       found, 60)
+    yield "cable-from-outside", _stem_session()
+
+
+SESSIONS = dict(_sessions())
+
+
+@pytest.mark.parametrize("name", list(SESSIONS))
+def test_the_fast_repair_gives_what_the_previous_one_gives(name):
+    heights, prior, flags, found, slab = SESSIONS[name]
+    stats = frame_stats(heights, flags, found)
+    fast = fit_repair_model(stats, reader(heights, flags), H_MED)
+    slow = previous.fit_repair_model(stats, reader(heights, flags), H_MED)
+    assert fast.enabled and slow.enabled
+    assert (fast.n_clean, fast.used_em_fallback, fast.used_mixture) == (slow.n_clean, slow.used_em_fallback,
+                                                                         slow.used_mixture)
+    signs = _same_basis(fast.basis, slow.basis)
+    if fast.used_mixture:
+        assert fast.family_dims == slow.family_dims and len(fast.families) == len(slow.families)
+        np.testing.assert_allclose(fast.centres * signs[None, :fast.family_dims], slow.centres, rtol=0.0, atol=1e-7)
+        assert fast.temperature == pytest.approx(slow.temperature, rel=1e-9)
+        for got, want in zip(fast.families, slow.families):
+            _same_basis(got, want)
+
+    n = len(heights)
+    found = stats.found
+    repaired = 0
+    for s0, s1, h0, h1 in slabs(n, slab or n, 24):
+        args = (heights[h0:h1], prior[h0:h1], flags[h0:h1], found[h0:h1])
+        out, cable = repair_slab(*args, fast)
+        want, want_cable = previous.repair_slab(*args, slow)
+        np.testing.assert_array_equal(cable, want_cable, err_msg=f"slab {s0}-{s1}")
+        np.testing.assert_allclose(out, want, rtol=0.0, atol=REPAIR_TOLERANCE_MM, err_msg=f"slab {s0}-{s1}")
+        repaired += int(cable.sum())
+    assert repaired > 0
+
+
+@pytest.mark.parametrize("n_frames, side, what", [(60, 80, "gram"), (60, 6, "few-pixels"), (300, 80, "few-active"),
+                                                  (1, 80, "one-frame"), (30, 80, "all-zero")])
+def test_the_basis_matches_the_full_decomposition(n_frames, side, what):
+    rng = np.random.default_rng(7)
+    directions = rng.normal(0.0, 1.0, size=(6, side * side))
+    frames = rng.normal(0.0, 10.0, size=(n_frames, 6)) @ directions + 20.0
+    if what == "few-active":
+        frames[:, 200:] = 0.0
+    if what == "all-zero":
+        frames[:] = 0.0
+    frames = frames.reshape(n_frames, side, side).astype(np.float32)
+    basis = fit_basis(frames, 12)
+    _same_basis(basis, previous.fit_basis(frames, 12))
+    assert np.all(basis.mean[np.setdiff1d(np.arange(side * side), basis.active)] == 0.0)
+
+
+@pytest.mark.parametrize("alpha", [1.5, 0.0], ids=["coupled", "frame-by-frame"])
+def test_the_latents_match_the_previous_solve(alpha):
+    truth, heights, body, cable = ego_session(90, cable_fraction=0.6, strip_half_width=8.0)
+    basis = fit_basis(truth[:40], 16)
+    prior = np.clip(truth + 3.0, 0.0, 200.0).astype(np.float32)
+    weights = np.linspace(0.0, 0.3, 90)
+    gaps = np.zeros(90, dtype=bool)
+    gaps[[50, 51, 70]] = True
+    kwargs = dict(alpha=alpha, gap_breaks=gaps, prior=prior, prior_weight=weights, regularization=1.2)
+    surface, latents = solve_latents(heights, body, cable, basis, **kwargs)
+    want_surface, want_latents = previous.solve_latents(heights, body, cable, basis, **kwargs)
+    np.testing.assert_allclose(latents, want_latents, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(surface, want_surface, rtol=0.0, atol=REPAIR_TOLERANCE_MM)
+
+
+def test_an_empty_slab_solves_to_nothing():
+    truth, heights, body, cable = ego_session(140, cable_fraction=0.45)
+    flags = crop_flags(body, cable=cable, seed=cable)
+    model = fit_repair_model(frame_stats(heights, flags), reader(heights, flags), H_MED)
+    surface, latents = solve_latents(heights[:0], body[:0], cable[:0], model.basis)
+    assert surface.shape == (0, 80, 80) and latents.shape == (0, model.basis.n_components)
+    out, final = repair_slab(heights[:0], heights[:0], flags[:0], np.zeros(0, bool), model)
+    assert out.shape == (0, 80, 80) and final.shape == (0, 80, 80)
+
+
+def _stitch_cases():
+    truth, _, body, cable = ego_session(10, cable_fraction=0.5)
+    yy, xx = np.mgrid[0:80, 0:80]
+    guide = truth[7] + 9.0 + 0.1 * xx
+    yield "a-strip", truth[7], guide, body[7], cable[7]
+    wide = (np.abs(yy - 40) <= 6) & (np.abs(xx - 40) <= 15)
+    yield "wider-than-tall", truth[7], guide, body[7] | wide, wide
+    block = (np.abs(yy - 40) <= 31) & (np.abs(xx - 40) <= 33)
+    rim = (np.abs(yy - 40) <= 33) & (np.abs(xx - 40) <= 35)
+    noisy = (truth[7] + np.random.default_rng(1).normal(0.0, 4.0, (80, 80))).astype(np.float32)
+    yield "wider-band-than-fifty", noisy, guide, rim, block
+    holes = body[7] & ((xx + 2 * yy) % 7 == 0)
+    yield "scattered-pixels", truth[7], guide, body[7], holes
+    fringe = truth[7].copy()
+    fringe[binary_dilation(cable[7]) & body[7] & ~cable[7]] = 180.0
+    yield "every-neighbour-a-fringe", fringe, guide, body[7], cable[7]
+    yield "no-clean-neighbour", truth[7], guide, cable[7], cable[7]
+
+
+@pytest.mark.parametrize("name, heights, guide, body, covered", list(_stitch_cases()),
+                         ids=[case[0] for case in _stitch_cases()])
+def test_the_stitch_matches_the_sparse_solve(name, heights, guide, body, covered):
+    got = poisson_stitch(heights, guide, body, covered, clip_offset_mm=14.0)
+    want = previous.poisson_stitch(heights, guide, body, covered, clip_offset_mm=14.0)
+    np.testing.assert_allclose(got, want, rtol=0.0, atol=REPAIR_TOLERANCE_MM)
+    np.testing.assert_array_equal(got[~(covered & body)], heights[~(covered & body)])
+
+
+def test_a_banded_solve_that_fails_falls_back_to_the_sparse_one_with_its_right_hand_side(monkeypatch):
+    truth, _, body, cable = ego_session(10, cable_fraction=0.5)
+    guide = truth[7] + 9.0
+    seen = []
+
+    def failing(banded, rhs, **kwargs):
+        seen.append(rhs.copy())
+        if kwargs.get("overwrite_b"):
+            rhs[:] = np.nan
+        return banded, np.full_like(rhs, np.nan), 1
+
+    monkeypatch.setattr(repair, "dpbsv", failing)
+    got = poisson_stitch(truth[7], guide, body[7], cable[7], clip_offset_mm=14.0)
+    want = previous.poisson_stitch(truth[7], guide, body[7], cable[7], clip_offset_mm=14.0)
+    assert seen and np.any(seen[0] != 0.0)
+    np.testing.assert_allclose(got, want, rtol=0.0, atol=REPAIR_TOLERANCE_MM)
