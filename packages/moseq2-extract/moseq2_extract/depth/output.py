@@ -36,7 +36,10 @@ so a recording is extracted exactly when its ``results.h5`` exists.
 
 **``results.mp4``** (``Movie``): one frame per extracted frame, H.264 in ``yuv420p`` with the index at
 the front, showing the heights over the arena's bounding box in matplotlib's ``jet`` from
-``MOVIE_HEIGHTS_MM[0]`` to ``MOVIE_HEIGHTS_MM[1]`` mm, as the streaming pass measured them.
+``MOVIE_HEIGHTS_MM[0]`` to ``MOVIE_HEIGHTS_MM[1]`` mm, as the streaming pass measured them. Its frames
+are coloured on the streaming pass's writer thread (``loop.Writer``) and encoded on ``MOVIE_THREADS``
+threads of the encoder's own, whatever the extraction's thread count, so a recording's movie is the same
+file however many cores it was extracted with.
 """
 
 from __future__ import annotations
@@ -52,8 +55,8 @@ import numpy as np
 
 from moseq2_common.timestamps import FRAME_RATE_PATH
 
-__all__ = ["CACHE_BLOCK", "FLIPS_DESCRIPTION", "MISC_FILES", "MOVIE_HEIGHTS_MM", "SCALAR_DESCRIPTIONS", "FrameCache",
-           "MemoryCache", "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
+__all__ = ["CACHE_BLOCK", "FLIPS_DESCRIPTION", "MISC_FILES", "MOVIE_HEIGHTS_MM", "MOVIE_THREADS", "SCALAR_DESCRIPTIONS",
+           "FrameCache", "MemoryCache", "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
 
 #: Frames per block the cache appends, and its h5 chunk length.
 CACHE_BLOCK = 64
@@ -61,6 +64,9 @@ CACHE_BLOCK = 64
 MOVIE_HEIGHTS_MM = (0.0, 100.0)
 #: The movie's longest side at most, in pixels; a larger arena box is scaled down.
 MOVIE_MAX_SIDE = 480
+#: The movie encoder's threads. x264 encodes a different (equally good) file for each thread count, so the count
+#: is fixed rather than taken from the cores an extraction is given.
+MOVIE_THREADS = 2
 #: Frames per block written to ``results.h5``'s chunked datasets.
 _H5_CHUNK = 256
 
@@ -287,11 +293,11 @@ class Movie:
 
     ``box`` is the arena's bounding box ``(y0, x0, y1, x1)`` in the image, ``background`` the effective
     background the heights are measured against and ``usable`` where it holds a depth; ``fps`` the
-    recording's rate.
+    recording's rate; ``threads`` the encoder's.
     """
 
     def __init__(self, path: str | os.PathLike, box: tuple[int, int, int, int], background: np.ndarray,
-                 usable: np.ndarray, fps: float, threads: int = 1):
+                 usable: np.ndarray, fps: float, threads: int = MOVIE_THREADS):
         import matplotlib
 
         from moseq2_common.video import VideoWriter

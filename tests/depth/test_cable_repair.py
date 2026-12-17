@@ -203,6 +203,31 @@ def test_the_repair_is_deterministic():
     assert np.array_equal(first, _repair(heights, flags, slab=128)[0])
 
 
+def test_the_fit_and_each_slab_hold_blas_to_one_thread_and_give_its_threads_back(monkeypatch):
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    def blas_threads():
+        return sorted({info["num_threads"] for info in threadpool_info() if info["user_api"] == "blas"})
+
+    seen = {}
+    for name in ("_LatentSolver", "fit_basis"):
+        original = getattr(repair, name)
+
+        def watched(*args, _original=original, _name=name, **kwargs):
+            seen.setdefault(_name, set()).update(blas_threads())
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(repair, name, watched)
+    truth, heights, body, cable = ego_session(140, cable_fraction=0.45)
+    flags = crop_flags(body, cable=cable, seed=cable)
+
+    with threadpool_limits(limits=2, user_api="blas"):
+        _repair(heights, flags, slab=64)
+        after = blas_threads()
+
+    assert seen == {"_LatentSolver": {1}, "fit_basis": {1}}
+    assert after == [2]
+
+
 #: The largest difference in repaired heights the fast repair may show against the previous one.
 REPAIR_TOLERANCE_MM = 1.53e-5
 

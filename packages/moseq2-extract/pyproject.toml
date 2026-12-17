@@ -46,6 +46,9 @@ dependencies = [
     "opencv-python-headless>=5.0.0.93",
     "ruamel.yaml>=0.19.1",
     "scipy>=1.15.3",
+    # Holds BLAS to one thread during the cable repair. 3.5.0 is the first that
+    # finds the OpenBLAS numpy and scipy wheels carry (scipy-openblas).
+    "threadpoolctl>=3.5.0",
     # Exact pin, not a floor: moseq2-common releases with this package, at the
     # same version, from the same tag.
     "moseq2-common[video]==1.5.0",
