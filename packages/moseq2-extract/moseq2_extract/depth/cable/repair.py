@@ -9,7 +9,7 @@ at a time, with a halo of frames on each side whose results are discarded.
 **The model of a body surface.** A crop of ``D`` pixels is ``h = mu + V z + noise``: a probabilistic
 PCA (``fit_basis``) with mean ``mu``, ``K`` components ``V`` of variances ``lam``, and isotropic noise
 ``sigma2``, the mean variance left over per active pixel (a pixel above 1 mm in some frame), at least
-2 mm squared. Fitted through the ``N x N`` Gram matrix when there are fewer frames than pixels.
+2 mm squared.
 
 **The fit** (``fit_repair_model``), from the per-frame scalars every frame's crop produced
 (``FrameStats``):
@@ -60,6 +60,27 @@ PCA (``fit_basis``) with mean ``mu``, ``K`` components ``V`` of variances ``lam`
    it was.
 
 Heights are clipped to ``frame.HEIGHT_CAP_MM`` throughout.
+
+**Where the work is done.** The arithmetic above is arranged so that its cost follows the pixels and
+frames that matter; the results agree with the plain computation to rounding.
+
+- A fit works on the *active* pixels, those nonzero in some fitted frame (``Basis.active``); the mean
+  and components are 0 on every other pixel. With fewer frames than active pixels it takes the largest
+  eigenpairs of the frames' Gram matrix, and otherwise of their covariance, computing only the
+  eigenpairs it keeps; the variance left over is the matrix's trace less the kept variances.
+- A pool with families has its Gram matrix formed once (``_fit_pool``): the basis comes from it, the
+  pool frames' latent coordinates are its eigenvectors scaled by ``sqrt((n - 1) lam)``, and each
+  family's Gram matrix is the block of the family's frames, centred again on both sides.
+- ``solve_latents`` projects every frame onto the basis once and adds each frame's covered pixels as a
+  Gram matrix and projections of their own (``_LatentSolver``), which the cable's growth extends by the
+  pixels it adds. A run of frames with nothing covered, whose blocks stay diagonal, is solved element by
+  element. The surface is reconstructed only for the frames the next step reads: those with cable or a
+  rim.
+- The growth runs inside each frame's body box, and the mixture is evaluated only at the covered
+  pixels and the body pixels beside them, the only pixels the stitch reads.
+- The stitch orders its unknowns along the window's shorter side and solves the banded system by
+  Cholesky when its half-bandwidth is at most 50, and otherwise, or should that fail, by the sparse
+  solver.
 """
 
 from __future__ import annotations
@@ -69,6 +90,9 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+from scipy.linalg import eigh
+from scipy.linalg.blas import dsyrk
+from scipy.linalg.lapack import dpbsv
 from scipy.ndimage import gaussian_filter1d
 from scipy.sparse import csr_matrix
 from scipy.sparse.linalg import spsolve
@@ -106,6 +130,11 @@ _GROW_CAP = 0.35
 SCREENING = 0.015
 RIM_OUTLIER_MM = 20.0
 _KERNEL_3 = np.ones((3, 3), dtype=np.uint8)
+_CROSS_3 = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+#: The widest half-bandwidth the stitch solves as a banded system.
+_MAX_BAND = 50
+#: Frames per block when projecting onto a basis or reconstructing from it.
+_CHUNK = 256
 
 
 @dataclass(frozen=True)
@@ -125,13 +154,15 @@ def repair_constants(height_mm: float) -> RepairConstants:
 @dataclass(frozen=True)
 class Basis:
     """A probabilistic PCA of crops of ``shape``: ``mean`` ``(D,)``, ``components`` ``(D, K)``,
-    ``variances`` ``(K,)`` (at least 1e-3) and ``noise`` ``sigma2``, all float64."""
+    ``variances`` ``(K,)`` (at least 1e-3) and ``noise`` ``sigma2``, all float64. ``active`` holds the
+    indices of the pixels nonzero in some fitted frame; ``mean`` and ``components`` are 0 elsewhere."""
 
     mean: np.ndarray
     components: np.ndarray
     variances: np.ndarray
     noise: float
     shape: tuple[int, int]
+    active: np.ndarray | None = None
 
     @property
     def n_components(self) -> int:
@@ -141,42 +172,307 @@ class Basis:
         """``I + diag(sigma2 / lam)``."""
         return np.eye(self.n_components, dtype=np.float64) + np.diag(self.noise / self.variances)
 
+    def active_pixels(self) -> np.ndarray:
+        """``active``, or for a basis built without it, the pixels where ``mean`` or ``components`` is nonzero."""
+        if self.active is not None:
+            return self.active
+        return np.flatnonzero((self.mean != 0.0) | np.any(self.components != 0.0, axis=1))
+
+
+def _component_count(n_components: int, n: int, d: int) -> int:
+    """The components a fit of ``n`` frames of ``d`` pixels asks for."""
+    return max(1, min(int(n_components), n - 2 if n <= d else d - 1))
+
+
+def _columns(x: np.ndarray) -> tuple[np.ndarray, int]:
+    """The indices of ``x``'s columns that are nonzero in some row, and how many columns exceed 1 mm in some row."""
+    high = x.max(axis=0)
+    low = x.min(axis=0)
+    return np.flatnonzero((high > 0.0) | (low < 0.0)), int(np.count_nonzero(high > 1.0))
+
+
+def _top_eigen(matrix: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """The largest ``k`` eigenvalues of the symmetric ``matrix`` (read from its lower triangle, which is
+    overwritten), largest first and at least 0, with their eigenvectors, less those of at most 1e-6 (the
+    largest is always kept)."""
+    m = matrix.shape[0]
+    k = min(int(k), m)
+    values, vectors = eigh(matrix, lower=True, subset_by_index=[m - k, m - 1], driver="evr", overwrite_a=True,
+                           check_finite=False)
+    values = np.maximum(values[::-1], 0.0)
+    vectors = vectors[:, ::-1]
+    keep = values > 1e-6
+    if not np.any(keep):
+        keep[0] = True
+    return values[keep], vectors[:, keep]
+
+
+def _basis(mean: np.ndarray, components: np.ndarray, variances: np.ndarray, trace: float, active: np.ndarray,
+           active_px: int, shape: tuple[int, int], min_sigma_mm: float) -> Basis:
+    """The ``Basis`` with ``mean`` and ``components`` on the ``active`` pixels, whose noise is the ``trace``
+    left over per active pixel above 1 mm."""
+    k = int(variances.size)
+    residual = max(0.0, trace - float(variances.sum())) / max(active_px - k, 1)
+    d = shape[0] * shape[1]
+    full_mean = np.zeros(d, dtype=np.float64)
+    full_mean[active] = mean
+    full_components = np.zeros((d, k), dtype=np.float64)
+    full_components[active] = components
+    return Basis(mean=full_mean, components=full_components, variances=np.maximum(variances, 1e-3),
+                 noise=float(max(residual, float(min_sigma_mm) ** 2)), shape=shape, active=active)
+
+
+def _still_basis(mean: np.ndarray, active: np.ndarray, shape: tuple[int, int], min_sigma_mm: float) -> Basis:
+    """The basis of frames that do not vary: one zero component."""
+    d = shape[0] * shape[1]
+    return Basis(mean=mean, components=np.zeros((d, 1), dtype=np.float64), variances=np.array([1e-3]),
+                 noise=float(min_sigma_mm) ** 2, shape=shape, active=active)
+
 
 def fit_basis(frames: np.ndarray, n_components: int, min_sigma_mm: float = _MIN_SIGMA_MM) -> Basis:
     """The probabilistic PCA of float32 ``(N, H, W)`` ``frames`` with up to ``n_components`` components."""
     n, height, width = frames.shape
     d = height * width
-    x = frames.reshape(n, d).astype(np.float64)
-    active = int(np.count_nonzero(x.max(axis=0) > 1.0))
-    mean = x.mean(axis=0)
-    x -= mean[None, :]
-    if n <= d:
-        gram = (x @ x.T) / max(n - 1, 1)
-        values, vectors = np.linalg.eigh(gram)
-        order = np.argsort(values)[::-1]
-        values = np.maximum(values[order], 0.0)
-        vectors = vectors[:, order]
-        k = max(1, min(int(n_components), n - 2))
-        keep = values[:k] > 1e-6
-        if not np.any(keep):
-            keep[0] = True
-        lam = values[:k][keep]
-        vectors = vectors[:, :k][:, keep]
-        k = int(lam.size)
-        components = (x.T @ vectors) / np.sqrt(np.maximum((n - 1) * lam, 1e-12))[None, :]
+    if n == 0:
+        return _still_basis(np.zeros(d, dtype=np.float64), np.zeros(0, dtype=np.intp), (height, width),
+                            min_sigma_mm)
+    x = frames.reshape(n, d)
+    active, active_px = _columns(x)
+    centred = np.take(x, active, axis=1).astype(np.float64)
+    mean = centred.mean(axis=0)
+    if n == 1 or active.size == 0:
+        full_mean = np.zeros(d, dtype=np.float64)
+        full_mean[active] = mean
+        return _still_basis(full_mean, active, (height, width), min_sigma_mm)
+    centred -= mean[None, :]
+    k = _component_count(n_components, n, d)
+    scale = 1.0 / (n - 1)
+    if n <= active.size:
+        gram = dsyrk(scale, centred.T, trans=1, lower=1)
+        trace = float(np.trace(gram))
+        variances, vectors = _top_eigen(gram, k)
+        components = (centred.T @ vectors) / np.sqrt(np.maximum((n - 1) * variances, 1e-12))[None, :]
     else:
-        _, s, vt = np.linalg.svd(x, full_matrices=False)
-        values = (s * s) / max(n - 1, 1)
-        k = max(1, min(int(n_components), len(values) - 1))
-        keep = values[:k] > 1e-6
-        if not np.any(keep):
-            keep[0] = True
-        lam = values[:k][keep]
-        components = vt[:k][keep].T
-        k = int(lam.size)
-    residual = float(values[k:].sum()) / max(active - k, 1)
-    return Basis(mean=mean, components=components.astype(np.float64), variances=np.maximum(lam, 1e-3),
-                 noise=float(max(residual, float(min_sigma_mm) ** 2)), shape=(height, width))
+        covariance = dsyrk(scale, centred.T, trans=0, lower=1)
+        trace = float(np.trace(covariance))
+        variances, components = _top_eigen(covariance, k)
+    return _basis(mean, components, variances, trace, active, active_px, (height, width), min_sigma_mm)
+
+
+def _fit_pool(pool: np.ndarray, n_components: int) -> tuple[Basis, np.ndarray, Callable[[np.ndarray, int], Basis]]:
+    """``(basis, coords, fit_family)`` for the float32 ``(n, H, W)`` ``pool``: its basis, the pool frames'
+    first ``min(12, K)`` latent coordinates, and ``fit_family(rows, k)``, the basis of the pool frames at
+    ``rows`` with up to ``k`` components (fit step 4). With fewer frames than active pixels, all three
+    come from one Gram matrix of the pool."""
+    n, height, width = pool.shape
+    d = height * width
+    x = pool.reshape(n, d)
+    active, active_px = _columns(x)
+    if n < 3 or n > active.size:
+        basis = fit_basis(pool, n_components)
+        dims = min(_FAMILY_DIMS, basis.n_components)
+        centred = x.astype(np.float64)
+        centred -= basis.mean[None, :]
+        return basis, centred @ basis.components[:, :dims], lambda rows, k: fit_basis(pool[rows], k)
+
+    raw = np.take(x, active, axis=1).astype(np.float64)
+    mean = raw.mean(axis=0)
+    centred = raw - mean[None, :]
+    products = dsyrk(1.0, centred.T, trans=1, lower=1)
+    products = np.tril(products) + np.tril(products, -1).T
+    gram = products * (1.0 / (n - 1))
+    trace = float(np.trace(gram))
+    variances, vectors = _top_eigen(gram, _component_count(n_components, n, d))
+    scale = np.sqrt(np.maximum((n - 1) * variances, 1e-12))
+    components = (centred.T @ vectors) / scale[None, :]
+    del centred
+    basis = _basis(mean, components, variances, trace, active, active_px, (height, width), _MIN_SIGMA_MM)
+    dims = min(_FAMILY_DIMS, basis.n_components)
+    coords = vectors[:, :dims] * scale[None, :dims]
+
+    def fit_family(rows: np.ndarray, k: int) -> Basis:
+        m = int(rows.size)
+        family = raw[rows]
+        columns, family_px = _columns(family)
+        if m < 2 or columns.size == 0:
+            return fit_basis(pool[rows], k)
+        block = products[np.ix_(rows, rows)]
+        row_means = block.mean(axis=1)
+        block -= row_means[:, None]
+        block -= row_means[None, :]
+        block += float(row_means.mean())
+        block *= 1.0 / (m - 1)
+        family_trace = float(np.trace(block))
+        family_variances, family_vectors = _top_eigen(block, _component_count(k, m, d))
+        family = family[:, columns]
+        family_mean = family.mean(axis=0)
+        family -= family_mean[None, :]
+        family_components = ((family.T @ family_vectors)
+                             / np.sqrt(np.maximum((m - 1) * family_variances, 1e-12))[None, :])
+        return _basis(family_mean, family_components, family_variances, family_trace, active[columns], family_px,
+                      (height, width), _MIN_SIGMA_MM)
+
+    return basis, coords, fit_family
+
+
+class _LatentSolver:
+    """``solve_latents``'s system for one stack of float32 ``(T, H, W)`` ``frames`` (module docstring, step 1).
+
+    The frames' projection onto the basis is computed once. Each frame's covered pixels enter through a
+    Gram matrix and projections of their own, which ``cover`` extends as pixels are added.
+    """
+
+    def __init__(self, frames: np.ndarray, basis: Basis, *, regularization: float = 1.0,
+                 alpha: float = TEMPORAL_ALPHA, gap_breaks: np.ndarray | None = None,
+                 prior: np.ndarray | None = None) -> None:
+        t_frames, height, width = frames.shape
+        d = height * width
+        self.frames = frames.reshape(t_frames, d)
+        self.prior = None if prior is None else prior.reshape(t_frames, d)
+        self.mean, self.v = basis.mean, basis.components
+        self.active = basis.active_pixels()
+        self.v_active = np.ascontiguousarray(self.v[self.active])
+        self.mean_active = self.mean[self.active]
+        k = basis.n_components
+        inv_lam = basis.noise / basis.variances
+        prior_diag = regularization * inv_lam
+        self.base = 1.0 + prior_diag
+        self.identity_prior = np.eye(k, dtype=np.float64) + np.diag(prior_diag)
+        self.alpha = float(alpha)
+        self.q = alpha * np.minimum(inv_lam, 2.5) if alpha > 0 else np.zeros(k, dtype=np.float64)
+        link_prev = np.ones(t_frames, dtype=bool)
+        link_prev[:1] = False
+        if gap_breaks is not None:
+            link_prev &= ~np.asarray(gap_breaks, dtype=bool)
+        link_next = np.zeros(t_frames, dtype=bool)
+        link_next[:-1] = link_prev[1:]
+        self.link_prev, self.link_next = link_prev.tolist(), link_next.tolist()
+
+        self.raw = np.zeros((t_frames, k), dtype=np.float64)
+        if self.active.size > 0:
+            for s in range(0, t_frames, _CHUNK):
+                block = np.take(self.frames[s:s + _CHUNK], self.active, axis=1).astype(np.float64)
+                block -= self.mean_active[None, :]
+                self.raw[s:s + _CHUNK] = block @ self.v_active
+        self.gram: list[np.ndarray | None] = [None] * t_frames
+        self.covered_projection: list[np.ndarray | None] = [None] * t_frames
+        self.prior_projection: list[np.ndarray | None] = [None] * t_frames
+        self.pixels: list[list[np.ndarray]] = [[] for _ in range(t_frames)]
+
+    def cover(self, t: int, pixels: np.ndarray) -> None:
+        """Treat frame ``t``'s flat ``pixels`` as covered, in addition to those covered already."""
+        if pixels.size == 0:
+            return
+        v = self.v[pixels]
+        mean = self.mean[pixels]
+        gram = v.T @ v
+        projection = (self.frames[t, pixels].astype(np.float64) - mean) @ v
+        if self.gram[t] is None:
+            self.gram[t], self.covered_projection[t] = gram, projection
+        else:
+            self.gram[t] += gram
+            self.covered_projection[t] += projection
+            if self.prior_projection[t] is not None:
+                self.prior_projection[t] += (self.prior[t, pixels].astype(np.float64) - mean) @ v
+        self.pixels[t].append(pixels)
+
+    def cover_mask(self, covered: np.ndarray) -> None:
+        """Treat the pixels of bool ``(T, H, W)`` ``covered`` as covered."""
+        flat = covered.reshape(covered.shape[0], -1)
+        for t in np.flatnonzero(flat.any(axis=1)).tolist():
+            self.cover(t, np.flatnonzero(flat[t]))
+
+    def _prior(self, t: int) -> np.ndarray:
+        if self.prior_projection[t] is None:
+            pixels = np.concatenate(self.pixels[t])
+            self.prior_projection[t] = (self.prior[t, pixels].astype(np.float64) - self.mean[pixels]) @ self.v[pixels]
+        return self.prior_projection[t]
+
+    def solve(self, weights: np.ndarray | None = None) -> np.ndarray:
+        """The float64 ``(T, K)`` latents, with covered pixels drawn toward the prior by per-frame ``weights``
+        (clipped to ``[0, 0.5]``; none without a prior)."""
+        t_frames, k = self.raw.shape
+        if weights is not None and self.prior is not None:
+            weights = np.clip(np.asarray(weights, dtype=np.float64), 0.0, _PRIOR_WEIGHT_MAX)
+        else:
+            weights = None
+        rhs = self.raw.copy()
+        systems: list[np.ndarray | None] = [None] * t_frames
+        for t, gram in enumerate(self.gram):
+            if gram is None:
+                continue
+            w = 0.0 if weights is None else float(weights[t])
+            if w > 0.0:
+                systems[t] = self.identity_prior - (1.0 - w) * gram
+                rhs[t] = self.raw[t] - self.covered_projection[t] + w * self._prior(t)
+            else:
+                systems[t] = self.identity_prior - gram
+                rhs[t] -= self.covered_projection[t]
+
+        latents = np.empty((t_frames, k), dtype=np.float64)
+        if self.alpha <= 0.0:
+            for t in range(t_frames):
+                latents[t] = rhs[t] / self.base if systems[t] is None else np.linalg.solve(systems[t], rhs[t])
+            return latents
+
+        q = self.q
+        c_full = np.empty((t_frames, k, k), dtype=np.float64)
+        c_diag = np.empty((t_frames, k), dtype=np.float64)
+        diagonal = np.zeros(t_frames, dtype=bool)
+        d_prime = np.empty((t_frames, k), dtype=np.float64)
+        coupled = np.zeros((k, k + 1), dtype=np.float64)
+        coupled[:, :k] = -np.diag(q)
+        for t in range(t_frames):
+            a, lp, ln = systems[t], self.link_prev[t], self.link_next[t]
+            links = int(lp) + int(ln)
+            b = rhs[t] + q * d_prime[t - 1] if lp else rhs[t]
+            if a is None and (not lp or diagonal[t - 1]):
+                diagonal[t] = True
+                d_vec = self.base + links * q
+                if lp:
+                    d_vec = d_vec + q * c_diag[t - 1]
+                d_prime[t] = b / d_vec
+                if ln:
+                    c_diag[t] = -q / d_vec
+                continue
+            d_t = (self.identity_prior if a is None else a).copy()
+            d_t.flat[::k + 1] += links * q
+            if lp:
+                if diagonal[t - 1]:
+                    d_t.flat[::k + 1] += q * c_diag[t - 1]
+                else:
+                    d_t += q[:, None] * c_full[t - 1]
+            if ln:
+                coupled[:, k] = b
+                solution = np.linalg.solve(d_t, coupled)
+                c_full[t] = solution[:, :k]
+                d_prime[t] = solution[:, k]
+            else:
+                d_prime[t] = np.linalg.solve(d_t, b)
+        latents[t_frames - 1] = d_prime[t_frames - 1]
+        for t in range(t_frames - 2, -1, -1):
+            if not self.link_next[t]:
+                latents[t] = d_prime[t]
+            elif diagonal[t]:
+                latents[t] = d_prime[t] - c_diag[t] * latents[t + 1]
+            else:
+                latents[t] = d_prime[t] - c_full[t] @ latents[t + 1]
+        return latents
+
+    def reconstruct(self, latents: np.ndarray, which: np.ndarray, out: np.ndarray,
+                    cap_mm: float = HEIGHT_CAP_MM) -> None:
+        """Write ``mu + V z_t`` clipped to ``[0, cap_mm]`` into float32 ``out`` (zeros off the active pixels)
+        for the frames ``which`` selects."""
+        flat = out.reshape(latents.shape[0], -1)
+        frames = np.flatnonzero(which)
+        if frames.size == 0 or self.active.size == 0:
+            return
+        for s in range(0, frames.size, _CHUNK):
+            rows = frames[s:s + _CHUNK]
+            block = latents[rows] @ self.v_active.T
+            block += self.mean_active[None, :]
+            np.clip(block, 0.0, float(cap_mm), out=block)
+            flat[np.ix_(rows, self.active)] = block.astype(np.float32)
 
 
 def solve_latents(frames: np.ndarray, body: np.ndarray, covered: np.ndarray, basis: Basis, *,
@@ -191,74 +487,80 @@ def solve_latents(frames: np.ndarray, body: np.ndarray, covered: np.ndarray, bas
     draws covered pixels toward it (module docstring, step 1).
     """
     t_frames, height, width = frames.shape
-    d = height * width
-    mean, v, k = basis.mean, basis.components, basis.n_components
-    inv_lam = basis.noise / basis.variances
-    prior_diag = regularization * inv_lam
-    q_diag = alpha * np.minimum(inv_lam, 2.5) if alpha > 0 else np.zeros(k, dtype=np.float64)
-    identity_prior = np.eye(k, dtype=np.float64) + np.diag(prior_diag)
-    weights = np.zeros(t_frames, dtype=np.float64)
-    use_prior = False
-    if prior is not None and prior_weight is not None:
-        weights = np.clip(np.asarray(prior_weight, dtype=np.float64), 0.0, _PRIOR_WEIGHT_MAX)
-        use_prior = bool(np.any(weights > 0.0))
+    if t_frames == 0:
+        return np.zeros((0, height, width), dtype=np.float32), np.zeros((0, basis.n_components), dtype=np.float64)
+    solver = _LatentSolver(frames, basis, regularization=regularization, alpha=alpha, gap_breaks=gap_breaks,
+                           prior=prior)
+    solver.cover_mask(covered & body)
+    latents = solver.solve(prior_weight if prior is not None else None)
+    surface = np.zeros((t_frames, height, width), dtype=np.float32)
+    solver.reconstruct(latents, np.ones(t_frames, dtype=bool), surface, cap_mm)
+    return surface, latents
 
-    occluded = (covered & body).reshape(t_frames, d)
-    x = frames.reshape(t_frames, d).astype(np.float64)
-    if use_prior:
-        x_prior = prior.reshape(t_frames, d).astype(np.float64)
-        x = np.where(occluded, mean[None, :] + weights[:, None] * (x_prior - mean[None, :]), x)
-        del x_prior
+
+def _stitch_into(out: np.ndarray, heights: np.ndarray, guide: np.ndarray, body: np.ndarray, occ: np.ndarray, *,
+                 clip_offset_mm: float, screening: float, rim_outlier_mm: float, cap_mm: float) -> None:
+    """``poisson_stitch`` for a nonempty ``occ`` on the body, written into ``out``."""
+    x, y, w, h = cv2.boundingRect(occ.astype(np.uint8))
+    y0, y1 = max(0, y - 2), min(heights.shape[0], y + h + 2)
+    x0, x1 = max(0, x - 2), min(heights.shape[1], x + w + 2)
+    oc = occ[y0:y1, x0:x1]
+    clean = body[y0:y1, x0:x1] & ~oc
+    if not np.any(clean):
+        out[occ] = guide[occ]
+        return
+    hi = heights[y0:y1, x0:x1].astype(np.float32)
+    hg = guide[y0:y1, x0:x1].astype(np.float32)
+    offset = (hi - hg).astype(np.float64)
+    usable = clean & ~(offset > rim_outlier_mm)
+
+    h_sub, w_sub = oc.shape
+    pad_oc = np.zeros((h_sub + 2, w_sub + 2), dtype=bool)
+    pad_oc[1:-1, 1:-1] = oc
+    pad_usable = np.zeros((h_sub + 2, w_sub + 2), dtype=bool)
+    pad_usable[1:-1, 1:-1] = usable
+    pad_value = np.zeros((h_sub + 2, w_sub + 2), dtype=np.float64)
+    pad_value[1:-1, 1:-1] = np.where(usable, np.clip(offset, -clip_offset_mm, clip_offset_mm), 0.0)
+
+    oy, ox = np.nonzero(oc)
+    if h_sub < w_sub:
+        order = np.lexsort((oy, ox))
+        oy, ox = oy[order], ox[order]
+    m = oy.size
+    py, px = oy + 1, ox + 1
+    diagonal = np.full(m, float(screening), dtype=np.float64)
+    rhs = np.zeros(m, dtype=np.float64)
+    for ny, nx in ((py - 1, px), (py + 1, px), (py, px - 1), (py, px + 1)):
+        diagonal += pad_oc[ny, nx]
+        rhs += pad_value[ny, nx]
+        diagonal += pad_usable[ny, nx]
+
+    if not np.any(usable):
+        correction = np.zeros(m, dtype=np.float64)
     else:
-        x = np.where(occluded, mean[None, :], x)
-    x -= mean[None, :]
-    rhs = x @ v
-    del x
-
-    latents = np.empty((t_frames, k), dtype=np.float64)
-    if alpha <= 0.0:
-        for t in range(t_frames):
-            idx = np.nonzero(occluded[t])[0]
-            if idx.size == 0:
-                latents[t] = rhs[t] / (1.0 + prior_diag)
-            else:
-                vm = v[idx]
-                latents[t] = np.linalg.solve(identity_prior - (1.0 - weights[t]) * (vm.T @ vm), rhs[t])
-    else:
-        q = np.diag(q_diag)
-        c_prime = np.empty((t_frames, k, k), dtype=np.float64)
-        d_prime = np.empty((t_frames, k), dtype=np.float64)
-        link_prev = np.ones(t_frames, dtype=bool)
-        link_prev[0] = False
-        if gap_breaks is not None:
-            link_prev &= ~gap_breaks
-        link_next = np.zeros(t_frames, dtype=bool)
-        link_next[:-1] = link_prev[1:]
-        for t in range(t_frames):
-            idx = np.nonzero(occluded[t])[0]
-            if idx.size > 0:
-                vm = v[idx]
-                a_t = identity_prior - (1.0 - weights[t]) * (vm.T @ vm)
-            else:
-                a_t = identity_prior.copy()
-            lp, ln = bool(link_prev[t]), bool(link_next[t])
-            d_t = a_t + (int(lp) + int(ln)) * q
-            b_t = rhs[t].copy()
-            if lp:
-                d_t = d_t + q_diag[:, None] * c_prime[t - 1]
-                b_t = b_t + q_diag * d_prime[t - 1]
-            if ln:
-                solution = np.linalg.solve(d_t, np.column_stack([-q, b_t]))
-                c_prime[t] = solution[:, :k]
-                d_prime[t] = solution[:, k]
-            else:
-                d_prime[t] = np.linalg.solve(d_t, b_t)
-        latents[t_frames - 1] = d_prime[t_frames - 1]
-        for t in range(t_frames - 2, -1, -1):
-            latents[t] = d_prime[t] - c_prime[t] @ latents[t + 1] if link_next[t] else d_prime[t]
-
-    surface = np.clip((mean[None, :] + latents @ v.T).reshape(t_frames, height, width), 0.0, float(cap_mm))
-    return surface.astype(np.float32), latents
+        index = np.full((h_sub + 2, w_sub + 2), -1, dtype=np.int64)
+        index[py, px] = np.arange(m)
+        right, down = index[py, px + 1], index[py + 1, px]
+        first = np.concatenate([np.flatnonzero(right >= 0), np.flatnonzero(down >= 0)])
+        second = np.concatenate([right[right >= 0], down[down >= 0]])
+        band = int((second - first).max()) if first.size else 0
+        correction = None
+        if band == 0:
+            correction = rhs / diagonal
+        elif band <= _MAX_BAND:
+            banded = np.zeros((band + 1, m), dtype=np.float64, order="F")
+            banded[0] = diagonal
+            banded[second - first, first] = -1.0
+            _, solution, info = dpbsv(banded, rhs, lower=1, overwrite_ab=1, overwrite_b=0)
+            if info == 0:
+                correction = solution
+        if correction is None:
+            ar = np.arange(m)
+            matrix = csr_matrix((np.concatenate([diagonal, -np.ones(2 * first.size)]),
+                                 (np.concatenate([ar, first, second]), np.concatenate([ar, second, first]))),
+                                shape=(m, m), dtype=np.float64)
+            correction = spsolve(matrix, rhs)
+    out[oy + y0, ox + x0] = np.clip(hg[oy, ox] + correction.astype(np.float32), 0.0, float(cap_mm))
 
 
 def poisson_stitch(heights: np.ndarray, guide: np.ndarray, body: np.ndarray, covered: np.ndarray, *,
@@ -269,46 +571,9 @@ def poisson_stitch(heights: np.ndarray, guide: np.ndarray, body: np.ndarray, cov
     occ = covered & body
     if not np.any(occ):
         return heights
-    ys, xs = np.nonzero(occ)
-    y0, y1 = max(0, int(ys.min()) - 2), min(heights.shape[0], int(ys.max()) + 3)
-    x0, x1 = max(0, int(xs.min()) - 2), min(heights.shape[1], int(xs.max()) + 3)
-    oc = occ[y0:y1, x0:x1]
-    hi = heights[y0:y1, x0:x1].astype(np.float32)
-    hg = guide[y0:y1, x0:x1].astype(np.float32)
-    clean = body[y0:y1, x0:x1] & ~oc
-    if not np.any(clean):
-        out = heights.copy()
-        out[occ] = guide[occ]
-        return out
-
-    oy, ox = np.nonzero(oc)
-    m = oy.size
-    h_sub, w_sub = oc.shape
-    index = np.full((h_sub, w_sub), -1, dtype=np.int64)
-    index[oy, ox] = np.arange(m)
-    diagonal = np.full(m, float(screening), dtype=np.float64)
-    rhs = np.zeros(m, dtype=np.float64)
-    rows, cols = [], []
-    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-        ny, nx = oy + dy, ox + dx
-        inside = (ny >= 0) & (ny < h_sub) & (nx >= 0) & (nx < w_sub)
-        nyc, nxc = np.where(inside, ny, 0), np.where(inside, nx, 0)
-        neighbour = inside & oc[nyc, nxc]
-        rows.append(np.nonzero(neighbour)[0])
-        cols.append(index[nyc[neighbour], nxc[neighbour]])
-        diagonal += neighbour
-        boundary = inside & ~oc[nyc, nxc] & clean[nyc, nxc]
-        offset = (hi[nyc, nxc] - hg[nyc, nxc]).astype(np.float64)
-        boundary &= ~(offset > rim_outlier_mm)
-        rhs += np.where(boundary, np.clip(offset, -clip_offset_mm, clip_offset_mm), 0.0)
-        diagonal += boundary
-    rows.append(np.arange(m))
-    cols.append(np.arange(m))
-    values = np.concatenate([-np.ones(m_k.size) for m_k in rows[:-1]] + [diagonal])
-    matrix = csr_matrix((values, (np.concatenate(rows), np.concatenate(cols))), shape=(m, m), dtype=np.float64)
-    correction = spsolve(matrix, rhs)
     out = heights.copy()
-    out[oy + y0, ox + x0] = np.clip(hg[oy, ox] + correction.astype(np.float32), 0.0, float(cap_mm))
+    _stitch_into(out, heights, guide, body, occ, clip_offset_mm=clip_offset_mm, screening=screening,
+                 rim_outlier_mm=rim_outlier_mm, cap_mm=cap_mm)
     return out
 
 
@@ -408,7 +673,7 @@ def fit_repair_model(stats: FrameStats, read: Callable[[np.ndarray], tuple[np.nd
     if len(clean) >= max(40, k + 10):
         pick = clean[np.linspace(0, len(clean) - 1, _MAX_POOL, dtype=np.int64)] if len(clean) > _MAX_POOL else clean
         pool = read(pick)[0]
-        basis = fit_basis(pool, min(k, max(8, len(pick) // 4)))
+        k_fit = min(k, max(8, len(pick) // 4))
     else:
         used_em = True
         body_px = np.asarray(stats.body_px).astype(np.float32)
@@ -424,23 +689,23 @@ def fit_repair_model(stats: FrameStats, read: Callable[[np.ndarray], tuple[np.nd
         n_observed = observed.sum(axis=0)
         mean0 = np.where(n_observed > 3.0, (heights * observed).sum(axis=0) / np.maximum(n_observed, 1.0), 0.0)
         pool = np.where(covered, mean0[None, :, :], heights)
-        k_em = min(k, max(8, len(pick) // 8))
+        k_fit = min(k, max(8, len(pick) // 8))
+        has_cover = covered.reshape(len(pick), -1).any(axis=1)
         for _ in range(2):
-            basis = fit_basis(pool, k_em)
-            surface, _ = solve_latents(heights, body, covered, basis, regularization=1.5, alpha=0.0)
-            pool = np.where(covered & body, surface, heights).astype(np.float32)
-        basis = fit_basis(pool, k_em)
+            solver = _LatentSolver(heights, fit_basis(pool, k_fit), regularization=1.5, alpha=0.0)
+            solver.cover_mask(covered)
+            surface = np.zeros(heights.shape, dtype=np.float32)
+            solver.reconstruct(solver.solve(), has_cover, surface)
+            pool = np.where(covered, surface, heights).astype(np.float32)
 
+    if len(pool) < _MIXTURE_MIN_POOL:
+        basis = fit_basis(pool, k_fit)
+        return RepairModel(enabled=True, constants=constants, n_clean=int(len(clean)), used_em_fallback=used_em,
+                           basis=basis, family_dims=min(_FAMILY_DIMS, basis.n_components))
+    basis, coords, fit_family = _fit_pool(pool, k_fit)
     model = RepairModel(enabled=True, constants=constants, n_clean=int(len(clean)), used_em_fallback=used_em,
                         basis=basis, family_dims=min(_FAMILY_DIMS, basis.n_components))
-    if len(pool) < _MIXTURE_MIN_POOL:
-        return model
     n = len(pool)
-    dims = model.family_dims
-    x = pool.reshape(n, -1).astype(np.float64)
-    x -= basis.mean[None, :]
-    coords = x @ basis.components[:, :dims]
-    del x
     n_families = min(_FAMILIES, max(2, n // 40))
     centres = _kmeans(coords, n_families)
     d2 = np.sum((coords[:, None, :] - centres[None, :, :]) ** 2, axis=-1)
@@ -450,7 +715,7 @@ def fit_repair_model(stats: FrameStats, read: Callable[[np.ndarray], tuple[np.nd
     for c in range(n_families):
         dist = np.sum((coords - centres[c][None, :]) ** 2, axis=1)
         nearest = np.argpartition(dist, n_neighbours - 1)[:n_neighbours]
-        model.families.append(fit_basis(pool[nearest], min(_LOCAL_COMPONENTS, n_neighbours - 4)))
+        model.families.append(fit_family(nearest, min(_LOCAL_COMPONENTS, n_neighbours - 4)))
     model.centres = centres
     return model
 
@@ -474,27 +739,25 @@ def _dilate3(mask: np.ndarray) -> np.ndarray:
     return cv2.dilate(mask.astype(np.uint8), _KERNEL_3) > 0
 
 
-def _grow_cable(residual: np.ndarray, body: np.ndarray, current: np.ndarray, seed_source: np.ndarray,
+def _grow_cable(residual: np.ndarray, body: np.ndarray, current: np.ndarray, seed: np.ndarray,
                 rim: np.ndarray | None, body_px: float) -> np.ndarray | None:
     """One frame's new cable pixels from the residual ``heights - surface`` (module docstring, step 2), or
-    None when there is no seed."""
-    seed = keep_components(seed_source & body)
+    None when there is no seed. ``seed`` holds the frame's seed cable blobs on the body."""
+    grow_seed = seed
     if rim is not None:
-        seed |= rim & ((residual > 0.55 * _RIDGE_MM) | (residual < -0.75 * _TRENCH_MM))
-    if not np.any(seed):
+        grow_seed = seed | (rim & ((residual > 0.55 * _RIDGE_MM) | (residual < -0.75 * _TRENCH_MM)))
+    if not np.any(grow_seed):
         return None
     candidates = body & ((residual > _RIDGE_MM) | (residual < -_TRENCH_MM))
-    grown = _grow(seed, seed | candidates) & body
+    grown = _grow(grow_seed, grow_seed | candidates) & body
     raised = grown & (residual > _RIDGE_MM)
     if np.any(raised):
         grown |= _dilate3(raised) & body & (residual > 0.45 * _RIDGE_MM)
     extra = grown & ~current
     if int(extra.sum()) > int(_GROW_CAP * body_px):
         strict = body & ((residual > 1.6 * _RIDGE_MM) | (residual < -1.5 * _TRENCH_MM))
-        seed = keep_components(seed_source & body)
-        if rim is not None:
-            seed |= rim & (residual > _RIDGE_MM)
-        extra = _grow(seed, seed | strict) & body & ~current
+        strict_seed = seed if rim is None else seed | (rim & (residual > _RIDGE_MM))
+        extra = _grow(strict_seed, strict_seed | strict) & body & ~current
     return extra
 
 
@@ -506,11 +769,9 @@ def repair_slab(heights: np.ndarray, prior_heights: np.ndarray, flags: np.ndarra
     Returns the float32 repaired heights and the bool cable mask the repair settled on.
     """
     body, cable, seed_source, exterior = decode_flags(flags)
-    if not model.enabled:
+    if not model.enabled or heights.shape[0] == 0:
         return heights.astype(np.float32, copy=True), cable.copy()
-    t_frames = heights.shape[0]
-    basis = model.basis
-    constants = model.constants
+    t_frames, height, width = heights.shape
     found = np.asarray(found) > 0
     current = cable & body
     body_px = body.sum(axis=(1, 2)).astype(np.float32)
@@ -521,44 +782,63 @@ def repair_slab(heights: np.ndarray, prior_heights: np.ndarray, flags: np.ndarra
             rim = exterior_touch(exterior[t], body[t])
             if np.any(rim):
                 rims[t] = rim
+    has_rim = np.array([rim is not None for rim in rims], dtype=bool)
+    has_cable = current.reshape(t_frames, -1).any(axis=1)
 
-    def solve() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    solver = _LatentSolver(heights, model.basis, gap_breaks=~found, prior=prior_heights)
+    solver.cover_mask(current)
+    surface = np.zeros((t_frames, height, width), dtype=np.float32)
+
+    def solve() -> tuple[np.ndarray, np.ndarray]:
         weights = _prior_weights(current, body_px)
-        surface, latents = solve_latents(heights, body, current, basis, gap_breaks=~found, prior=prior_heights,
-                                         prior_weight=weights)
-        return surface, latents, weights
+        latents = solver.solve(weights)
+        solver.reconstruct(latents, has_cable | has_rim, surface)
+        return latents, weights
 
-    surface, latents, weights = solve()
+    latents, weights = solve()
+    boxes: dict[int, tuple[int, int, int, int] | None] = {}
+    seeds: dict[int, np.ndarray] = {}
     for _ in range(_GROW_PASSES):
-        residual = heights - surface
         changed = False
-        for t in range(t_frames):
-            if not np.any(current[t]) and rims[t] is None:
+        for t in np.flatnonzero(has_cable | has_rim).tolist():
+            if t not in boxes:
+                x, y, w, h = cv2.boundingRect(body[t].astype(np.uint8))
+                boxes[t] = (y, y + h, x, x + w) if w > 0 else None
+            if boxes[t] is None:
                 continue
-            extra = _grow_cable(residual[t], body[t], current[t], seed_source[t], rims[t], body_px[t])
+            y0, y1, x0, x1 = boxes[t]
+            inside = body[t, y0:y1, x0:x1]
+            if t not in seeds:
+                seeds[t] = keep_components(seed_source[t, y0:y1, x0:x1] & inside)
+            covered = current[t, y0:y1, x0:x1]
+            extra = _grow_cable(heights[t, y0:y1, x0:x1] - surface[t, y0:y1, x0:x1], inside, covered, seeds[t],
+                                None if rims[t] is None else rims[t][y0:y1, x0:x1], body_px[t])
             if extra is not None and np.any(extra):
-                current[t] |= extra
+                covered |= extra
+                ey, ex = np.nonzero(extra)
+                solver.cover(t, (ey + y0) * width + (ex + x0))
+                has_cable[t] = True
                 changed = True
         if not changed:
             break
-        surface, latents, weights = solve()
+        latents, weights = solve()
 
-    guide = surface
-    if model.used_mixture and np.any(current):
-        guide = _mixture(heights, prior_heights, surface, latents, weights, current, body_px, found, model)
+    if model.used_mixture and np.any(has_cable):
+        _mixture(heights, prior_heights, surface, latents, weights, current, body, body_px, found, model)
 
     out = heights.astype(np.float32, copy=True)
-    for t in range(t_frames):
-        if np.any(current[t]):
-            out[t] = poisson_stitch(heights[t], guide[t], body[t], current[t],
-                                    clip_offset_mm=constants.clip_offset_mm)
+    for t in np.flatnonzero(has_cable).tolist():
+        _stitch_into(out[t], heights[t], surface[t], body[t], current[t],
+                     clip_offset_mm=model.constants.clip_offset_mm, screening=SCREENING,
+                     rim_outlier_mm=RIM_OUTLIER_MM, cap_mm=HEIGHT_CAP_MM)
     return out, current
 
 
 def _mixture(heights: np.ndarray, prior_heights: np.ndarray, surface: np.ndarray, latents: np.ndarray,
-             weights: np.ndarray, current: np.ndarray, body_px: np.ndarray, found: np.ndarray,
-             model: RepairModel) -> np.ndarray:
-    """The slab's guide surface: step 3's blend of the families' reconstructions with ``surface``."""
+             weights: np.ndarray, current: np.ndarray, body: np.ndarray, body_px: np.ndarray, found: np.ndarray,
+             model: RepairModel) -> None:
+    """Step 3's blend of the families' reconstructions with ``surface``, written into ``surface`` at the
+    pixels the stitch reads: each covered pixel and the body pixels beside it."""
     t_frames, height, width = heights.shape
     d = height * width
     coords = latents[:, :model.family_dims]
@@ -572,44 +852,65 @@ def _mixture(heights: np.ndarray, prior_heights: np.ndarray, surface: np.ndarray
                 resp[run] = gaussian_filter1d(resp[run], sigma=1.0, axis=0, mode="nearest")
     resp /= np.maximum(resp.sum(axis=1, keepdims=True), 1e-8)
 
-    priors = [family.prior_matrix() for family in model.families]
-    guide = surface.copy()
+    flat_heights = heights.reshape(t_frames, d)
+    flat_surface = surface.reshape(t_frames, d)
+    flat_prior = prior_heights.reshape(t_frames, d)
     occluded = current.reshape(t_frames, d)
-    for t in range(t_frames):
-        idx = np.nonzero(occluded[t])[0]
-        if idx.size == 0:
-            continue
+    frames = np.flatnonzero(occluded.any(axis=1))
+    plans = []
+    members: list[list[int]] = [[] for _ in model.families]
+    for i, t in enumerate(frames.tolist()):
+        idx = np.flatnonzero(occluded[t])
+        read = np.flatnonzero((cv2.dilate(current[t].astype(np.uint8), _CROSS_3) > 0) & body[t])
         fraction = float(idx.size) / max(float(body_px[t]), 1.0)
         w = resp[t]
         active = [int(c) for c in np.argsort(w)[::-1][:3] if w[c] > 0.04] or [int(np.argmax(w))]
         total = sum(float(w[c]) for c in active)
-        x_t = heights[t].reshape(d).astype(np.float64)
         if float(weights[t]) > 0.0:
             anchor_weight = float(weights[t])
-            anchor = prior_heights[t].reshape(d)[idx].astype(np.float64)
+            anchor = flat_prior[t, idx].astype(np.float64)
         elif fraction > 0.25:
             anchor_weight = min(0.20, 0.40 * (fraction - 0.25))
-            anchor = surface[t].reshape(d)[idx].astype(np.float64)
+            anchor = flat_surface[t, idx].astype(np.float64)
         else:
             anchor_weight, anchor = 0.0, None
-        blend = np.zeros(d, dtype=np.float64)
+        plans.append((t, idx, read, fraction, [(c, float(w[c]) / total) for c in active], anchor_weight, anchor))
         for c in active:
-            family = model.families[c]
-            mean, v = family.mean, family.components
-            vm = v[idx]
-            x_z = x_t.copy()
+            members[c].append(i)
+
+    solved: dict[tuple[int, int], np.ndarray] = {}
+    for c, family in enumerate(model.families):
+        if not members[c]:
+            continue
+        columns = family.active_pixels()
+        rows = frames[members[c]]
+        rhs = ((flat_heights[np.ix_(rows, columns)].astype(np.float64) - family.mean[columns][None, :])
+               @ family.components[columns])
+        prior = family.prior_matrix()
+        systems = np.empty((len(members[c]), family.n_components, family.n_components), dtype=np.float64)
+        for j, i in enumerate(members[c]):
+            t, idx, _, _, _, anchor_weight, anchor = plans[i]
+            vm = family.components[idx]
+            mean = family.mean[idx]
+            observed = flat_heights[t, idx].astype(np.float64) - mean
             if anchor_weight > 0.0 and anchor is not None:
-                x_z[idx] = mean[idx] + anchor_weight * (anchor - mean[idx])
-                a_c = priors[c] - (1.0 - anchor_weight) * (vm.T @ vm)
+                rhs[j] -= (observed - anchor_weight * (anchor - mean)) @ vm
+                systems[j] = prior - (1.0 - anchor_weight) * (vm.T @ vm)
             else:
-                x_z[idx] = mean[idx]
-                a_c = priors[c] - (vm.T @ vm)
-            z = np.linalg.solve(a_c, (x_z - mean) @ v)
-            blend += (float(w[c]) / total) * (mean + v @ z)
+                rhs[j] -= observed @ vm
+                systems[j] = prior - (vm.T @ vm)
+        z = np.linalg.solve(systems, rhs[:, :, None])[:, :, 0]
+        for j, i in enumerate(members[c]):
+            solved[(i, c)] = z[j]
+
+    for i, (t, idx, read, fraction, shares, _, _) in enumerate(plans):
+        blend = np.zeros(read.size, dtype=np.float64)
+        for c, share in shares:
+            family = model.families[c]
+            blend += share * (family.mean[read] + family.components[read] @ solved[(i, c)])
         local_weight = 0.80 if fraction <= 0.50 else max(0.50, 0.80 - 0.60 * (fraction - 0.50))
-        guide[t] = np.clip(local_weight * blend.reshape(height, width) + (1.0 - local_weight) * surface[t], 0.0,
-                           HEIGHT_CAP_MM).astype(np.float32)
-    return guide
+        flat_surface[t, read] = np.clip(local_weight * blend + (1.0 - local_weight) * flat_surface[t, read], 0.0,
+                                        HEIGHT_CAP_MM).astype(np.float32)
 
 
 def slabs(n_frames: int, size: int = SLAB_FRAMES, halo: int = SLAB_HALO) -> Iterator[tuple[int, int, int, int]]:

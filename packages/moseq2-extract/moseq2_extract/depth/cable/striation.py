@@ -26,6 +26,23 @@ width. At 2.0 mm per pixel they are 5, 7, 3, 5 (sigma 1) and 7 for an adult mous
 
 ``clean_striation_slab`` cleans the frames of one slab from the slab and up to ``HALO`` (2) frames on
 each side, which gives exactly what cleaning the whole recording at once gives.
+
+**Where the work is done.** Every step reads a pixel's neighbourhood no wider than the kernels, and the
+residual, the shared body and the stubs are 0 off the body, so the cleaner gives every pixel the value
+it would give it over the whole crop while computing only:
+
+- ``med5`` inside the box around every pixel that is nonzero in some frame it reads (the median is 0
+  elsewhere), as the median of five values by minima and maxima (``_median_of_five``), which picks the
+  same value as sorting them;
+- each frame's steps 2 to 5 inside the box around its body widened by ``Kernels.reach`` pixels, the
+  farthest any step reaches from a body pixel through the kernels' supports (two top-hat radii; two stub
+  radii and a dilation radius), so that no pixel a body pixel's result reads meets the box's edge; off
+  the box the frame is 0 wherever step 4 rewrites it. Step 4's blur alone runs over the whole crop, on
+  the frames where something was found, since OpenCV's blur rounds a pixel's sum differently with its
+  place along the row;
+- the top-hats only when the residual's range in the box reaches the threshold (both top-hats of an
+  image are at most its largest value less its smallest), and the stub opening only when some body
+  pixel is not body in ``med5``.
 """
 
 from __future__ import annotations
@@ -44,6 +61,8 @@ HALO = 2
 THRESHOLD_MM = 5.0
 _BLEND_GAIN = 1.5
 _MEDIAN_CHUNK = 256
+#: How far below the threshold the residual's range may be rounded and the top-hats still be skipped.
+_RANGE_SLACK_MM = 1e-5
 
 
 def _odd(n: int) -> int:
@@ -61,6 +80,14 @@ class Kernels:
     sigma: float
     stub: int
 
+    @property
+    def reach(self) -> int:
+        """The farthest, in pixels, any step's result at a body pixel reads (module docstring, where the work is
+        done): the top-hat's opening and closing, the erosions, the blur's half-width, and the stub opening
+        followed by its dilation."""
+        return max(2 * (self.tophat // 2), self.erode // 2, self.dilate // 2, self.blur // 2,
+                   2 * (self.stub // 2) + self.dilate // 2)
+
 
 def kernels(pixel_mm: float, width_mm: float) -> Kernels:
     """The kernels for a crop of ``pixel_mm`` mm pixels and an animal of median width ``width_mm``."""
@@ -70,16 +97,47 @@ def kernels(pixel_mm: float, width_mm: float) -> Kernels:
                    stub=min(max(_odd(round(0.5 * float(width_mm) / px)), 5), 11))
 
 
+def _median_of_five(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray, e: np.ndarray) -> np.ndarray:
+    """The elementwise median of five arrays: ``max(min(a, b), min(c, d))`` and ``min(max(a, b), max(c, d))``
+    are the middle two of the first four, and the median of the five is the median of those two and ``e``."""
+    low = np.maximum(np.minimum(a, b), np.minimum(c, d))
+    high = np.minimum(np.maximum(a, b), np.maximum(c, d))
+    return np.minimum(np.maximum(np.minimum(low, high), e), np.maximum(low, high))
+
+
+def _nonzero_box(frames: np.ndarray) -> tuple[int, int, int, int] | None:
+    """``(y0, y1, x0, x1)`` around every pixel that is nonzero in some frame, or None when none is."""
+    anywhere = np.any(frames != 0, axis=0)
+    rows = np.flatnonzero(np.any(anywhere, axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(np.any(anywhere, axis=0))
+    return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+
+
+def _median5(frames: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """float32 ``(hi - lo, H, W)``: ``med5`` of the frames ``[lo, hi)`` of ``frames``, its first and last frames
+    repeated past its ends (module docstring, step 1)."""
+    t_frames, height, width = frames.shape
+    out = np.zeros((hi - lo, height, width), dtype=np.float32)
+    if hi <= lo:
+        return out
+    first, last = max(lo - 2, 0), min(hi + 2, t_frames)
+    box = _nonzero_box(frames[first:last])
+    if box is None:
+        return out
+    y0, y1, x0, x1 = box
+    order = np.clip(np.arange(lo - 2, hi + 2), 0, t_frames - 1) - first
+    padded = frames[first:last, y0:y1, x0:x1].astype(np.float32, copy=False)[order]
+    for t0 in range(0, hi - lo, _MEDIAN_CHUNK):
+        t1 = min(hi - lo, t0 + _MEDIAN_CHUNK)
+        out[t0:t1, y0:y1, x0:x1] = _median_of_five(*(padded[t0 + k:t1 + k] for k in range(5)))
+    return out
+
+
 def temporal_median5(frames: np.ndarray) -> np.ndarray:
     """float32: each pixel's median over five frames, the ends repeated (module docstring, step 1)."""
-    t_frames = frames.shape[0]
-    padded = np.pad(frames, ((2, 2), (0, 0), (0, 0)), mode="edge")
-    out = np.empty(frames.shape, dtype=np.float32)
-    for t0 in range(0, t_frames, _MEDIAN_CHUNK):
-        t1 = min(t_frames, t0 + _MEDIAN_CHUNK)
-        stack = np.stack([padded[t0 + k:t1 + k] for k in range(5)], axis=0)
-        out[t0:t1] = np.partition(stack, 2, axis=0)[2]
-    return out
+    return _median5(frames, 0, frames.shape[0])
 
 
 def _ellipse(size: int) -> np.ndarray:
@@ -87,44 +145,56 @@ def _ellipse(size: int) -> np.ndarray:
 
 
 def _clean(frames: np.ndarray, masks: np.ndarray, median: np.ndarray, k: Kernels, threshold_mm: float,
-           trim_stubs: bool, frames_to_clean: range) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+           trim_stubs: bool, lo: int, hi: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Steps 2 to 5 for the frames ``[lo, hi)`` of ``frames``, whose ``med5`` is ``median`` (one per frame cleaned),
+    each inside its body's box widened by ``k.reach`` (module docstring, where the work is done)."""
     erode_k, tophat_k, dilate_k, stub_k = _ellipse(k.erode), _ellipse(k.tophat), _ellipse(k.dilate), _ellipse(k.stub)
-    n = len(frames_to_clean)
-    shape = frames.shape[1:]
-    out = np.empty((n, *shape), dtype=np.float32)
-    detected = np.zeros((n, *shape), dtype=bool)
-    stubs = np.zeros((n, *shape), dtype=bool)
-    for j, i in enumerate(frames_to_clean):
-        frame = frames[i].astype(np.float32, copy=False)
-        out[j] = frame
-        mask = masks[i]
-        if not np.any(mask):
+    reach = k.reach
+    n = hi - lo
+    height, width = frames.shape[1:]
+    out = np.array(frames[lo:hi], dtype=np.float32, copy=True)
+    detected = np.zeros((n, height, width), dtype=bool)
+    stubs = np.zeros((n, height, width), dtype=bool)
+    floor = float(threshold_mm) - _RANGE_SLACK_MM
+    for j in range(n):
+        whole_mask = masks[lo + j]
+        rows = np.flatnonzero(np.any(whole_mask, axis=1))
+        if rows.size == 0:
             continue
-        shared = mask & (median[i] > 0.5)
+        cols = np.flatnonzero(np.any(whole_mask, axis=0))
+        y0, y1 = max(0, int(rows[0]) - reach), min(height, int(rows[-1]) + 1 + reach)
+        x0, x1 = max(0, int(cols[0]) - reach), min(width, int(cols[-1]) + 1 + reach)
+        mask = whole_mask[y0:y1, x0:x1]
+        frame = out[j, y0:y1, x0:x1].copy()
+        med = median[j, y0:y1, x0:x1]
+        shared = mask & (med > 0.5)
         shared_u8 = shared.astype(np.uint8)
         inner = cv2.erode(shared_u8, erode_k) > 0
         if np.any(inner):
-            residual = np.where(shared, frame - median[i], 0.0).astype(np.float32)
-            score = np.maximum(cv2.morphologyEx(residual, cv2.MORPH_TOPHAT, tophat_k),
-                               cv2.morphologyEx(residual, cv2.MORPH_BLACKHAT, tophat_k))
-            found = (score >= threshold_mm) & inner
-            if np.any(found):
-                detected[j] = found
-                domain = cv2.erode(shared_u8, dilate_k) > 0
-                spread = (cv2.dilate(found.astype(np.uint8), dilate_k) > 0) & domain
-                alpha = np.clip(cv2.GaussianBlur(spread.astype(np.float32), (k.blur, k.blur), k.sigma) * _BLEND_GAIN,
-                                0.0, 1.0)
-                alpha = np.where(shared, alpha, 0.0)
-                out[j] = np.where(mask, (1.0 - alpha) * frame + alpha * median[i], 0.0).astype(np.float32)
+            residual = np.where(shared, frame - med, 0.0).astype(np.float32)
+            if float(residual.max()) - float(residual.min()) >= floor:
+                score = np.maximum(cv2.morphologyEx(residual, cv2.MORPH_TOPHAT, tophat_k),
+                                   cv2.morphologyEx(residual, cv2.MORPH_BLACKHAT, tophat_k))
+                found = (score >= threshold_mm) & inner
+                if np.any(found):
+                    detected[j, y0:y1, x0:x1] = found
+                    domain = cv2.erode(shared_u8, dilate_k) > 0
+                    spread = np.zeros((height, width), dtype=np.float32)
+                    spread[y0:y1, x0:x1] = (cv2.dilate(found.astype(np.uint8), dilate_k) > 0) & domain
+                    blurred = cv2.GaussianBlur(spread, (k.blur, k.blur), k.sigma)[y0:y1, x0:x1]
+                    alpha = np.where(shared, np.clip(blurred * _BLEND_GAIN, 0.0, 1.0), 0.0)
+                    out[j] = 0.0
+                    out[j, y0:y1, x0:x1] = np.where(mask, (1.0 - alpha) * frame + alpha * med, 0.0).astype(np.float32)
         if trim_stubs:
-            mask_u8 = mask.astype(np.uint8)
-            opened = cv2.morphologyEx(mask_u8, cv2.MORPH_OPEN, stub_k) > 0
-            core = (cv2.dilate(opened.astype(np.uint8), dilate_k) > 0) & mask
-            stub = mask & ~core & (median[i] < 0.5)
-            if np.any(stub):
-                out[j][stub] = 0.0
-                stubs[j] = stub
-                detected[j] |= stub
+            loose = mask & (med < 0.5)
+            if np.any(loose):
+                opened = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, stub_k) > 0
+                core = (cv2.dilate(opened.astype(np.uint8), dilate_k) > 0) & mask
+                stub = loose & ~core
+                if np.any(stub):
+                    out[j, y0:y1, x0:x1][stub] = 0.0
+                    stubs[j, y0:y1, x0:x1] = stub
+                    detected[j, y0:y1, x0:x1] |= stub
     return out, detected, stubs
 
 
@@ -132,8 +202,8 @@ def clean_striation(frames: np.ndarray, masks: np.ndarray, k: Kernels, *, thresh
                     trim_stubs: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(cleaned, detected, stubs)`` for float32 ``(T, C, C)`` ``frames`` and their bool ``masks``: the
     cleaned float32 frames, the pixels cleaned and the stub pixels set to 0 (module docstring)."""
-    median = temporal_median5(frames)
-    return _clean(frames, masks, median, k, threshold_mm, trim_stubs, range(frames.shape[0]))
+    return clean_striation_slab(frames, masks, 0, frames.shape[0], k, threshold_mm=threshold_mm,
+                                trim_stubs=trim_stubs)
 
 
 def clean_striation_slab(frames: np.ndarray, masks: np.ndarray, lo: int, hi: int, k: Kernels, *,
@@ -141,5 +211,6 @@ def clean_striation_slab(frames: np.ndarray, masks: np.ndarray, lo: int, hi: int
                          trim_stubs: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``clean_striation`` of the frames ``[lo, hi)`` of ``frames``, which holds them and up to ``HALO``
     frames on each side (all there are at the recording's ends)."""
-    median = temporal_median5(frames)
-    return _clean(frames, masks, median, k, threshold_mm, trim_stubs, range(lo, hi))
+    masks = np.asarray(masks, dtype=bool)
+    median = _median5(frames, lo, hi)
+    return _clean(frames, masks, median, k, threshold_mm, trim_stubs, lo, hi)

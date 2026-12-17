@@ -3,6 +3,11 @@
 Every session is 30 crops of an oval body with a dome of heights, the same in every frame, on 2 mm
 pixels, so a frame's five-frame median is the body as it was. A seam is a one-pixel ridge or trench
 across one frame; a stub is a thin finger of cable on the body's edge in one frame.
+
+The cleaner computes each frame inside a box around its body; ``cable_previous_forms.clean_striation_slab``
+computes every frame over the whole crop. A busier session checks the two agree to the bit: a body that
+drifts to the crop's edges and breathes, with noise, one-frame seams and fingers, heights off the body, and
+frames with no body.
 """
 
 from __future__ import annotations
@@ -10,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import cable_previous_forms as previous
 from moseq2_extract.depth.cable.striation import (HALO, Kernels, clean_striation, clean_striation_slab, kernels,
                                                   temporal_median5)
 
@@ -142,3 +148,59 @@ def test_the_threshold_is_five_mm_whatever_the_pixel(pixel_mm):
     frames[15][seam] += 2.0
     _, detected, _ = clean_striation(frames, masks, kernels(pixel_mm, 28.0))
     assert detected[15].any()
+
+
+def _busy_session(n=48, seed=5):
+    """``(frames, masks)``: the busier session (module docstring)."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+    frames = np.zeros((n, SIZE, SIZE), np.float32)
+    masks = np.zeros((n, SIZE, SIZE), bool)
+    for t in range(n):
+        cx, cy = 40.0 + 33.0 * np.sin(t / 9.0), 40.0 + 31.0 * np.cos(t / 13.0)
+        rx, ry = 14.0 + 3.0 * np.sin(t / 4.0), 8.0 + 2.0 * np.cos(t / 5.0)
+        r2 = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2
+        body = r2 <= 1.0
+        noise = rng.normal(0.0, 1.5, (SIZE, SIZE))
+        frames[t] = np.where(body, 6.0 + 30.0 * np.sqrt(np.maximum(0.0, 1.0 - r2)) + noise, 0.0)
+        masks[t] = body
+        if rng.random() < 0.35:
+            seam = body & (np.abs(xx - np.round(cx + rng.uniform(-6.0, 6.0))) < 0.5)
+            frames[t][seam] += float(rng.choice([-12.0, 12.0]))
+        if rng.random() < 0.3:
+            row = int(np.clip(np.round(cy), 1, SIZE - 2))
+            finger = (np.abs(yy - row) <= 0.5) & (xx >= cx + rx - 3.0) & (xx <= cx + rx + 9.0)
+            masks[t] |= finger
+            frames[t][finger] = 20.0
+        if rng.random() < 0.25:
+            stray = ~masks[t] & (rng.random((SIZE, SIZE)) < 0.02)
+            frames[t][stray] = rng.uniform(1.0, 30.0, int(stray.sum())).astype(np.float32)
+    for t in rng.choice(n, 3, replace=False):
+        masks[t] = False
+        frames[t] = 0.0 if t % 2 else frames[t]
+    return frames, masks
+
+
+def test_the_temporal_median_is_the_middle_of_the_five_values():
+    frames, _ = _busy_session()
+    np.testing.assert_array_equal(temporal_median5(frames), previous.temporal_median5(frames))
+    signed = np.random.default_rng(3).normal(0.0, 10.0, (9, 7, 5)).astype(np.float32)
+    signed[:, 0] = 0.0
+    signed[4, 3] = -0.0
+    np.testing.assert_array_equal(temporal_median5(signed), previous.temporal_median5(signed))
+
+
+@pytest.mark.parametrize("trim_stubs", [True, False], ids=["stubs-trimmed", "stubs-kept"])
+@pytest.mark.parametrize("pixel_mm, width_mm", [(2.0, 28.0), (2.0, 12.0), (2.0, 36.0), (2.0, 60.0), (4.5, 63.0)],
+                         ids=["stub-7", "stub-5", "stub-9", "stub-11", "pixel-4.5mm"])
+def test_the_cleaner_gives_what_cleaning_the_whole_crop_gives(pixel_mm, width_mm, trim_stubs):
+    frames, masks = _busy_session()
+    k = kernels(pixel_mm, width_mm)
+    n = len(frames)
+    for h0, h1, lo, hi in ((0, n, 0, n), (0, 14, 0, 12), (10, 31, 2, 19), (n - 13, n, 2, 13)):
+        got = clean_striation_slab(frames[h0:h1], masks[h0:h1], lo, hi, k, trim_stubs=trim_stubs)
+        want = previous.clean_striation_slab(frames[h0:h1], masks[h0:h1], lo, hi, k, trim_stubs=trim_stubs)
+        for a, b, name in zip(got, want, ("cleaned", "detected", "stubs")):
+            np.testing.assert_array_equal(a, b, err_msg=f"{name}, frames {h0 + lo}-{h0 + hi}")
+    cleaned, detected, stubs = clean_striation(frames, masks, k, trim_stubs=trim_stubs)
+    assert detected.any() and (stubs.any() == trim_stubs)
