@@ -3,9 +3,11 @@
 ``step_status(project, step)`` is a step's ``StepStatus``: ``none`` (not run
 yet), ``current`` (up to date), ``stale`` (out of date, and why), ``blocked``
 (waiting: nothing to run on yet) or ``running`` (a run of it in progress). The
-steps are the nine of the pipeline notebook, keyed as their GUIs name themselves
-(``STEPS``). ``project_status(project)`` is every step's, in the notebook's
-order, as ``moseq2 show-status`` prints them (W57).
+steps are those of the pipeline notebook that save something, keyed as their
+GUIs name themselves (``STEPS``): every one of its ten but the Extraction
+preview, which changes nothing. ``project_status(project)`` is every step's, in
+the notebook's order, as ``moseq2 show-status`` prints them (W57), each with the
+number the notebook's header gives it (``step_number``).
 
 Whether a step's output is up to date is judged in one place,
 ``moseq2_common.up_to_date``, for Extract, Extraction diagnostics, Train PCA,
@@ -33,7 +35,13 @@ from moseq2_common.errors import INLINE_UP_TO, in_sentence, with_list
 from moseq2_common.project import Project, StepStatus, check_not_old
 from moseq2_common.up_to_date import NOT_RUN, STEPS, one_walk, step_status as judged_status
 
-__all__ = ["STEPS", "analysis_status", "gui_labels", "project_status", "step_status"]
+__all__ = ["NOTEBOOK_STEPS", "STEPS", "analysis_status", "gui_labels", "project_status", "step_number",
+           "step_status"]
+
+#: The pipeline notebook's steps, in its order, as its headers number them ("Extraction, step 3 of 10"): every step
+#: of ``STEPS``, and the Extraction preview as step 2.
+NOTEBOOK_STEPS = ("setup", "extraction-preview", "extract", "check-extractions", "train-pca",
+                  "scores-and-changepoints", "fit-model", "name-syllables", "assign-groups", "analyze")
 
 #: W57: Setup's line ("Kinect v2 (detected), no cable; 20 recordings included, none left out.").
 SETUP = "{camera}, {animals}; {included} included, {left_out} left out."
@@ -45,6 +53,11 @@ GROUPS_DEFAULT = "every recording is in group default."
 GROUPS = "{n} in {k} ({counts})."
 GROUPS_LISTED = "{n} in the {k} groups listed below."
 GROUPS_NONE = "No recordings to put in groups."
+
+
+def step_number(step: str) -> int:
+    """The number the pipeline notebook's header gives ``step`` (a key of ``STEPS``)."""
+    return NOTEBOOK_STEPS.index(step) + 1
 
 
 def _plural(n: int, one: str, many: str) -> str:

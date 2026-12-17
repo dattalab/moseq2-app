@@ -17,7 +17,10 @@ synthetic walk (``depth_scenes.tracking_frames``) covers them: holes filled from
 frames and from around, a still patch the start must pass over, a tall object beside the animal, a
 dropped frame, a leap beyond the gate, a 0.8 s gap and frames with no animal.
 
-The tests skip when the saved arrays or the recordings are not on this machine.
+The saved arrays were made under OpenCV 5.1, whose linear warp every grid and crop passes through
+(``research_arrays``): under another OpenCV the comparisons skip, and
+``test_the_research_arrays_were_made_under_this_opencv`` fails saying which two versions differ. The tests
+skip when the saved arrays or the recordings are not on this machine.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import numpy as np
 import pytest
 
 import depth_scenes
+import research_arrays
 from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth import models
@@ -44,7 +48,7 @@ from moseq2_extract.depth.track import AnimalTracker, with_neighbours
 from moseq2_extract.depth.types import Probe
 
 REFERENCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
-                 "2026-12-16_extraction_integration/v5-depth-segment")
+                 "2026-12-16_extraction_integration/v5-fix-extract-steps/v5-depth-segment")
 REAL = ("saline_avi", "good_session_dat")
 TRACKED = REAL + ("synthetic_tracking",)
 
@@ -61,11 +65,23 @@ def sha(array) -> str:
     return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
-def _load(name):
+def _load(name, *, any_opencv=False):
     path = REFERENCE / f"{name}.npz"
     if not path.is_file():
         pytest.skip(f"the research reference {path} is not on this machine")
-    return np.load(path, allow_pickle=False)
+    saved = np.load(path, allow_pickle=False)
+    if not any_opencv and (reason := research_arrays.mismatch(saved, path)):
+        pytest.skip(reason)
+    return saved
+
+
+@pytest.mark.parametrize("name", TRACKED)
+def test_the_research_arrays_were_made_under_this_opencv(name):
+    saved = _load(name, any_opencv=True)
+    reason = research_arrays.mismatch(saved, REFERENCE / f"{name}.npz")
+    assert reason is None, f"{reason} To fix it: " + research_arrays.REMAKE.format(
+        script="scripts/2026-12-16_extraction_integration/v5-depth-segment/make_segment_reference.py (through "
+               "segment_reference_here.py beside reference_here.py)")
 
 
 def _same(found, expected):

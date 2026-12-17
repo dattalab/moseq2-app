@@ -16,7 +16,9 @@ project except the startup probes ``open_previewer`` measures and caches, as Ext
   over the included recordings' cached probes.
 - ``still_images(previewer)``: the still, as two PNGs: the background with the arena outlined, and the floor's
   flatness (the background's height above the fitted floor plane, ``FLATNESS_MM`` either side of 0 at the ends
-  of its colours), with the numbers its legend reads out.
+  of its colours), with the numbers its legend reads out. The floor within ``FLATNESS_WALL_MM`` of the wall,
+  where an arena's floor curves up into its wall, is drawn grey and left out of those numbers, so they and the
+  colours are the open floor's, where a tilt or a warp shows.
 - ``clip_movies(clip)``: the three clips of a ``PreviewClip`` as H.264 MP4s in 4:2:0 with their index first and
   an even width and height, so a browser plays them: the full-frame view, the crop cut around the animal before
   it is turned, and the final crop, the crops enlarged ``CROP_ENLARGED`` times in the extraction movie's colours.
@@ -37,7 +39,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.project import Project
 from moseq2_common.report import Reporter, reporting
 
-__all__ = ["CROP_ENLARGED", "FLATNESS_MM", "PREVIEW_THREADS", "RecordingNotFound", "clip_movies", "clip_traces",
+__all__ = ["CROP_ENLARGED", "FLATNESS_MM", "FLATNESS_WALL_MM", "PREVIEW_THREADS", "RecordingNotFound", "clip_movies", "clip_traces",
            "open_previewer", "plain_point", "preview_recordings", "project_facts", "recording_facts", "scale_class",
            "still_images"]
 
@@ -47,6 +49,11 @@ PREVIEW_THREADS = 4
 CROP_ENLARGED = 3
 #: The heights above and below the floor plane the flatness map's colours end at, in mm.
 FLATNESS_MM = 10.0
+#: How far from the wall the flatness map leaves the floor out, in mm: an arena's floor curves up into its wall,
+#: rising about 24 mm within 25 mm of it, which is the arena's shape rather than a tilt.
+FLATNESS_WALL_MM = 35.0
+#: The colour of the floor the flatness map leaves out.
+_FLATNESS_LEFT_OUT = (150, 150, 150, 255)
 #: The background still's outlines: the arena the extraction found, and the patch where an animal was burnt into
 #: the background. Its pixels that hold no depth take the full-frame view's colour (``OVERLAY_NO_DEPTH``).
 _ARENA_OUTLINE = (0, 141, 152)
@@ -79,10 +86,11 @@ def _tethered(project: Project) -> bool:
 
 def open_previewer(project: Project, key: str, *, threads: int | None = None, reporter: Reporter | None = None):
     """The included recording ``key`` opened for the preview (module docstring). Raises ``RecordingNotFound`` when
-    ``key`` is not an included recording whose file is there, and what the extraction raises before its first
-    pass: the timestamps' refusal, the cabled track's refusal of a rat-sized animal."""
+    ``key`` is not an included recording whose file is there; the error its startup probe failed with, when it
+    did (``moseq2_extract.project.probe_failure``), without measuring it again; and what the extraction raises
+    before its first pass: the timestamps' refusal, the cabled track's refusal of a rat-sized animal."""
     from moseq2_extract.depth.run import Previewer
-    from moseq2_extract.project import measure_probes, project_crop
+    from moseq2_extract.project import measure_probes, probe_failure, project_crop
 
     threads = _threads(threads)
     with reporting(reporter):
@@ -92,6 +100,8 @@ def open_previewer(project: Project, key: str, *, threads: int | None = None, re
                 f"{key} is not one of the recordings this project includes, so it can't be previewed.",
                 fix="pick a recording from the list, or include it again in Setup and open the preview again.")
         probes = measure_probes(project, threads=threads)
+        if key not in probes and (failed := probe_failure(project, recordings[key])) is not None:
+            raise failed
         crop = project_crop(project, probes)
         return Previewer(recordings[key], tethered=_tethered(project), probe=probes.get(key),
                          pixel_size_mm=crop.pixel_size_mm if crop else None,
@@ -164,9 +174,9 @@ def _outline(image: np.ndarray, mask: np.ndarray, colour, scale: int, thickness:
 
 def still_images(previewer) -> dict:
     """The preview's still of the recording ``previewer`` opened (module docstring): ``background`` and ``flatness``
-    as PNG bytes, and ``legend``: ``flatness_mm`` (where the colours end), ``typical_mm`` (the middle of the
-    floor's distance from flat, the median of its absolute height) and ``within_5mm`` (the share of the arena
-    within 5 mm of flat)."""
+    as PNG bytes, and ``legend``: ``flatness_mm`` (where the colours end), ``wall_mm`` (how far from the wall the
+    floor is left out, grey), ``typical_mm`` (the middle of the open floor's distance from flat, the median of its
+    absolute height) and ``within_5mm`` (the share of the open floor within 5 mm of flat)."""
     import matplotlib
 
     from moseq2_extract.depth.run import OVERLAY_NO_DEPTH, OVERLAY_SIDE, _arena_box
@@ -189,14 +199,16 @@ def still_images(previewer) -> dict:
     y0, x0, y1, x1 = _arena_box(arena)
     flat = np.asarray(still["floor_flatness_mm"], np.float32)[y0:y1, x0:x1]
     inside = np.isfinite(flat)
+    open_floor = inside & (np.asarray(still["dist_to_wall_mm"], np.float32)[y0:y1, x0:x1] >= FLATNESS_WALL_MM)
     colours = matplotlib.colormaps["RdBu_r"]
     shares = np.clip((np.nan_to_num(flat) + FLATNESS_MM) / (2 * FLATNESS_MM), 0, 1)
     rgba = (colours(shares) * 255).astype(np.uint8)
+    rgba[inside & ~open_floor] = _FLATNESS_LEFT_OUT
     rgba[~inside, 3] = 0
     big = max(1, int(round(OVERLAY_SIDE / max(y1 - y0, x1 - x0, 1))))
     rgba = np.ascontiguousarray(np.repeat(np.repeat(rgba, big, axis=0), big, axis=1))
-    heights = np.abs(flat[inside])
-    legend = {"flatness_mm": FLATNESS_MM,
+    heights = np.abs(flat[open_floor])
+    legend = {"flatness_mm": FLATNESS_MM, "wall_mm": FLATNESS_WALL_MM,
               "typical_mm": float(np.median(heights)) if heights.size else None,
               "within_5mm": float(np.mean(heights <= 5.0)) if heights.size else None}
     return {"background": _png(image), "flatness": _png(rgba), "legend": legend}

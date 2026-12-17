@@ -7,12 +7,7 @@ answer from any of these is not a wrong frame, it is a wrong recording.
 
 from __future__ import annotations
 
-import pytest
-from moseq2_extract.io.video import (
-    get_stream_names,
-    get_video_info,
-    load_timestamps_from_movie,
-)
+from moseq2_extract.io.video import get_stream_names, get_video_info
 
 
 def test_stream_names_map_titles_to_indices(azure_mkv):
@@ -44,10 +39,3 @@ def test_video_info_reports_no_frame_count_for_mkv(azure_mkv):
     report success.
     """
     assert get_video_info(str(azure_mkv / "depth.mkv"))["nframes"] is None
-
-
-def test_timestamps_are_one_per_frame(azure_mkv):
-    ts = load_timestamps_from_movie(str(azure_mkv / "depth.mkv"))
-    assert len(ts) == 60
-    assert ts[0] == 0.0
-    assert ts[1] == pytest.approx(1 / 30, abs=1e-3)

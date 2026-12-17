@@ -4,8 +4,9 @@ The file layer (``moseq2_<package>.steps``) takes its inputs, outputs and
 settings explicitly. A step run on recordings that sit inside a project folder
 must still behave as if no project were there. ``trap_project`` writes the two
 files a project holds, each with values that would change an output if a step
-read them: a ``config.yaml`` whose ``extract`` section extracts other frames
-and whose ``pca`` section gives other filters, and a ``moseq2-project.yaml``
+read them: a ``config.yaml`` whose ``tethered`` picks the cabled track, whose
+``extract`` section extracts other frames and whose ``pca`` section gives other
+filters, and a ``moseq2-project.yaml``
 listing sessions under the uuid ``"trap-uuid"`` with folders of their own. A
 step that used either would write into a listed folder, carry the trap's uuid,
 or record the trap's settings; one that wrote to them changes their bytes
@@ -62,7 +63,7 @@ def trap_project(folder: Path, *, extract: Mapping = TRAP_EXTRACT, sessions: Map
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     trap = Trap(folder=folder, written={})
-    write_yaml({"tethered": False, "extract": dict(extract), "pca": dict(TRAP_PCA),
+    write_yaml({"tethered": True, "extract": dict(extract), "pca": dict(TRAP_PCA),
                 "exclude": list(exclude)}, str(trap.config_file))
     write_yaml({
         "sessions": {str(key): {"recording": str(key), "folder": str(where), "uuid": TRAP_UUID}

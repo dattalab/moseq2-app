@@ -79,7 +79,7 @@ def _fetch_bundle(name):
 
 
 def fetch_raw_sessions():
-    """The four cut-down depth recordings, plus the flip classifier."""
+    """The four cut-down depth recordings."""
     return _fetch_bundle(RAW_SESSIONS)
 
 

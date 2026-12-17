@@ -14,7 +14,10 @@ research code is never imported here. Compared:
 
 Stage 1 is the package's own, built from the recording's background samples as extraction builds it;
 the research Stage 1 matched it bit for bit on other recordings, and the crop test checks the grid
-the research run used. The tests skip when the saved arrays, the recording or the model is missing.
+the research run used. The saved arrays were made under OpenCV 5.1, whose linear warp every crop passes through
+(``research_arrays``): under another OpenCV the comparisons skip, and
+``test_the_research_arrays_were_made_under_this_opencv`` fails saying which two versions differ. The tests skip
+when the saved arrays, the recording or the model is missing.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import research_arrays
 from cable_scenes import probe as make_probe
 from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
@@ -41,18 +45,31 @@ from moseq2_extract.depth.reader import open_recording
 from moseq2_extract.depth.stage1 import build_stage1
 
 REFERENCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
-                 "2026-12-16_extraction_integration/v5-depth-cable/jahel_300.npz")
+                 "2026-12-16_extraction_integration/v5-fix-extract-steps/v5-depth-cable/jahel_300.npz")
 
 
 def sha(array) -> str:
     return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
-@pytest.fixture(scope="module")
-def ref():
+def _saved() -> dict:
     if not REFERENCE.is_file():
         pytest.skip(f"the research reference {REFERENCE} is not on this machine")
     return dict(np.load(REFERENCE, allow_pickle=False))
+
+
+@pytest.fixture(scope="module")
+def ref():
+    saved = _saved()
+    if reason := research_arrays.mismatch(saved, REFERENCE):
+        pytest.skip(reason)
+    return saved
+
+
+def test_the_research_arrays_were_made_under_this_opencv():
+    reason = research_arrays.mismatch(_saved(), REFERENCE)
+    assert reason is None, f"{reason} To fix it: " + research_arrays.REMAKE.format(
+        script="scripts/2026-12-16_extraction_integration/v5-depth-cable/make_cable_reference.py")
 
 
 @pytest.fixture(scope="module")

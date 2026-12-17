@@ -22,10 +22,8 @@ or running can go ahead anyway with what that step made before
 for as long as the steps before it are not brought up to date. Settings that
 change only where or how fast a step runs, or what it writes beside its output,
 are never compared: the ``computing`` blocks, the pieces the PCA steps split
-their work into, Extract's check movie and what happens to a ``.dat`` recording
-after it is extracted. Extract's ``chunk_size`` is compared, since extraction
-filters each chunk on its own, so another size can change the frames at chunk
-edges.
+their work into, and what happens to a ``.dat`` recording after it is
+extracted.
 
 Each reason (``Reason``) names its root cause once, with the recorded and the
 current values for a setting, named as its page names it

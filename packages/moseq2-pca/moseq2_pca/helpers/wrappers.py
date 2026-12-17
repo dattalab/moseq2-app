@@ -21,7 +21,7 @@ from os.path import abspath, join, exists, splitext, basename, dirname
 from moseq2_pca.helpers.data import changepoint_settings, get_pca_paths, trained_fft, write_trained_settings
 from moseq2_pca.pca.util import apply_pca_dask, apply_pca_local, train_pca_dask, get_changepoints_dask
 from moseq2_pca.util import find_extractions, initialize_dask, set_dask_config, close_dask, \
-            check_timestamps, check_frame_shapes, check_frames_match_pca, \
+            check_frame_shapes, check_frames_match_pca, check_pixel_sizes, \
             check_training_memory, dask_messages_to
 
 #: The settings that say how a step's dask cluster runs (``moseq2_pca.options.dask_settings``): its kind
@@ -38,7 +38,8 @@ def _start_cluster(config_data, **more):
 
 def load_and_check_data(input_dir, output_dir, config_data):
     """
-    Load the sessions' extractions, then check for timestamps and warn the user if they are missing.
+    Find the sessions' extractions, then stop when their frames are not all one size or were not all cut at one
+    scale (``check_frame_shapes``, ``check_pixel_sizes``).
 
     Args:
     input_dir (str or list): the sessions: a folder to search for extracted h5 files, or the sessions' h5 files
@@ -61,8 +62,8 @@ def load_and_check_data(input_dir, output_dir, config_data):
 
     h5s, dicts, yamls = find_extractions(input_dir)
 
-    check_timestamps(h5s)  # function to check whether timestamp files are found
     check_frame_shapes(h5s, dicts, config_data.get('h5_path', '/frames'))
+    check_pixel_sizes(h5s, dicts)
 
     return output_dir, h5s, dicts, yamls
 

@@ -1,7 +1,9 @@
 """``moseq2 show-status``: where each step of the project in the working folder stands.
 
-It prints one line per step of the pipeline notebook, in its order, numbered as
-the notebook numbers them: "{n}. {Step}: {status}" (W57), each status what the
+It prints one line per step of the pipeline notebook that saves something, in its
+order, numbered as the notebook's headers number them
+(``moseq2_app.status.step_number``; the Extraction preview, step 2, changes
+nothing and has no line): "{n}. {Step}: {status}" (W57), each status what the
 step's GUI shows (``moseq2_app.status.project_status``): not run yet, up to
 date, out of date and why, waiting for the step before it, or running; for
 Setup, Extract and Assign groups, what their GUIs list. ``--json``
@@ -34,14 +36,14 @@ def show_status(as_json, quiet, debug):
     Assign groups say what they hold: the camera, whether the animals wear a cable and the recordings; how many
     recordings are extracted and still to extract; and the groups. Nothing is computed.
     """
-    from moseq2_app.status import STEPS as NAMES, project_status
+    from moseq2_app.status import STEPS as NAMES, project_status, step_number
 
     steps = run_step(lambda reporter: project_status(project_here("show-status")), quiet=quiet, debug=debug)
     if as_json:
         click.echo(json.dumps(steps, indent=2, ensure_ascii=False))
         return
-    for number, entry in enumerate(steps, 1):
-        click.echo(f"{number}. {NAMES[entry['step']]}: {entry['text']}")
+    for entry in steps:
+        click.echo(f"{step_number(entry['step'])}. {NAMES[entry['step']]}: {entry['text']}")
 
 
 STEPS = ()

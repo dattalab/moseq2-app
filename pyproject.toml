@@ -74,6 +74,10 @@ tests = [
     # suite writes a video, so this is a test dependency rather than a
     # runtime one.
     "av>=17.1.0",
+    # The packaging tests build the wheels with the backend a release is
+    # built with, to check what they ship: moseq2-app's GUI scripts and
+    # styles, and moseq2-extract's networks.
+    "pdm-backend>=2.5.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-regressions>=2.11.0",

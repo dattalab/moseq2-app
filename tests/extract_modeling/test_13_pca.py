@@ -119,14 +119,15 @@ def test_ten_components_carry_most_of_the_pose(pca):
     """5. The assumption cell 17 rests on.
 
     The model is fit on the first ten components, so they should carry most of
-    the variance. On the fixture's frames, which PCA reads as extraction saved
-    them with no smoothing of its own, ten components explain about eighty
-    percent. Checking a floor below that here means a change that quietly
-    degrades the decomposition is caught where it happened rather than as a
-    poor model six cells later.
+    the variance. On the fixture's frames (four recordings of 600 frames),
+    which PCA reads as extraction saved them with no smoothing of its own, ten
+    components explain about 82 percent; on full recordings, the twenty of the
+    walkthrough project, about 76 percent. The floor sits five points under the
+    fixture's, so a change that quietly degrades the decomposition is caught
+    where it happened rather than as a poor model six cells later.
     """
     ratio = decomposition(pca)["explained_variance_ratio"]
-    assert ratio[:10].sum() > 0.75, f"ten components explain {ratio[:10].sum():.1%}"
+    assert ratio[:10].sum() > 0.77, f"ten components explain {ratio[:10].sum():.1%}"
 
 
 def test_the_mean_pose_is_the_mean_of_the_frames(pca):

@@ -54,7 +54,8 @@ function planRow(r, item) {
       : h("span", { class: "m2-chip new" }, `Extracting, ${percent(item)}%`);
   } else {
     const p = PLAN[r.plan] || PLAN.new;
-    const tip = r.plan === "in progress" ? r.reason : r.changed && r.changed.length > 1 ? r.changed.join("\n") : null;
+    const tip = r.plan === "in progress" || r.plan === "done" ? r.reason || null
+      : r.changed && r.changed.length > 1 ? r.changed.join("\n") : null;
     chip = h("span", { class: `m2-chip ${p.cls}`, title: tip },
       r.plan === "redo" ? `Redo: ${r.reason}` : p.label);
   }

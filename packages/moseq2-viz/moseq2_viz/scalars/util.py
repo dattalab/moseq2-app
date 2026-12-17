@@ -11,7 +11,6 @@ from itertools import starmap
 from os.path import exists
 from collections import defaultdict
 from cytoolz import valmap, get, merge, keyfilter
-from moseq2_common.scalars import DEPTH_FIELD_OF_VIEW, centroid_to_mm, velocities
 from moseq2_viz.model.util import get_transitions, prepare_model_dataframe, report_group_changes
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.timestamps import read_timestamps
@@ -37,124 +36,13 @@ def star_valmap(func, d):
     return dict(zip(keys, starmap(func, d.values())))
 
 
-def is_legacy(features: dict):
-    """
-    Check a dictionary of features to see if they correspond with an older version of moseq.
-
-    Args:
-    features (dict): dict of scalar_df column names.
-
-    Returns:
-    (bool): true if the dict is from an old dataset
-    """
-
-    old_features = ('centroid_x', 'centroid_y', 'width', 'length', 'area', 'height_ave')
-    return any(x in old_features for x in features)
-
-
-def generate_empty_feature_dict(nframes) -> dict:
-    """
-    Generates a dict of numpy.array of zeros of length nframes for each feature parameter.
-
-    Args:
-    nframes (int): length of video
-
-    Returns:
-    (dict): dictionary feature to numpy 0 arrays of length nframes key-value pairs.
-    """
-
-    features = (
-        'centroid_x_px', 'centroid_y_px', 'velocity_2d_px', 'velocity_3d_px',
-        'width_px', 'length_px', 'area_px', 'centroid_x_mm', 'centroid_y_mm',
-        'velocity_2d_mm', 'velocity_3d_mm', 'width_mm', 'length_mm', 'area_mm',
-        'height_ave_mm', 'angle', 'velocity_theta'
-    )
-
-    def make_empy_arr():
-        return np.zeros((abs(nframes),), dtype='float32')
-    return {k: make_empy_arr() for k in features}
-
-
-def convert_legacy_scalars(old_features, force: bool = False, true_depth: float = 673.1) -> dict:
-    """
-    Convert scalars in the legacy format to the new format, with explicit units.
-
-    Args:
-    old_features (str, h5 group, or dictionary of scalars): filename, h5 group, or dictionary of scalar values.
-    force (bool): boolean flag that forces the conversion of centroid_[xy]_px into mm.
-    true_depth (float): true depth of the floor relative to the camera (673.1 mm by default)
-
-    Returns:
-    features (dict): dictionary of scalar values
-    """
-
-    if isinstance(old_features, h5py.Group) and 'centroid_x' in old_features:
-        print('Loading scalars from h5 dataset')
-        old_features = h5_to_dict(old_features, '/')
-
-    elif isinstance(old_features, (str, np.str_)) and exists(old_features):
-        print('Loading scalars from file')
-        old_features = h5_to_dict(old_features, 'scalars')
-
-    if 'centroid_x_mm' in old_features and force:
-        centroid = np.hstack((old_features['centroid_x_px'][:, None],
-                              old_features['centroid_y_px'][:, None]))
-        nframes = len(old_features['centroid_x_mm'])
-    elif not force:
-        print('Features already converted')
-        return old_features
-    else:
-        centroid = np.hstack((old_features['centroid_x'][:, None],
-                              old_features['centroid_y'][:, None]))
-        nframes = len(old_features['centroid_x'])
-
-    features = generate_empty_feature_dict(nframes)
-
-    # Legacy-format scalars predate Azure support, so they convert with the Kinect v2's geometry
-    kinect_v2 = (512, 424)
-    centroid_mm, px_to_mm = centroid_to_mm(centroid, kinect_v2, DEPTH_FIELD_OF_VIEW[kinect_v2], true_depth)
-
-    features['centroid_x_px'] = centroid[:, 0]
-    features['centroid_y_px'] = centroid[:, 1]
-
-    features['centroid_x_mm'] = centroid_mm[:, 0]
-    features['centroid_y_mm'] = centroid_mm[:, 1]
-
-    # based on the centroid of the mouse, get the mm_to_px conversion
-    copy_keys = ('width', 'length', 'area')
-    for key in copy_keys:
-        # first try to grab _px key, then default to old version name
-        features[f'{key}_px'] = old_features[f'{key}_px'] if f'{key}_px' in old_features else old_features[key]
-
-    if 'height_ave_mm' in old_features.keys():
-        features['height_ave_mm'] = old_features['height_ave_mm']
-    else:
-        features['height_ave_mm'] = old_features['height_ave']
-
-    features['width_mm'] = features['width_px'] * px_to_mm[:, 1]
-    features['length_mm'] = features['length_px'] * px_to_mm[:, 0]
-    features['area_mm'] = features['area_px'] * px_to_mm.prod(axis=1)
-
-    features['angle'] = old_features['angle']
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-
-        features.update(velocities(features['centroid_x_px'], features['centroid_y_px'],
-                                   features['centroid_x_mm'], features['centroid_y_mm'],
-                                   features['height_ave_mm']))
-
-    return features
-
-
-def get_scalar_map(index, fill_nans=True, force_conversion=False):
+def get_scalar_map(index, fill_nans=True):
     """
     Return a dictionary of scalar values loaded from an index dictionary.
 
     Args:
     index (dict): dictionary of index file contents.
     fill_nans (bool): boolean flag that indicates whether to replace NaN values with 0.
-    force_conversion (bool): boolean flag that forces the conversion of centroid_[xy]_px into mm.
 
     Returns:
     scalar_map (dict): dictionary of all the scalar values acquired after extraction.
@@ -176,11 +64,6 @@ def get_scalar_map(index, fill_nans=True, force_conversion=False):
             uuid = i
 
         scalars = h5_to_dict(v['path'][0], 'scalars')
-        conv_scalars = convert_legacy_scalars(scalars, force=force_conversion)
-
-        if conv_scalars is not None:
-            scalars = conv_scalars
-
         idx = score_idx[uuid]
         scalar_map[uuid] = {}
 
@@ -367,7 +250,7 @@ def unmatched_timestamps(h5_path) -> tuple[int, int] | None:
 
 
 def scalars_to_dataframe(index: dict, include_keys: list = ['SessionName', 'SubjectName', 'StartTime'],
-                         disable_output=False, force_conversion=True, model_path=None):
+                         disable_output=False, model_path=None):
     """
     Generate a dataframe containing scalar values for all sessions and the dataframe will include syllable information when model_path in not None.
 
@@ -375,7 +258,6 @@ def scalars_to_dataframe(index: dict, include_keys: list = ['SessionName', 'Subj
     index (dict): a sorted_index dictionary generated by `parse_index` or `get_sorted_index`
     include_keys (list): a list of other moseq related keys to include in the dataframe
     disable_output (bool): boolean flag that indicates whether to show tqdm output.
-    force_conversion (bool): boolean flag that forces the conversion of centroid_[xy]_px into mm.
     model_path (str): path to model object to pull labels from and include in the dataframe
 
     Returns:
@@ -418,10 +300,6 @@ def scalars_to_dataframe(index: dict, include_keys: list = ['SessionName', 'Subj
             pass
 
         timestamps = read_timestamps(pth, "milliseconds")[0]
-
-        # convert scalar names into modern format if they are legacy
-        if is_legacy(dset) and force_conversion:
-            dset = convert_legacy_scalars(dset, force=force_conversion)
 
         dset = merge(dset, {
             'group': v['group'],

@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
+from extract_projects import cache_probe
 from fixtures import fetch_raw_sessions
 
 from moseq2_app.cli import cli
@@ -208,6 +209,7 @@ def test_extraction_lists_each_session_with_the_uuid_its_extraction_holds(tmp_pa
     fake_extraction(project, "session_b", "uuid-b")
     (folder / "session_c").mkdir()
     (folder / "session_c" / "depth.avi").write_bytes(b"\0")
+    cache_probe(project, "session_c/depth.avi")   # the three stand-ins are one file, which can't be measured
     monkeypatch.chdir(folder)
     listed_at_extraction = []
     monkeypatch.setattr(project_steps, "extract_recording",

@@ -8,8 +8,10 @@ each included recording that has none cached, saying how far it has got; then
 the page reads the project again. The Animals note says what the probes show
 about cables: green on the suggested choice, amber on the other (the setting
 decides), amber on both when the recordings look mixed, and the cabled track's
-refusal on Cable or implant when recordings show rats. In a folder that is not
-a project yet the suggestion is the setting's default. Save writes the
+refusal on Cable or implant when recordings show rats. A recording whose
+probe failed is measured once and listed above the settings with its error's
+message and fix. In a folder that is not a project yet the suggestion is the
+setting's default. Save writes the
 settings, starting the project when the folder has no ``config.yaml``, and
 every GUI open on the project reads it again. A message from the page reaches
 the widget as ``_handle_custom_msg``, the way ipywidgets hands it on.
@@ -292,6 +294,37 @@ def test_a_recording_that_cannot_be_measured_is_asked_for_once(tmp_path, raw_ses
 
     assert asked == [[KEYS[0]], [KEYS[1]]]
     assert not _field(widget, "tethered").get("hint")
+
+
+
+@pytest.mark.setup_measures
+def test_a_recording_whose_animal_cannot_be_measured_is_listed_with_its_fix(tmp_path, raw_sessions, in_folder):
+    """An empty file can't be opened: its probe fails once, the page lists it with the error's fix, and opening
+    the page again measures nothing."""
+    from moseq2_extract import project as extraction
+    from moseq2_extract.depth.reader import RecordingError
+    from moseq2_extract.depth.run import measure_probe
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO)
+    for key in KEYS:
+        cache_probe(project, key, cable_score=0.0)
+    empty = Path(project.folder) / "empty" / "depth.avi"
+    empty.parent.mkdir()
+    empty.write_bytes(b"")
+    with pytest.raises(RecordingError) as raised:
+        measure_probe(empty)
+
+    widget = _open(project.folder, in_folder)
+    assert widget.idle(timeout=300)
+
+    assert widget.failures == [{
+        "title": "empty: measuring the animal failed",
+        "text": f"{raised.value.headline} {extraction.PROBE_FAILED_NOTE}",
+        "fix": raised.value.fix, "help": raised.value.help_page or "", "items": []}]
+    assert _field(widget, "tethered")["hint"] == NO_CABLE
+    again = _open(project.folder, in_folder)
+    assert again._measurer is None and again.measuring == {}
+    assert again.failures == widget.failures
 
 
 def test_each_recording_shows_its_camera_and_length(tmp_path, raw_sessions, in_folder):

@@ -9,7 +9,8 @@ probe is cached already) and its summary says so. The checks that guard an
 extraction (the frame timestamps, their count) are about a recording that is
 about to be extracted, and a finished one is not. A finished session whose
 ``depth_ts.txt`` is gone is left out like any other. ``extract`` on a finished
-recording with ``skip_completed`` says ``Skipping...`` and nothing else.
+recording with ``skip_completed`` says it skips it (``steps.SKIPPED``) and
+nothing else.
 
 A recording not yet extracted still gets every check.
 """
@@ -132,5 +133,5 @@ def test_a_finished_mkv_is_skipped_quietly(tmp_path, capsys):
     assert result.h5_file is None
     # with no reporter, status lines go to standard error
     err = capsys.readouterr().err
-    assert err == f"Processing: {mkv}\nSkipping...\n"
+    assert err == f"Skipping {mkv}: it is extracted already.\n"
     assert caught == [], [str(w.message) for w in caught]

@@ -1,4 +1,8 @@
-"""The extraction's networks ship in moseq2-extract's wheel, and the cable model does not."""
+"""The extraction's networks ship in moseq2-extract's wheel, and the cable model does not.
+
+The wheel is built from the checkout with pdm-backend, the backend a release is built with, which the ``tests``
+extra installs so this test always runs.
+"""
 
 from __future__ import annotations
 
@@ -7,13 +11,10 @@ import sys
 import zipfile
 from pathlib import Path
 
-import pytest
-
 EXTRACT = Path(__file__).resolve().parents[2] / "packages" / "moseq2-extract"
 
 
 def test_the_wheel_ships_the_shipped_networks_and_not_the_downloaded_one(tmp_path):
-    pytest.importorskip("pdm.backend")
     from moseq2_extract.depth.models import MODELS
 
     built = subprocess.run([sys.executable, "-c", f"from pdm.backend import build_wheel; "

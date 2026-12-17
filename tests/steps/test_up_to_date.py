@@ -93,6 +93,14 @@ def _add_session(project, *, extracted: bool) -> None:
         record_extraction(project, W, _h5(project, W))
 
 
+def _recordings_in_place(project) -> None:
+    """Put the small project's recordings in its folder, as empty files: nothing judged here reads them, and an
+    extraction whose recording is gone is kept as it is whatever setting changes (``moseq2_extract.project.plan``)."""
+    for key, *_ in SESSIONS:
+        (Path(project.folder) / key).parent.mkdir(parents=True, exist_ok=True)
+        (Path(project.folder) / key).touch()
+
+
 # ------------------------------------------------------------------------------- Extract to Fit model
 
 
@@ -170,6 +178,7 @@ def test_scores_and_changepoints_run_again_puts_fit_model_out_of_date(chain):
 
 
 def test_an_extraction_setting_changed_puts_extract_out_of_date_and_train_pca_asks(chain):
+    _recordings_in_place(chain)
     set_section(chain, "extract", {"frame_trim": [2, 0]})
     reason = ("the extraction settings changed since all 3 recordings were extracted: `extract.frame_trim` [0, 0] → "
               "[2, 0]")
@@ -179,6 +188,13 @@ def test_an_extraction_setting_changed_puts_extract_out_of_date_and_train_pca_as
         "scores-and-changepoints": ("stale", f"Out of date: {reason}.", f"Train PCA is out of date: {reason}."),
         "fit-model": ("stale", f"Out of date: {reason}.", f"Scores and changepoints is out of date: {reason}."),
     })
+
+
+def test_an_extraction_setting_changed_keeps_extractions_whose_recordings_are_gone(chain):
+    """Recordings moved to other storage after extraction can't be extracted again, so their extractions are kept
+    as they are, and every step made from them stays up to date."""
+    set_section(chain, "extract", {"frame_trim": [2, 0]})
+    _check(_rows(chain), UP_TO_DATE)
 
 
 def test_a_train_pca_setting_changed_puts_it_out_of_date_and_scores_ask(chain):
@@ -630,6 +646,7 @@ def test_extract_running_here_counts_what_it_has_to_do_in_progress(chain):
     whose cluster job runs does."""
     from moseq2_app.status import step_status
 
+    _recordings_in_place(chain)
     set_section(chain, "extract", {"frame_trim": [2, 0]})
     assert step_status(chain, "extract").text == "3 to redo."
     with step_lock(chain, "extract", where="script"):

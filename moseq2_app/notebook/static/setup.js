@@ -1,7 +1,8 @@
 // Step 1, Setup: the installation checks, then the project's own settings as a settings page.
 // State from Python: `checks`, `sections` (each a title and its fields), `saved` (the saved values),
-// `saved_at`, `project_exists`, `measuring` (the probe measurement under way) and `problem`. The draft
-// lives here until Save sends it to Python.
+// `saved_at`, `project_exists`, `measuring` (the probe measurement under way), `failures` (each recording
+// whose animal could not be measured, as a problem) and `problem`. The draft lives here until Save sends it
+// to Python.
 
 function describeChanges(sections, saved, draft) {
   const out = [];
@@ -54,6 +55,7 @@ function render({ model, el }) {
       ...sections.map((s) => h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, s.title),
         measuringLine(model.get("measuring")),
+        model.get("failures").map((f) => problemPanel(f, "m2-probe-failure")),
         s.fields.map((f) => row(f, control(f, draft[f.key], (v) => setDraft(f.key, v)))))),
       footer({
         changes: exists ? changes : ["Save starts a project in this folder with the settings above.", ...changes],
@@ -74,7 +76,7 @@ function render({ model, el }) {
     before = structuredClone(now);
     paint();
   });
-  for (const name of ["checks", "sections", "saved_at", "project_exists", "measuring", "problem"]) {
+  for (const name of ["checks", "sections", "saved_at", "project_exists", "measuring", "failures", "problem"]) {
     model.on(`change:${name}`, repaint);
   }
   paint();

@@ -12,7 +12,10 @@ type between the command line and the notebook.
 
 A key in a section that no step of that stage declares is ignored, and the step
 prints one message naming every such key with the declared name closest to it,
-then runs. A one-run switch (``skip_completed``, ``threads``) in a section, a
+then runs. A setting this version no longer has (the extraction before version
+2's, PCA's height range and filters, ``animals`` and ``camera_type`` at the top
+level) is named in a message of its own that says to delete it, with no
+suggestion of a setting it might have meant. A one-run switch (``skip_completed``, ``threads``) in a section, a
 project setting (``tethered``) inside a section and a setting
 at the top level outside the sections are ignored the same way, each with a message saying where the line
 belongs. A ``config.yaml`` without sections was written by
@@ -107,8 +110,8 @@ def run_pca(command, project, *typed):
 
 
 def test_pca_has_no_height_range_of_its_own(tmp_path, pca_steps):
-    """PCA has no height range: a height range in the ``pca`` section is named as a setting no PCA step reads,
-    and train-pca runs."""
+    """PCA has no height range: a height range in the ``pca`` section is named as a setting this version no
+    longer has, and train-pca runs."""
     config = sectioned(tmp_path / "config.yaml", pca={"min_height": 5, "max_height": 90})
 
     result = run_pca("train-pca", tmp_path)
@@ -116,9 +119,60 @@ def test_pca_has_no_height_range_of_its_own(tmp_path, pca_steps):
     assert result.exit_code == 0, result.output
     (opts,) = options_of(pca_steps["train_pca"])
     assert not hasattr(opts, "min_height") and not hasattr(opts, "max_height")
-    message = (f"{config} has settings in its `pca` section that no pca step reads, so they are ignored: "
-               "`max_height` and `min_height`.")
+    message = (f"{config} has settings in its `pca` section that this version of MoSeq2 no longer has, so they "
+               "are ignored: `max_height` and `min_height`. Delete those lines to silence this message.")
     assert message in " ".join(result.output.split()), result.output
+    assert "did you mean" not in result.output
+
+
+def test_settings_this_version_no_longer_has_are_named_to_delete(tmp_path, capsys):
+    """The extraction before version 2 read ``chunk_size``, ``max_height`` and ``use_tracking_model``: they are
+    named apart from a misspelt setting, with nothing they might have meant, and the misspelt one keeps its
+    suggestion."""
+    from moseq2_common.options import read_settings
+    from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
+
+    config = sectioned(tmp_path / "config.yaml", extract={"chunk_size": 1000, "max_height": 100,
+                                                          "use_tracking_model": False, "frame_trm": [1, 1]})
+    settings = read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE)
+
+    assert not {"chunk_size", "max_height", "use_tracking_model", "frame_trm"} & set(settings)
+    printed = capsys.readouterr().out
+    assert (f"{config} has settings in its `extract` section that this version of MoSeq2 no longer has, so they "
+            "are ignored: the 3 listed below. Delete those lines to silence this message.\n"
+            "  `chunk_size`\n  `max_height`\n  `use_tracking_model`") in printed, printed
+    assert (f"{config} has settings in its `extract` section that no extract step reads, so they are ignored: "
+            "`frame_trm` (did you mean `frame_trim`?).") in printed, printed
+    assert printed.count("did you mean") == 1, printed
+
+
+def test_animals_and_camera_type_at_the_top_level_are_named_to_delete(tmp_path, capsys):
+    """The top level once held ``animals`` and ``camera_type``: they are named as settings this version no
+    longer has, not as settings to move into a section."""
+    from moseq2_common.options import read_settings
+    from moseq2_extract.options import EXTRACT_STAGE, ExtractOptions
+
+    config = tmp_path / "config.yaml"
+    write_yaml({"tethered": False, "animals": "mice", "camera_type": "auto", "chunk_size": 250, "extract": {}},
+               str(config))
+    read_settings(config, ExtractOptions, stage_classes=EXTRACT_STAGE)
+
+    printed = capsys.readouterr().out
+    assert (f"{config} has settings at its top level that this version of MoSeq2 no longer has, so they are "
+            "ignored: `animals` and `camera_type`. Delete those lines to silence this message.") in printed, printed
+    stray = next(line for line in printed.splitlines() if "outside the sections" in line)
+    assert "`chunk_size`" in stray and "`animals`" not in stray and "`camera_type`" not in stray
+
+
+@pytest.mark.parametrize("section", ["", "extract", "pca"])
+def test_no_setting_named_removed_is_one_a_step_reads(section):
+    from moseq2_common.options import REMOVED_SETTINGS, TOP_LEVEL_KEYS
+    from moseq2_extract.options import EXTRACT_STAGE
+    from moseq2_pca.options import PCA_STAGE
+
+    declared = set(TOP_LEVEL_KEYS) if section == "" else {
+        field.name for cls in {"extract": EXTRACT_STAGE, "pca": PCA_STAGE}[section] for field in dataclasses.fields(cls)}
+    assert not set(REMOVED_SETTINGS[section]) & declared
 
 
 def test_choosing_slurm_for_extraction_leaves_pca_local(tmp_path, pca_steps):
@@ -281,6 +335,7 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     from moseq2_extract.project import generate_config
     from moseq2_app.notebook import scores_and_changepoints, train_pca
     from moseq2_model.options import MODEL_STAGE, FitOptions
+    from extract_projects import cache_probe
 
     config = project / "config.yaml"
 
@@ -309,6 +364,7 @@ def test_both_front_ends_resolve_the_same_values(project, pca_steps, monkeypatch
     # extraction: the Extract GUI's button, sending the settings it shows, then `moseq2 extract`
     (project / "s0").mkdir()
     (project / "s0" / "depth.avi").write_bytes(b"")
+    cache_probe(Project.at(project), "s0/depth.avi")  # the placeholder is never measured
     extractions = []
     monkeypatch.setattr(extract_project, "extract_recording",
                         lambda project, input_file, opts, **kwargs: extractions.append((input_file, opts)))

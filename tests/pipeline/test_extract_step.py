@@ -122,7 +122,7 @@ def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_fra
     assert "waiting" not in states[states.index("starting"):]
     last = [item for item in seen if item.get("state") == "running"][-1]
     steps = 20 + second_pass_steps(20, tethered=False)
-    assert [done for _, done in last["step_times"]] == list(range(steps + 1))[-KEPT_STEP_TIMES:]
+    assert [done for _, done in last["step_times"]] == [0, *range(steps - KEPT_STEP_TIMES + 2, steps + 1)]
     assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == last["step_times"]
 
 

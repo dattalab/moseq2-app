@@ -42,6 +42,14 @@ def test_a_recording_that_starts_without_a_mouse_counts_every_still_frame():
         assert count_stationary_frames(recording) == 2, first
 
 
+def test_a_frame_is_still_under_a_twentieth_of_a_millimetre_a_frame():
+    """The extraction smooths the centroid, so a resting animal's speed is small but not zero: 0.04 mm a frame
+    counts as still, and 0.06 (under the 0.1 that flagged ordinary recordings of the walkthrough project) does
+    not."""
+    recording = pd.DataFrame({"velocity_2d_mm": [0.0, 0.04, 0.049, 0.05, 0.06, 0.09]})
+    assert count_stationary_frames(recording) == 2
+
+
 def test_small_areas_are_counted_against_the_recordings_own_mean():
     """A frame is small when its area is two standard deviations under the mean.
 
