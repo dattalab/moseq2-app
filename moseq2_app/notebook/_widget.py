@@ -80,7 +80,7 @@ from moseq2_app.notebook._saving import SAVED_MARK
 from moseq2_common import capture
 from moseq2_common.bookkeeping import session_labels
 from moseq2_common.clock import time_of_day
-from moseq2_common.errors import ExpectedError, StepStopped, details_for_bug
+from moseq2_common.errors import ExpectedError, StepRunning, StepStopped, details_for_bug
 from moseq2_common.exports import export_files, export_zip
 from moseq2_common.project import EarlierOutOfDate, OutOfDateEarlier, Project, StepStatus
 from moseq2_common.report import mark_step, reporting
@@ -364,6 +364,11 @@ class RunningStep(StepWidget):
         #: The problem panel, lines and run shown before the run going on, or the last, started: shown again when
         #: it only asks whether to go ahead.
         self._shown_before: dict = {}
+        #: While a start refused for a run elsewhere holding the step is shown: the panel saying so, and the run
+        #: shown before that press, shown again once that run ends.
+        self._refused: tuple[dict, dict] | None = None
+        #: Whether the status last read showed a run of the step elsewhere (``elsewhere``).
+        self._watching = False
         super().__init__(project, run={"state": "idle", "items": {}}, **kwargs)
 
     # ---- what a step gives
@@ -398,16 +403,22 @@ class RunningStep(StepWidget):
         else:
             run["state"] = "failed"
             self.report_problem(error, outcome.details)
+            if isinstance(error, StepRunning):
+                self._refused = (dict(self.problem), dict(self._shown_before.get("run") or {"state": "idle",
+                                                                                            "items": {}}))
         run["finished_at"] = time_of_day(datetime.now())
         return run
 
     # ---- going ahead while the step before is out of date (module docstring)
     def _status_of(self, found: StepStatus) -> dict:
         """The ``status`` trait for the step's status ``found``: its state and text; ``blocked``, which keeps the
-        button from being pressed, only while it waits (there is nothing to run on); ``behind`` while the step
-        before is out of date or running; ``question`` while "go ahead anyway?" is open, which closes once the
-        step before no longer is."""
+        button from being pressed, only while it waits (there is nothing to run on); ``made`` while it runs or
+        waits, whether it has made its outputs before, which names the button (the other states say so
+        themselves); ``behind`` while the step before is out of date or running; ``question`` while "go ahead
+        anyway?" is open, which closes once the step before no longer is."""
         shown = {"state": found.state, "text": found.text, "blocked": found.state == "blocked"}
+        if found.state in ("running", "blocked"):
+            shown["made"] = found.has_output
         if found.earlier is None:
             self._asking = None
             return shown
@@ -427,6 +438,42 @@ class RunningStep(StepWidget):
         settings, self._asking = self._asking, None
         self.status = {key: value for key, value in self.status.items() if key != "question"}
         return settings
+
+    # ---- a run of the step elsewhere (module docstring)
+    def refresh(self) -> None:
+        """Read the project again (``StepWidget.refresh``), then note whether its status shows a run of the step
+        elsewhere (``_note_elsewhere``)."""
+        super().refresh()
+        self._note_elsewhere()
+
+    def _note_elsewhere(self) -> None:
+        """Mark the status ``elsewhere`` while it shows a run of the step going on that is not this GUI's, which
+        holds the button and has the page ask after it (``poll_elsewhere``); once that run has ended, take away the
+        panel of a start it refused, and show the run shown before that press again."""
+        with self._lock:
+            elsewhere = self.status.get("state") == "running" and self.run.get("state") != "running"
+            if bool(self.status.get("elsewhere")) != elsewhere:
+                self.status = {**self.status, "elsewhere": elsewhere}
+            ended, self._watching = self._watching and not elsewhere, elsewhere
+            if ended and self._refused is not None:
+                panel, before = self._refused
+                self._refused = None
+                if self.problem == panel:
+                    self.problem = {}
+                    if self.run.get("state") == "failed":
+                        self.run = before
+
+    def poll_elsewhere(self) -> bool:
+        """While the status shows a run of the step elsewhere, read the project again; once that run has ended,
+        every other GUI open on the project reads it too. Whether the status showed one."""
+        if not self.status.get("elsewhere"):
+            return False
+        self.refresh()
+        if not self.status.get("elsewhere"):
+            from moseq2_app.notebook import _state
+
+            _state.changed(self.project, skip=self)
+        return True
 
     def _on_go_ahead(self, _content: Mapping) -> None:
         settings = self._close_question()
@@ -458,6 +505,7 @@ class RunningStep(StepWidget):
                 self._close_question()
             self._going_ahead = bool(even_if_out_of_date)
             self._started_with = settings
+            self._refused = None
             self._shown_before = {"problem": dict(self.problem), "lines": list(self.lines), "run": dict(self.run)}
             self.problem = {}
             self.lines = []
@@ -487,17 +535,22 @@ class RunningStep(StepWidget):
             self.report_problem(error, outcome.details)
         with self._lock:
             self.run = run
-        if not isinstance(outcome.error, EarlierOutOfDate):  # asked before doing anything: nothing changed
-            from moseq2_app.notebook import _state
+        from moseq2_app.notebook import _state
 
+        if not isinstance(outcome.error, EarlierOutOfDate):  # asked before doing anything: nothing changed
             _state.changed(self.project)
         self._finished.set()
+        if _state.superseded(self):
+            _state.forget(self)
 
     def _on_start(self, content: Mapping) -> None:
         self.start(content.get("settings"))
 
     def _on_stop(self, _content: Mapping) -> None:
         self.stop()
+
+    def _on_poll(self, _content: Mapping) -> None:
+        self.poll_elsewhere()
 
     # ---- the rows, from the reporter
     def _line(self, kind: str, text: str) -> None:

@@ -129,7 +129,9 @@ status says how far it has got (``fit_running_text``).
 ``target_duration`` the syllable length a fit would aim for.
 
 The file layer is reached through its module (``steps.fit_model``), never by a
-name imported from it.
+name imported from it, and imported only by the work that runs it: it brings in
+jax, and the judgement of whether each step is up to date imports this module
+to read its declarations (``moseq2 show-status``, every GUI).
 """
 
 from __future__ import annotations
@@ -148,6 +150,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -171,10 +174,11 @@ from moseq2_common.syllables import AFTER_FIT, occurrences
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.up_to_date import Input, Judged, Output, Setting, Step, Walk, input_entry
 from moseq2_common.yaml import dump_block_yaml, read_yaml
-from moseq2_model import steps
 from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, ApplyComputing, ApplyOptions, FitComputing, FitOptions, \
     check_targets, wall_time_hours
-from moseq2_model.train.util import FIT_BAR, FitNaNError
+
+if TYPE_CHECKING:  # the file layer brings in jax (module docstring)
+    from moseq2_model import steps
 
 __all__ = ["APPLY_CLASSES", "APPLY_STEP", "FIGURES", "FIT_CLASSES", "JOB_FILE", "JOB_LOG", "JOB_NAME", "LOCK_FILE",
            "MODEL_FILE", "MODELS_FOLDER", "NEW_LABELS_FILE", "PROGRESS_FILE", "STALLED_AFTER", "STARTING_FILE",
@@ -1195,6 +1199,8 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
     settings it was started with (module docstring); one that stops or fails computing the results keeps the
     model and the stages it finished. Labelling that stops or fails leaves the model as it was.
     """
+    from moseq2_model import steps
+
     data = read_config(job_file)
     check_top_level(job_file, data)
     job = data.get("job") or {}
@@ -1242,6 +1248,9 @@ def _log_of(project: Project) -> str | None:
 
 
 def _fit(project: Project, opts: FitOptions, job: Mapping) -> steps.FitResult:
+    from moseq2_model import steps
+    from moseq2_model.train.util import FitNaNError
+
     keys = list(job["sessions"])
     uuids = [job["uuids"][key] for key in keys]
     groups = {job["uuids"][key]: job["groups"][key] for key in keys}
@@ -1262,6 +1271,8 @@ def _fit(project: Project, opts: FitOptions, job: Mapping) -> steps.FitResult:
 def _label(project: Project, opts: ApplyOptions, job: Mapping) -> steps.ApplyResult:
     """``run_job``'s work when the job says ``labelling``: label its recordings with the project's model into
     ``NEW_LABELS_FILE``, under a record of its own, then add them to the model (``_add_labels``)."""
+    from moseq2_model import steps
+
     keys = list(job["sessions"])
     uuids = [job["uuids"][key] for key in keys]
     groups = {job["uuids"][key]: job["groups"][key] for key in keys}
@@ -1582,6 +1593,9 @@ def follow(project: Project, *, reporter: Reporter | None = None, every: float =
     time it changes state, its rounds on the bar ``FIT_BAR``, then each stage of the syllables' results on a bar
     of its name, and W33 once it is done. A fit that failed raises its problem; one that was stopped says so.
     Returns the run as it ended; None when no fit was started."""
+    from moseq2_model import steps
+    from moseq2_model.train.util import FIT_BAR
+
     with reporting(reporter) as reporter:
         said = None
         shown = 0
@@ -1679,12 +1693,20 @@ WAITING_NO_SCORES = "Waiting for Scores and changepoints: this project has no PC
 ADDED_NOTE = " (Analysis leaves {it} out until Apply model labels {it} or the model is fitted again)"
 
 
+def started_elsewhere(run: FitRun) -> str:
+    """Where ``run`` was started, in a message's words, when that was outside a notebook on this computer ("on the
+    command line", "in a Python script"); empty for a notebook's fit, which the notebook shows as its own, and for
+    a cluster job."""
+    return _STARTED_IN[run.where] if run.where in ("command line", "script") and not run.job_id else ""
+
+
 def fit_running_text(run: FitRun) -> str:
     """What Fit model's status says while ``run`` is queued or running (W43): "Getting ready…" for a fit no round
-    of which has ended; once the model is saved, the stage of the syllables' results it is at."""
+    of which has ended; once the model is saved, the stage of the syllables' results it is at. A fit on the
+    cluster says so, as does one started outside a notebook (``started_elsewhere``)."""
     if run.state == "queued":
         return QUEUED.format(when=time_of_day(run.started))
-    where = " on the cluster" if run.job_id else ""
+    where = " on the cluster" if run.job_id else (f" {started_elsewhere(run)}" if started_elsewhere(run) else "")
     if run.state == "running" and run.stage:
         return AFTER_FITTING.format(stage=f"{run.stage[0].lower()}{run.stage[1:]}", done=run.done or 0,
                                     total=run.total if run.total is not None else "?",
@@ -1812,6 +1834,8 @@ def fit_results(project: Project) -> dict:
 
 
 def _fit_results(project: Project) -> dict:
+    from moseq2_model import steps
+
     from moseq2_model.util import load_model
 
     path = _path(project, MODEL_FILE)

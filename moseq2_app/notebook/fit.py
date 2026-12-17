@@ -260,7 +260,10 @@ class FitWidget(RunningStep):
         from moseq2_common.syllables import AFTER_FIT
 
         number = AFTER_FIT.index(fit.stage) + 1 if fit.stage in AFTER_FIT else None
-        self.run = {"state": "running", "where": self._place(fit), "queued": fit.state == "queued",
+        from moseq2_model.project import started_elsewhere
+
+        self.run = {"state": "running", "where": self._place(fit), "started_in": started_elsewhere(fit),
+                    "queued": fit.state == "queued",
                     "done": int(fit.done or 0), "total": fit.total, "stage": self._stage(), "items": {},
                     "labelling": fit.labelling, "after_fit": fit.stage, "checked": checked_now(),
                     "step_times": [list(mark) for mark in fit.step_times or []], "stage_number": number,
@@ -276,8 +279,10 @@ class FitWidget(RunningStep):
 
     def poll(self) -> None:
         """Read where the fit shown stands and show it; the page asks every few seconds while it shows one running.
-        When the fit has ended, every GUI open on the project reads it again."""
+        When the fit has ended, every GUI open on the project reads it again. While a run that is not this GUI's
+        holds the step, read the project again instead (``poll_elsewhere``)."""
         if not self._following():
+            self.poll_elsewhere()
             return
         from moseq2_model import project as model
 

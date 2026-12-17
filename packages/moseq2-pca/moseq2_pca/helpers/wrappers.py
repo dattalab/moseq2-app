@@ -141,7 +141,7 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
             raise
         finally:
             # After Success or failure: Shutting down Dask client and clearing any residual data
-            close_dask(client, cluster)
+            close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
 
             # close all open h5 files
             [fp.close() for fp in h5ps]
@@ -233,7 +233,7 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
                     raise
                 finally:
                     # After Success or failure: Shutting down Dask client and clearing any residual data
-                    close_dask(client, cluster)
+                    close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
 
     config_data['pca_file_scores'] = save_file + '.h5'
     return config_data, True
@@ -281,11 +281,11 @@ def compute_changepoints_wrapper(input_dir, config_data, output_dir, output_file
         except BaseException:
             # the changepoints were not all written, so the step stops rather than keep them
             report.current().status('Operation interrupted. Closing Dask Client.')
-            close_dask(client, cluster)
+            close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
             raise
 
         # After Success: Shutting down Dask client and clearing any residual data
-        close_dask(client, cluster)
+        close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
 
     # Read Changepoints from saved file
     import numpy as np

@@ -73,6 +73,7 @@ class Node {
   }
   setPointerCapture() {}
   scrollIntoView() {}
+  getContext() { return null; }  // a canvas that can't measure text, so names' widths are estimated
   play() { return Promise.resolve(); }
   pause() {}
   all(test) { return [...(test(this) ? [this] : []), ...this.children.flatMap((n) => n.all(test))]; }
@@ -88,6 +89,10 @@ globalThis.document = { createElement: (tag) => new Node(tag), createElementNS: 
 globalThis.requestAnimationFrame = () => 1;
 globalThis.cancelAnimationFrame = () => {};
 globalThis.setTimeout = () => 0;
+// a page's repeating timers are kept, not run: a test runs them by hand (``intervals``)
+const intervals = [];
+globalThis.setInterval = (f) => intervals.push(f);
+globalThis.clearInterval = () => {};
 const urls = [];
 URL.createObjectURL = (blob) => { urls.push(blob); return `blob:${urls.length}`; };
 URL.revokeObjectURL = () => {};

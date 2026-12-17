@@ -11,7 +11,8 @@ from itertools import starmap
 from os.path import exists
 from collections import defaultdict
 from cytoolz import valmap, get, merge, keyfilter
-from moseq2_viz.model.util import get_transitions, prepare_model_dataframe, report_group_changes
+from moseq2_viz.model.trans_graph import get_transitions
+from moseq2_viz.model.util import prepare_model_dataframe, report_group_changes
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.timestamps import read_timestamps
 from moseq2_viz.util import strided_app, h5_filepath_from_sorted, parse_index
@@ -200,7 +201,24 @@ def process_scalars(scalar_map: dict, include_keys: list, zscore: bool = False) 
     return valmap(np.array, out)
 
 
-def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px):
+def mm_per_pixel(scalars):
+    """
+    Each frame's size of a pixel in mm at the animal's depth: the animal's width in mm over its width in pixels,
+    which the extraction measures at that depth. NaN in frames where the animal wasn't found.
+
+    Args:
+    scalars (dict): the extraction's scalars, holding ``width_mm`` and ``width_px``.
+
+    Returns:
+    mm_per_px (np.array): mm per pixel in each frame.
+    """
+    width_mm = np.asarray(scalars['width_mm'], dtype=float)
+    width_px = np.asarray(scalars['width_px'], dtype=float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.where(width_px > 0, width_mm / width_px, np.nan)
+
+
+def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px, mm_per_px=None):
     """
     Compute the distance between the animal and arena centroid.
 
@@ -208,9 +226,12 @@ def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px):
     roi (tuple): Tuple of session's arena dimensions.
     centroid_x_px (np.array): x-coordinate of the animal's centroid throughout the recording
     centroid_y_px (np.array): y-coordinate of the animal's centroid throughout the recording
+    mm_per_px (np.array): each frame's size of a pixel in mm at the animal's depth (``mm_per_pixel``), for the
+        distance in mm; None for the distance in pixels.
 
     Returns:
-    dist_to_center (np.array): array of distance to the arena center in pixels.
+    dist_to_center (np.array): array of distance to the arena center, in pixels, or in mm when ``mm_per_px`` is
+        given.
     """
 
     # Get (x,y) bucket center coordinate.
@@ -229,7 +250,8 @@ def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px):
     dy = (centroid_y_px + ymin) - center_y
 
     # Compute distance to center
-    return np.hypot(dx, dy)
+    distance = np.hypot(dx, dy)
+    return distance if mm_per_px is None else distance * mm_per_px
 
 
 def unmatched_timestamps(h5_path) -> tuple[int, int] | None:
@@ -294,6 +316,9 @@ def scalars_to_dataframe(index: dict, include_keys: list = ['SessionName', 'Subj
         try:
             roi = h5_to_dict(pth, path='metadata/extraction/roi')['roi']
             dset['dist_to_center_px'] = compute_mouse_dist_to_center(roi, dset['centroid_x_px'], dset['centroid_y_px'])
+            if 'width_mm' in dset and 'width_px' in dset:
+                dset['dist_to_center_mm'] = compute_mouse_dist_to_center(roi, dset['centroid_x_px'],
+                                                                         dset['centroid_y_px'], mm_per_pixel(dset))
         except KeyError:
             print(f'ROI was not found in the given h5 file. \n'
                   f'Not including the dist_to_center_px column in outputted scalar_df for session-uuid {k}')

@@ -2,8 +2,9 @@
 // the animal's shape changes the first components capture, and the components themselves, with the
 // Export button), where it runs, more settings folded away, and the button. While it trains, the status
 // says how far along it is, with the time left, and the footer holds Stop; on a cluster the training is
-// a job that outlives the notebook, and the page asks Python every few seconds where it stands. State
-// from Python: `status`, `results`, `sections`, `saved`, `run`, `lines`, `problem` and `exportable`.
+// a job that outlives the notebook, and the page asks Python every few seconds where it stands, as it does while
+// a run that is not this page's holds the step (`status.elsewhere`). State from Python: `status`, `results`,
+// `sections`, `saved`, `run`, `lines`, `problem` and `exportable`.
 
 // How often, in milliseconds, the page asks where a job it shows running stands.
 const POLL_EVERY = 3000;
@@ -18,8 +19,14 @@ function svgEl(parent, tag, attrs, text) {
   return e;
 }
 
+// Whether the components trained reach 90% of the shape change: `n_for_90` is the last component when they don't.
+function reaches90(results) {
+  return results.cumulative[results.n_for_90 - 1] >= 0.9;
+}
+
 // The share of shape change captured by the first n components, for n = 1 to all of them, with the
-// 90% line and the point where it's reached marked.
+// 90% line and the point where it's reached marked; no point is marked when it isn't reached. The point's label
+// sits beside it on the side with room, and "90% line" above its line at the left, below the curve's start.
 function captureChart(results) {
   const W = 640, H = 220, L = 44, R = 16, T = 14, B = 34;
   const cum = results.cumulative;
@@ -40,15 +47,22 @@ function captureChart(results) {
   }
   svgEl(svg, "text", { x: (L + W - R) / 2, y: H - 2, class: "m2-tick", "text-anchor": "middle" }, "Components");
   svgEl(svg, "line", { x1: L, x2: W - R, y1: y(0.9), y2: y(0.9), class: "m2-ref" });
-  svgEl(svg, "text", { x: W - R, y: y(0.9) + 14, class: "m2-tick", "text-anchor": "end" }, "90% line");
+  svgEl(svg, "text", { x: L + 6, y: y(0.9) - 5, class: "m2-tick", "text-anchor": "start" }, "90% line");
   svgEl(svg, "polyline", { points: cum.map((v, i) => `${x(i)},${y(v)}`).join(" "), class: "m2-line" });
+  const k = reaches90(results) ? results.n_for_90 - 1 : -1;
   cum.forEach((v, i) => {
-    const on = i === results.n_for_90 - 1;
+    const on = i === k;
     const c = svgEl(svg, "circle", { cx: x(i), cy: y(v), r: on ? 6 : 3.5, class: on ? "m2-point on" : "m2-point" });
     svgEl(c, "title", {}, `First ${i + 1}: ${(v * 100).toFixed(1)}%`);
   });
-  const k = results.n_for_90 - 1;
-  svgEl(svg, "text", { x: x(k) + 10, y: y(cum[k]) + 18, class: "m2-chart-label" }, `${results.n_for_90} components: ${(cum[k] * 100).toFixed(0)}%`);
+  if (k >= 0) {
+    // Right of the point and below it, where the curve has risen past; left of it and above, where the curve
+    // is still below, when the point is in the right half.
+    const left = x(k) > (L + W - R) / 2;
+    svgEl(svg, "text", { x: left ? x(k) - 10 : x(k) + 10, y: left ? y(cum[k]) - 10 : y(cum[k]) + 18,
+      class: "m2-chart-label", "text-anchor": left ? "end" : "start" },
+      `${results.n_for_90} components: ${(cum[k] * 100).toFixed(0)}%`);
+  }
   return svg;
 }
 
@@ -140,9 +154,11 @@ function render({ model, el }) {
       runWarnings(run, model.get("lines")),
       results.cumulative ? h("div", { class: "m2-section" },
         resultsTitle(model),
-        h("div", { class: "m2-section-lead" },
-          `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the animal's `
-          + "shape changes from frame to frame."),
+        h("div", { class: "m2-section-lead" }, reaches90(results)
+          ? `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the `
+            + "animal's shape changes from frame to frame."
+          : `All ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the `
+            + "animal's shape changes from frame to frame, short of the 90% line."),
         captureChart(results),
         h("div", { class: "m2-section-lead", style: "margin-top: 16px" },
           "Each component is one way the animal's shape changes, most important first."),
@@ -173,10 +189,12 @@ function render({ model, el }) {
     paint();
   });
   paint();
-  // Ask where a job this page shows running stands.
+  // Ask where a job this page shows running stands, and after a run that is not this page's until it ends.
   const poll = setInterval(() => {
     const run = model.get("run");
-    if (run.state === "running" && run.where === "the cluster") model.send({ action: "poll" });
+    if ((run.state === "running" && run.where === "the cluster") || model.get("status").elsewhere) {
+      model.send({ action: "poll" });
+    }
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }

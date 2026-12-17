@@ -401,7 +401,7 @@ def test_goes_ahead_when_told_while_fit_model_is_out_of_date_and_waits_while_the
     model.rename(aside)
     widget.refresh()
     assert widget.status == {"state": "blocked", "text": "Waiting for Fit model, which hasn't been run yet. Run it "
-                                                         "first.", "blocked": True}
+                                                         "first.", "blocked": True, "made": False}
     assert (widget.parts, widget.views, widget.controls, widget.figures) == ([], {}, {}, {})
     widget.start()
     widget.wait(60)

@@ -123,7 +123,7 @@ def test_an_extraction_writes_its_three_files_with_one_row_per_frame(recording, 
     record = read_record(h5)
     options_recorded = record["options"]
     assert options_recorded["tethered"] is tethered
-    assert options_recorded["models"] == depth_run.model_fingerprints(tethered)
+    assert options_recorded["models"] == models.model_fingerprints(tethered)
     assert (options_recorded["first_frame"], options_recorded["last_frame"]) == (0, N_FRAMES)
 
 
@@ -375,6 +375,31 @@ def test_the_contact_sheet_leaves_the_plotting_backend_alone(tmp_path):
         matplotlib.use(before)
 
 
+def test_the_contact_sheets_legend_sits_above_the_traces(tmp_path, monkeypatch):
+    """Inside the traces the legend hid their dips; above them it hides nothing."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    from moseq2_extract.depth.qc import contact_sheet
+
+    drawn = []
+    monkeypatch.setattr(Figure, "savefig", lambda figure, *args, **kwargs: drawn.append(figure))
+    qc = {"found": np.array([True, False, True, True]), "segmentation_probability": np.full(4, 0.9),
+          "heading_confidence": np.full(4, 0.8), "cable_cleaned_fraction": np.full(4, 0.1)}
+    contact_sheet(tmp_path / "sheet.png", np.zeros((2, 80, 80), np.uint8), np.array([0, 2]), qc, fps=30.0,
+                  title="rec")
+
+    (figure,) = drawn
+    traces = figure.axes[-1]
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    box = traces.get_legend().get_window_extent(canvas.get_renderer())
+    axes = traces.get_window_extent(canvas.get_renderer())
+    assert box.y0 >= axes.y1 - 1
+    assert [text.get_text() for text in traces.get_legend().get_texts()] == [
+        "segmentation probability", "heading confidence", "share rebuilt under the cable", "no animal"]
+
+
 def test_trimmed_frames_are_left_out_of_every_per_frame_dataset(recording, untethered, tmp_path):
     h5 = extract(recording, tmp_path, frame_trim=(5, 3))
 
@@ -555,6 +580,6 @@ def test_the_preview_clip_extracts_the_seconds_asked_for_and_writes_nothing(reco
 
 
 def test_each_track_runs_on_its_own_model_files():
-    assert set(depth_run.model_fingerprints(False)) == {"segmenter", "flip", "flip_calibration"}
-    assert set(depth_run.model_fingerprints(True)) == {"segmenter", "flip", "flip_calibration", "cable_refiner"}
-    assert depth_run.model_fingerprints(True)["cable_refiner"] == models.MODELS["cable_refiner"].sha256
+    assert set(models.model_fingerprints(False)) == {"segmenter", "flip", "flip_calibration"}
+    assert set(models.model_fingerprints(True)) == {"segmenter", "flip", "flip_calibration", "cable_refiner"}
+    assert models.model_fingerprints(True)["cable_refiner"] == models.MODELS["cable_refiner"].sha256

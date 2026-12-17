@@ -104,6 +104,8 @@ def test_a_completed_pca_output_carries_its_record(project):
     figures = sorted(p.name for p in (project / "_pca").glob("pca_*.p*"))
     assert figures == ["pca_components.pdf", "pca_components.png", "pca_scree.pdf", "pca_scree.png"]
     assert leftovers(project) == []
+    # the folder dask spilled into goes once its clusters have closed
+    assert not (project / "_pca" / "dask-scratch-space").exists()
 
 
 def test_declining_to_overwrite_keeps_the_existing_scores(project):

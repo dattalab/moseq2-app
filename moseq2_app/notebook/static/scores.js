@@ -2,8 +2,9 @@
 // seconds of one recording with the switches marked, with the Export button), where it runs, more
 // settings, the button. While it runs, the status says how far along it is through the scores, then the
 // changepoints, with the time left, and the footer holds Stop; on a cluster the run is a job that outlives
-// the notebook, and the page asks Python every few seconds where it stands. State from Python: `status`,
-// `results`, `sections`, `saved`, `run`, `lines`, `problem` and `exportable`.
+// the notebook, and the page asks Python every few seconds where it stands, as it does while a run that is not
+// this page's holds the step (`status.elsewhere`). State from Python: `status`, `results`, `sections`, `saved`,
+// `run`, `lines`, `problem` and `exportable`.
 
 // How often, in milliseconds, the page asks where a job it shows running stands.
 const POLL_EVERY = 3000;
@@ -118,10 +119,12 @@ function render({ model, el }) {
     paint();
   });
   paint();
-  // Ask where a job this page shows running stands.
+  // Ask where a job this page shows running stands, and after a run that is not this page's until it ends.
   const poll = setInterval(() => {
     const run = model.get("run");
-    if (run.state === "running" && run.where === "the cluster") model.send({ action: "poll" });
+    if ((run.state === "running" && run.where === "the cluster") || model.get("status").elsewhere) {
+      model.send({ action: "poll" });
+    }
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }

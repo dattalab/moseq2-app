@@ -134,8 +134,14 @@ def _versions() -> dict:
 
 
 def _checkout(folder: Path) -> Path | None:
-    """The git checkout ``folder`` is in, or None."""
-    for candidate in (folder, *folder.parents):
+    """The git checkout the package in ``folder`` runs from, or None when it was installed.
+
+    An installed package's folder is inside ``site-packages`` (``dist-packages`` on Debian), which may itself sit in
+    some other git checkout, such as a project's ``.venv``; the package runs from a checkout only when the
+    package's own ``pyproject.toml`` is beside its folder and the checkout holds both."""
+    if {"site-packages", "dist-packages"} & set(folder.parts) or not (folder.parent / "pyproject.toml").is_file():
+        return None
+    for candidate in (folder.parent, *folder.parent.parents):
         if (candidate / ".git").exists():
             return candidate
     return None
@@ -514,7 +520,9 @@ def print_record_command() -> click.Command:
 
     from moseq2_common.options import ProjectCommand, described_argument
 
-    @click.command("print-record", cls=ProjectCommand, help="Print the record of the run that wrote an output: an .h5, a figure "
+    @click.command("print-record", cls=ProjectCommand,
+                   short_help="Print how an output was made, to paste into a GitHub issue.",
+                   help="Print the record of the run that wrote an output: an .h5, a figure "
                    "or model, a session folder in aggregate_results, or a session key. Paste it into a "
                    "GitHub issue.")
     @described_argument(

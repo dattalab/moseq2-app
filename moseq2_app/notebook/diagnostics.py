@@ -8,8 +8,8 @@ chart, its list, a clip of each recording it flags and its exports in the
 project; while what it saved is up to date with the extractions and the
 ``mouse_threshold`` setting, opening the GUI again, or reading the project
 again after any GUI saves, shows that without comparing anything. When an
-included recording has not finished extracting, the panel says so instead
-(W25).
+included recording has not finished extracting, the panel says so instead,
+naming each by its folder (W25).
 
 The page shows, top to bottom:
 
@@ -171,11 +171,16 @@ class DiagnosticsWidget(StepWidget):
 
     # ---- reading the project
     def _read(self) -> None:
-        from moseq2_app.diagnostics import check_extractions, extraction_files, measure_behind
+        from moseq2_app.diagnostics import (UnfinishedExtractionsError, check_extractions, extraction_files,
+                                            measure_behind)
+        from moseq2_common.bookkeeping import folder_labels
 
         self.left_out = read_exclude(self.project)
         try:
             found = check_extractions(self.project, reuse_saved=True)
+        except UnfinishedExtractionsError as unfinished:
+            self.recordings, self._h5s = [], {}
+            raise unfinished.named_by(folder_labels(self.project)) from None
         except Exception:
             self.recordings, self._h5s = [], {}
             raise
@@ -208,7 +213,9 @@ class DiagnosticsWidget(StepWidget):
 
         if not self.has_project():
             return
-        save_settings(self.project, ProjectOptions, {"exclude": [str(key) for key in content.get("left_out", [])]})
+        left_out = [str(key) for key in content.get("left_out", [])]
+        save_settings(self.project, ProjectOptions, {"exclude": left_out})
+        self.left_out = read_exclude(self.project)
         self.saved_at = time_of_day(datetime.now(), at=True)
         from moseq2_app.notebook import _state
 

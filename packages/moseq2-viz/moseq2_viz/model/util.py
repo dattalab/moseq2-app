@@ -6,6 +6,9 @@ A model file is read in the model's own numbering of its syllables
 and a file fitted before fits did is renumbered that way as it is read
 (``moseq2_common.syllables``). ``model_numbering`` gives a model's labels in
 that numbering, or numbered by frames, with each number's original.
+
+matplotlib, scikit-learn's KMeans, scipy's distances and ``trans_graph`` are imported by the functions that use
+them, so that reading a model (``parse_model_results``, which every status of Analysis does) stays quick.
 """
 
 import os
@@ -17,8 +20,6 @@ import numpy as np
 import pandas as pd
 from numpy import linalg
 from copy import deepcopy
-import matplotlib.pyplot as plt
-from sklearn.cluster import KMeans
 from typing import Iterator, Any, Dict
 from cytoolz.curried import get
 from os.path import join, basename, dirname
@@ -29,8 +30,6 @@ from moseq2_common.syllables import BY, RENUMBERED, original_numbers, renumbered
 from moseq2_common.timestamps import frame_rate
 from moseq2_viz.util import star
 from collections import defaultdict, OrderedDict
-from scipy.spatial.distance import jensenshannon
-from moseq2_viz.model.trans_graph import get_transitions
 from moseq2_viz.util import load_changepoint_distribution
 from cytoolz import curry, valmap, compose, complement, itemmap, keyfilter
 
@@ -79,6 +78,7 @@ def compute_syllable_explained_variance(model, save_dir=os.getcwd(), n_explained
     Returns:
     max_sylls (int): the index of the maximum number of syllables to include that explain the given percentage of the variance
     """
+    import matplotlib.pyplot as plt
 
     max_sylls = get_num_syllables_for_coverage(model['labels'], n_explained=n_explained)
     print(f'Number of syllables explaining {n_explained}% variance: {max_sylls}')
@@ -111,6 +111,8 @@ def get_best_fit(cp_path, model_results):
     info (dict): information about the best-fit models.
     pca_cps (1D array): pc score changepoint durations.
     """
+    from scipy.spatial.distance import jensenshannon
+
     # sort model_results
     model_results = dict(sorted(model_results.items(), key=get(0)))
     # ensure changepoint exists
@@ -591,6 +593,7 @@ def get_syllable_statistics(data, fill_value=-5, max_syllable=100, count='usage'
     usages (OrderedDict): default dictionary of usages
     durations (OrderedDict): default dictionary of durations
     """
+    from moseq2_viz.model.trans_graph import get_transitions
 
     usages = defaultdict(int)
     durations = defaultdict(list)
@@ -658,6 +661,7 @@ def labels_to_changepoints(labels, fs=30):
     Returns:
     cp_dist (np.ndarray of floats): list of block durations per element in labels list.
     """
+    from moseq2_viz.model.trans_graph import get_transitions
 
     cp_dist = []
     rates = fs if isinstance(fs, (list, tuple, np.ndarray)) else [fs] * len(labels)
@@ -1275,6 +1279,8 @@ def retrieve_pcs_from_slices(slices, pca_scores, max_dur=60, min_dur=3,
 
     # get cluster averages - really good at selecting for different durations of a syllable
     if subsampling is not None and subsampling > 0:
+        from sklearn.cluster import KMeans
+
         try:
             km = KMeans(subsampling)
             syllable_matrix = syllable_matrix.reshape(syllable_matrix.shape[0], max_dur * npcs)

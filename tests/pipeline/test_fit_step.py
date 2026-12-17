@@ -309,11 +309,11 @@ def test_waits_for_scores_and_changepoints_until_there_are_some(tmp_path, in_fol
 
     project = pca_project(tmp_path / "project")
     widget = _open(project, in_folder)
-    assert widget.status == {"state": "blocked", "text": WAITING_NONE, "blocked": True}
+    assert widget.status == {"state": "blocked", "text": WAITING_NONE, "blocked": True, "made": False}
 
     train_pca(project)
     widget.refresh()
-    assert widget.status == {"state": "blocked", "text": WAITING_NONE, "blocked": True}
+    assert widget.status == {"state": "blocked", "text": WAITING_NONE, "blocked": True, "made": False}
 
     scores_and_changepoints(project)
     widget.refresh()

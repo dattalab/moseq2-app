@@ -5,7 +5,9 @@
 // exploring; and the Export button. While Fit model hasn't been run the step waits, saying so, and shows
 // nothing else. State from Python: `status`, `page`, `stages`, `names`, `naming`, `decision`, `words`, `run`,
 // `lines`, `problem` and `exportable`. The page sends `start`, `stop`, `name` (as a name is typed), `cut`,
-// `movie` (a group's movie comes back in pieces), `clear_names` and `export`.
+// `movie` (a group's movie comes back in pieces), `clear_names` and `export`; while the status shows the results
+// being computed elsewhere (`status.elsewhere`, the command line's), it sends `poll` every 3 seconds until that run
+// ends.
 
 // How long, in milliseconds, after the last key a name is saved.
 const SAVE_AFTER = 600;
@@ -379,7 +381,11 @@ function render({ model, el }) {
   paintCompute();
   paintBody();
   paintFoot();
+  const poll = setInterval(() => {
+    if ((model.get("status") || {}).elsewhere) model.send({ action: "poll" });
+  }, 3000);
   return () => {
+    clearInterval(poll);
     if (seen) seen.disconnect();
     forgetMovies();
     root.remove();

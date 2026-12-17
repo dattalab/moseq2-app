@@ -97,13 +97,16 @@ function results(r) {
     rankedBars(r.usage, (u) => u.share, (u) => u.syllable, new Set(), "Share of occurrences for each syllable"));
 }
 
-// While a fit runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
+// While a fit runs: where, and where it was started when that was outside a notebook (`run.started_in`), that it
+// outlives the notebook, and Stop. Otherwise the run footer.
 function fitFooter(status, run, hasModel, onStart, onStop, onAnswer) {
   if (run.state === "running") {
     const verb = run.labelling ? "Labelling" : "Fitting";
+    const started = run.started_in ? `, started ${run.started_in}` : "";
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
-        h("div", { class: "m2-footer-title" }, `${verb} ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`),
+        h("div", { class: "m2-footer-title" },
+          `${verb} ${run.where === "the cluster" ? "on the cluster" : "on this computer"}${started}`),
         `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again when you come back to see where it stands.`),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
@@ -167,7 +170,7 @@ function render({ model, el }) {
   paintBody();
   // Ask where a running fit stands while this page shows it.
   const poll = setInterval(() => {
-    if (model.get("run").state === "running") model.send({ action: "poll" });
+    if (model.get("run").state === "running" || model.get("status").elsewhere) model.send({ action: "poll" });
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }

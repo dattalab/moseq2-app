@@ -54,12 +54,12 @@ def called(monkeypatch, steps, project_steps):
         calls["extract"].append(opts)
         return steps.ExtractResult(h5_file=None)
 
-    def project_extract(project, *, recordings=None, settings=None, reporter=None):
+    def project_extract(project, *, recordings=None, settings=None, reporter=None, command_line=False):
         calls["project_extract"].append({"folder": os.path.realpath(project.folder), "recordings": recordings,
                                          "settings": settings})
         return project_steps.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
 
-    def set_up(folder, *, settings=None):
+    def set_up(folder, *, settings=None, reporter=None):
         calls["set_up"].append({"folder": os.path.realpath(folder), "settings": settings})
         return project_steps.Project.at(folder)
 

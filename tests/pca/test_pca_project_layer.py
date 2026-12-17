@@ -43,7 +43,7 @@ ZEBRA, YAK, XERUS = (key for key, *_ in SESSIONS)
 READ = [XERUS, ZEBRA]
 READ_FOLDERS = ["c_recorded_first", "a_recorded_last"]
 
-EXCLUDE_LINE = f"Leaving out the 1 sessions unticked in Setup's recording list: {YAK}."
+EXCLUDE_LINE = f"Leaving out {YAK}, left out of the project (take it back with `moseq2 setup --include {YAK}`)."
 
 
 def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:
@@ -162,6 +162,76 @@ def test_reading_the_sessions_leaves_other_threads_output_alone(root, monkeypatc
     assert [key for key, _ in sessions.pairs] == READ
     assert reporter.statuses == [EXCLUDE_LINE]
     assert "another cell's output" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ what a run says last
+
+
+def test_each_step_says_last_what_it_made_and_what_runs_next(root, monkeypatch):
+    """A run started on the command line or in a script names the command that runs next; one started in a
+    notebook names the next cell."""
+    from moseq2_common import records
+
+    project = Project.at(root)
+    trained, scored = CollectingReporter(), CollectingReporter()
+
+    train(root, trained)
+    project_steps.scores_and_changepoints(project, reporter=scored)
+
+    results = project_steps.train_pca_results(project)
+    share = round(100 * results["share_at_n"])
+    components = project_steps.components_path(project)
+    assert trained.statuses[-1].startswith("Trained PCA: ")
+    assert f" capture {share}% of how the animal's shape changes from frame to frame" in trained.statuses[-1]
+    assert trained.statuses[-1].endswith(f"Saved them as {components}. Next: `moseq2 scores-and-changepoints`.")
+    median = project_steps.scores_results(project)["median"]
+    assert scored.statuses[-1] == (
+        f"Computed the scores and changepoints: the animal switches movement every {median:.2f} s at the median, "
+        "the syllable length Fit model aims for. Saved them as "
+        f"{project_steps.scores_path(project)} and {project_steps.changepoints_path(project)}. "
+        "Next: `moseq2 fit-model`.")
+
+    monkeypatch.setattr(records, "_invocation", lambda: ("notebook", None))
+    assert project_steps.trained_line(project).endswith(
+        f"Saved them as {components}. Next: Scores and changepoints (step 6), the cell below.")
+    assert project_steps.scores_line(project).endswith("Next: Fit model (step 7), the cell below.")
+
+
+def _hold_extract(root):
+    """Hold Extract's lock in the project as a run started on the command line on another computer would; the time
+    it started, as a message says it."""
+    import json
+    from datetime import datetime
+
+    from moseq2_common.clock import time_of_day
+
+    started = datetime.now().astimezone()
+    lock = root / ".moseq2" / "extract.running"
+    lock.parent.mkdir(exist_ok=True)
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "started": started.isoformat(),
+                                "where": "command line"}))
+    return time_of_day(started.isoformat())
+
+
+def test_an_extraction_unreadable_while_extract_runs_says_to_wait_for_extract(root):
+    from moseq2_common.errors import ExpectedError
+
+    (root / "aggregate_results" / "a_recorded_last" / "results.h5").write_bytes(b"half written")
+    with pytest.raises(ExpectedError) as unreadable:
+        train(root)
+    assert "Extract is still running" not in unreadable.value.message
+
+    when = _hold_extract(root)
+    for start, button, command in ((train, "Train PCA", "train-pca"),
+                                   (lambda root: project_steps.scores_and_changepoints(Project.at(root)),
+                                    "Compute", "scores-and-changepoints")):
+        with pytest.raises(ExpectedError) as waiting:
+            start(root)
+        title = "Train PCA" if command == "train-pca" else "Scores and changepoints"
+        assert waiting.value.message == (f"{title} reads every included recording's extraction, and Extract is "
+                                         f"still running (started {when} on the command line).")
+        assert waiting.value.fix == f"wait for it to finish, then press {button} again."
+        assert waiting.value.command_line_fix == f"wait for it to finish, then run `moseq2 {command}` again."
 
 
 # ------------------------------------------------------------------ an output that already exists

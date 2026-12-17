@@ -5,10 +5,10 @@ recordings are in each group, a filter by name and a second box that gives the
 group typed into it to every recording the filter shows, then the list of
 included recordings, each with its group, ``default`` for one with none. The
 footer lists the unsaved changes, those to one group summed in one line, and
-Save writes ``config.yaml``'s ``groups``, after which every GUI open on the
-project reads it again. The draft is kept on the Python side, so each edit the
-page makes is a message: it reaches the widget as ``_handle_custom_msg``, the
-way ipywidgets hands it on.
+Save writes ``config.yaml``'s ``groups``, after which every other GUI open on
+the project reads it again (``tests/pipeline/test_open_guis.py``). The draft is
+kept on the Python side, so each edit the page makes is a message: it reaches
+the widget as ``_handle_custom_msg``, the way ipywidgets hands it on.
 """
 
 from __future__ import annotations
@@ -97,11 +97,12 @@ def test_the_second_box_gives_its_group_to_every_recording_shown(project, in_fol
     assert project.config_file.read_bytes() == before, "nothing is saved before Save"
 
 
-def test_save_writes_groups_and_updates_other_guis(project, in_folder):
+def test_save_writes_groups(project, in_folder):
     from moseq2_app.groups import recording_groups
 
+    earlier = _open(project.folder, in_folder)
     widget = _open(project.folder, in_folder)
-    other = _open(project.folder, in_folder)
+    assert earlier.comm is None, "the cell run again closes the GUI it opened before"
 
     _send(widget, "filter", text="amphetamine")
     _send(widget, "group_shown", group="amphetamine 2 mg/kg")
@@ -116,8 +117,6 @@ def test_save_writes_groups_and_updates_other_guis(project, in_folder):
     assert widget.groups == widget.draft == saved
     assert widget.changes == []
     assert widget.saved_at.startswith("at ")
-    assert other.groups == other.draft == saved
-    assert other.counts == widget.counts
 
 
 def test_the_footer_sums_up_matching_changes(project, in_folder):

@@ -132,7 +132,7 @@ MEASURES = (
     ("area_mm2", "Area", "mm²"),
     ("length_mm", "Length", "mm"),
     ("width_mm", "Width", "mm"),
-    ("distance_to_center_px", "Distance from the arena's center", "pixels"),
+    ("distance_to_center_mm", "Distance from the arena's center", "mm"),
 )
 
 #: How the run says what it wrote and skipped, what it warns of and why it stops (Claude's drafts).
@@ -305,7 +305,7 @@ def _scalars(path: Path) -> tuple[dict[str, np.ndarray], float | None, np.ndarra
 def _measures(scalars: Mapping[str, np.ndarray], fps: float, roi: np.ndarray | None) -> dict[str, np.ndarray]:
     """Each frame's value of every measure (``MEASURES``) the extraction's scalars give, then every other scalar
     under its own name."""
-    from moseq2_viz.scalars.util import compute_mouse_dist_to_center
+    from moseq2_viz.scalars.util import compute_mouse_dist_to_center, mm_per_pixel
 
     out: dict[str, np.ndarray] = {}
     if "velocity_2d_mm" in scalars:
@@ -322,9 +322,10 @@ def _measures(scalars: Mapping[str, np.ndarray], fps: float, roi: np.ndarray | N
                          ("width_mm", "width_mm")):
         if name in scalars:
             out[column] = scalars[name]
-    if roi is not None and roi.any() and "centroid_x_px" in scalars and "centroid_y_px" in scalars:
-        out["distance_to_center_px"] = np.asarray(
-            compute_mouse_dist_to_center(roi, scalars["centroid_x_px"], scalars["centroid_y_px"]), dtype=float)
+    if roi is not None and roi.any() and {"centroid_x_px", "centroid_y_px", "width_mm", "width_px"} <= set(scalars):
+        out["distance_to_center_mm"] = np.asarray(
+            compute_mouse_dist_to_center(roi, scalars["centroid_x_px"], scalars["centroid_y_px"],
+                                         mm_per_pixel(scalars)), dtype=float)
     for name, values in scalars.items():
         out.setdefault(name, values)
     return out

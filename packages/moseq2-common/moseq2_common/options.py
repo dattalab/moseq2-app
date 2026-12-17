@@ -48,6 +48,7 @@ hands it a tuple whatever shape ``config.yaml`` holds.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import difflib
 import math
@@ -63,6 +64,7 @@ from ruamel.yaml import YAMLError
 
 from moseq2_common import report
 from moseq2_common.errors import INLINE_UP_TO, ExpectedError, in_sentence, listed_last, several_lists, with_list
+from moseq2_common.reading import forget, once
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = [
@@ -422,7 +424,13 @@ def read_config(path: str | os.PathLike) -> dict:
 
     Raises ``ConfigFileError`` naming the file when it is missing, unreadable,
     empty, not YAML, or holds something other than ``name: value`` settings.
+    Inside a ``moseq2_common.reading`` block (a status read) the file is parsed
+    once, and each call is given its own copy of what it holds.
     """
+    return copy.deepcopy(once("config", os.path.abspath(path), lambda: _read_config(path)))
+
+
+def _read_config(path: str | os.PathLike) -> dict:
     advice = (
         "Check that the path is the project's config.yaml, or write a new one with "
         f"`moseq2 standalone generate-config {path}`."
@@ -1260,3 +1268,4 @@ def save_settings(project, cls: type[Options], values: Mapping) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     write_config(data, str(temporary))
     os.replace(temporary, path)
+    forget("config", os.path.abspath(path))

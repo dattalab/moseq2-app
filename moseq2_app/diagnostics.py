@@ -187,9 +187,9 @@ class Diagnostics:
 #: walkthrough note's, for John).
 UNFINISHED_FIX = {
     "one": ("wait for Extract to finish, or run it again if it failed. To leave the recording out instead, untick it "
-            "in Setup's recording list (the setup() cell). Then run this cell again."),
+            "in Setup's recording list (step 1). Then run this cell again."),
     "many": ("wait for Extract to finish, or run it again for any that failed. To leave them out instead, untick them "
-             "in Setup's recording list (the setup() cell). Then run this cell again."),
+             "in Setup's recording list (step 1). Then run this cell again."),
 }
 UNFINISHED_COMMAND_LINE_FIX = {
     "one": ("wait for `moseq2 extract` to finish, or run it again if it failed. To leave the recording out instead, "
@@ -201,15 +201,23 @@ UNFINISHED_COMMAND_LINE_FIX = {
 
 class UnfinishedExtractionsError(ExpectedError):
     """Diagnostics compares every included recording, and some have no extraction yet (W25): the fix names both
-    ways on, and more than two recordings are listed after it, one per line."""
+    ways on, and more than two recordings are listed after it, one per line.
 
-    def __init__(self, keys: Sequence[str]):
+    The recordings are named by ``label``, a session key to its name: the key itself by default, which
+    ``moseq2 setup --exclude`` takes on the command line; the GUI names them by folder (``named_by``)."""
+
+    def __init__(self, keys: Sequence[str], label: Callable[[str], str] = str):
         self.keys = list(keys)
+        named = [label(key) for key in self.keys]
         many = "one" if len(self.keys) == 1 else "many"
         super().__init__(
-            f"Diagnostics compares every included recording, and {in_sentence(self.keys)} "
+            f"Diagnostics compares every included recording, and {in_sentence(named)} "
             f"{'hasn' if many == 'one' else 'haven'}'t finished extracting.",
-            fix=UNFINISHED_FIX[many], command_line_fix=UNFINISHED_COMMAND_LINE_FIX[many], items=self.keys)
+            fix=UNFINISHED_FIX[many], command_line_fix=UNFINISHED_COMMAND_LINE_FIX[many], items=named)
+
+    def named_by(self, label: Callable[[str], str]) -> UnfinishedExtractionsError:
+        """The same error naming each recording by ``label``."""
+        return UnfinishedExtractionsError(self.keys, label)
 
 
 # ------------------------------------------------------------------ the reasons
@@ -711,9 +719,14 @@ def _frame_measure(key: str) -> dict:
     raise ValueError(with_list(f"{key!r} is not a per-frame measure; the measures are {in_sentence(keys)}.", keys))
 
 
+#: Where an extraction marks, frame by frame, whether the animal was found (``moseq2_extract.depth.qc``).
+FOUND = "metadata/extraction/qc/found"
+
+
 def _series(f, measure: Mapping, fps: float) -> np.ndarray:
     """``measure`` (one of ``FRAME_MEASURES``) at every frame of the open extraction ``f``, in its unit, float32;
-    NaN throughout when the extraction lacks what it is read from."""
+    NaN throughout when the extraction lacks what it is read from, and, but for the time between frames, at every
+    frame where the animal was not found (``FOUND``), whose area and height the extraction stores as 0."""
     from moseq2_common.timestamps import read_timestamps
 
     key = measure["key"]
@@ -726,6 +739,10 @@ def _series(f, measure: Mapping, fps: float) -> np.ndarray:
             stored = np.asarray(f[f"scalars/{source}"][()], dtype=np.float64)
     except (KeyError, ValueError):
         return np.full(frames or 0, np.nan, np.float32)
+    if key != "frame_gap" and FOUND in f:
+        found = np.asarray(f[FOUND][()], dtype=bool)
+        if len(found) == len(stored):
+            stored[~found] = np.nan
     if key in ("frame_gap", "turning"):
         values = np.full(len(stored), np.nan)
         changes = np.diff(stored)

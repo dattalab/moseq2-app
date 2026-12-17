@@ -36,7 +36,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_extract.depth import model_contract
 
 __all__ = ["MODELS", "MODEL_URL", "ModelDownloadError", "ModelFile", "ModelFileError", "cache_dir",
-           "flip_calibration", "limit_library_threads", "model_path", "session"]
+           "flip_calibration", "limit_library_threads", "model_fingerprints", "model_keys", "model_path", "session"]
 
 #: Where a file not shipped in the package is downloaded from; ``{file}`` is its name.
 MODEL_URL = "https://moseq-data.s3.amazonaws.com/extraction-models/{file}"
@@ -73,6 +73,18 @@ MODELS = {model.key: model for model in (
               "b885f38b6b935a9a079d0457347da7c6f4bd0a8ad43cc615c73f8f335e848c48", 15969755, False,
               "the cable model"),
 )}
+
+def model_keys(tethered: bool) -> tuple[str, ...]:
+    """The model files an extraction runs on (``MODELS``): the segmenter, the head and tail network and its
+    calibration, and on the cabled track the cable model."""
+    return ("segmenter", "flip", "flip_calibration", *(("cable_refiner",) if tethered else ()))
+
+
+def model_fingerprints(tethered: bool) -> dict:
+    """The SHA-256 of each model file an extraction runs on (``model_keys``), by key: the files ``model_path``
+    checks before loading them."""
+    return {key: MODELS[key].sha256 for key in model_keys(tethered)}
+
 
 #: Which ``model_contract`` input each network key is checked against.
 _KINDS = {"segmenter": "segmenter", "flip": "flip", "cable_refiner": "cable_refiner"}

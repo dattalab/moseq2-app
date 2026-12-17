@@ -55,10 +55,13 @@ function progressLine(run, verb) {
     `${verb} on ${run.where}, ${run.progress}%. You can keep using the notebook.`);
 }
 
-// The run footer: what starting saves, and the button. While the step before is out of date or running, a
-// note beside the button says so (`status.behind`), and the button stays live; pressing it asks first
-// (`status.question`), and the footer holds the question with Cancel and Go ahead anyway, each sent to
-// `onAnswer` ("cancel", "go_ahead").
+// The run footer: what starting saves, and the button, labelled for what pressing it does: `labels.first` while
+// the step has no output (its state "none", or `status.made` false while it runs or waits), `labels.again` while
+// it is up to date, else `labels.stale`. While the step before is out of date or running, a note beside the
+// button says so (`status.behind`), and the button stays live; pressing it asks first (`status.question`), and
+// the footer holds the question with Cancel and Go ahead anyway, each sent to `onAnswer` ("cancel", "go_ahead").
+// While a run of the step that is not this page's goes on (`status.elsewhere`), the button is held and the footer
+// says it can start again once that run ends.
 function runFooter(status, run, labels, onStart, onAnswer) {
   if (status.question && onAnswer) {
     return h("div", { class: "m2-footer dirty" },
@@ -70,8 +73,10 @@ function runFooter(status, run, labels, onStart, onAnswer) {
         h("button", { class: "m2-button primary", type: "button", onclick: () => onAnswer("go_ahead") },
           "Go ahead anyway")));
   }
-  const label = status.state === "none" ? labels.first : status.state === "current" ? labels.again : labels.stale;
-  const saved = labels.note || "The settings above are saved when it starts.";
+  const first = status.made === undefined ? status.state === "none" : !status.made;
+  const label = first ? labels.first : status.state === "current" ? labels.again : labels.stale;
+  const saved = status.elsewhere ? "It can start again once the run going on ends; this page keeps up with it."
+    : labels.note || "The settings above are saved when it starts.";
   return h("div", { class: "m2-footer" },
     status.behind
       ? h("div", { class: "m2-footer-text" },
@@ -80,7 +85,7 @@ function runFooter(status, run, labels, onStart, onAnswer) {
       : h("div", { class: "m2-footer-text m2-saved" }, saved),
     h("div", { class: "m2-buttons" },
       h("button", { class: status.state === "current" ? "m2-button" : "m2-button primary", type: "button",
-        disabled: run.state === "running" || !!status.blocked, onclick: onStart }, label)));
+        disabled: run.state === "running" || !!status.blocked || !!status.elsewhere, onclick: onStart }, label)));
 }
 
 // A histogram of durations in seconds, with the median marked.
@@ -125,17 +130,27 @@ function tracesWithChanges(series, seconds, changes, names, colors) {
   return h("div", {}, svg, legend);
 }
 
+// A round step for a share's axis (1, 2, 2.5 or 5 times a power of ten) dividing 0 to `top` into at most `most`
+// steps.
+function shareStep(top, most) {
+  const power = Math.pow(10, Math.floor(Math.log10(top / most)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (top / (m * power) <= most + 1e-9) return m * power;
+  return 10 * power;
+}
+
 // Bars, one per item, sorted as given, every fifth named beneath by `labelOf`; `highlight` items in the phase
-// colour.
+// colour. The axis runs from 0 to the first round share at or above the largest bar, a line at each round share.
 function rankedBars(items, valueOf, labelOf, highlight, label) {
   const W = 640, H = 170, L = 40, R = 8, T = 10, B = 28;
-  const max = Math.max(...items.map(valueOf)) || 1;
+  const largest = Math.max(...items.map(valueOf)) || 1;
+  const step = shareStep(largest, 4);
+  const max = Math.ceil(largest / step - 1e-9) * step;
   const bw = (W - L - R) / items.length;
   const y = (v) => T + (1 - v / max) * (H - T - B);
   const svg = svgRoot(W, H, label);
-  for (const v of [0, max / 2, max]) {
+  for (let v = 0; v <= max + step / 2; v += step) {
     svgNode(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "m2-grid" });
-    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, `${(v * 100).toFixed(0)}%`);
+    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, `${Number((v * 100).toFixed(6))}%`);
   }
   items.forEach((it, i) => {
     const r = svgNode(svg, "rect", { x: L + i * bw + 1, y: y(valueOf(it)), width: bw - 2, height: H - B - y(valueOf(it)), rx: 2,

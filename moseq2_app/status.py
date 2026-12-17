@@ -79,7 +79,7 @@ def analysis_status(project: Project, *, label: Callable[[str], str] | None = No
 def _camera(cameras) -> tuple[str, list[str]]:
     """Setup's camera as a person reads it: the cameras the recordings show; with the list the line ends with when
     they show more than two (``moseq2_common.errors``)."""
-    from moseq2_app.notebook.setup import CAMERA_NAMES as names
+    from moseq2_extract.options import CAMERA_NAMES as names
 
     found = [names.get(camera, camera) for camera in dict.fromkeys(c for c in cameras if c)]
     if not found:

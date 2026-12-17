@@ -106,7 +106,7 @@ def test_the_extraction_record_holds_what_it_measured(project):
     it covered. The session's folder holds no results.yaml and the ``.h5`` no
     ``metadata/extraction/parameters``."""
     from moseq2_common.records import read_record
-    from moseq2_extract.depth.run import model_fingerprints
+    from moseq2_extract.depth.models import model_fingerprints
 
     h5 = session_h5(project)
     record = read_record(h5)
@@ -223,6 +223,7 @@ def test_a_fact_that_cannot_be_gathered_is_unknown(tmp_path, monkeypatch):
     from moseq2_common import records
     from moseq2_extract.options import ExtractOptions
 
+    monkeypatch.setattr(records, "_checkout", lambda folder: tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     record = records.start_record("extract", ExtractOptions(), [], project=None)
     output = tmp_path / "out.png"
@@ -231,6 +232,30 @@ def test_a_fact_that_cannot_be_gathered_is_unknown(tmp_path, monkeypatch):
     data = read_yaml(str(written))
     assert str(data["git"]).startswith("unknown: "), data["git"]
     assert data["versions"]["moseq2-extract"]
+
+
+def test_an_installed_package_names_no_checkout(tmp_path):
+    """The record names a commit only for packages run from their own checkout: a package installed into an
+    environment that sits in some other git repository (a project's ``.venv``), or whose folder has no
+    ``pyproject.toml`` beside it, names none."""
+    from moseq2_common.records import _checkout
+
+    repository = tmp_path / "analysis"
+    (repository / ".git").mkdir(parents=True)
+    installed = repository / ".venv" / "lib" / "python3.10" / "site-packages" / "moseq2_common"
+    installed.mkdir(parents=True)
+    (installed.parent / "pyproject.toml").write_text("")
+    assert _checkout(installed) is None
+    debian = repository / "usr" / "lib" / "python3" / "dist-packages" / "moseq2_common"
+    debian.mkdir(parents=True)
+    assert _checkout(debian) is None
+    loose = repository / "lib" / "moseq2_common"
+    loose.mkdir(parents=True)
+    assert _checkout(loose) is None
+    own = repository / "packages" / "moseq2-common" / "moseq2_common"
+    own.mkdir(parents=True)
+    (own.parent / "pyproject.toml").write_text("")
+    assert _checkout(own) == repository
 
 
 # ------------------------------------------------------------ what identifies a file

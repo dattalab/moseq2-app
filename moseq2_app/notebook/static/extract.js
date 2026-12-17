@@ -3,8 +3,8 @@
 // each extracting row the time it has left, and the list when the page last heard how the run stands.
 // State from Python: `recordings` (each with its plan; a failing one, whose animal could not be measured, with
 // its `problem`), `facts` (what the recordings decide for every extraction, shown as facts), `sections`, `saved`,
-// `run` and `problem`.
-// While a run is shown going on, the page asks Python every few seconds where it stands.
+// `run`, `status` (a run that is not this page's, `elsewhere`) and `problem`. While a run is shown going on, here or
+// elsewhere, the page asks Python every few seconds where it stands.
 
 // How often, in milliseconds, the page asks where a run going on stands.
 const POLL_EVERY = 3000;
@@ -133,6 +133,16 @@ function render({ model, el }) {
         h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button",
           onclick: () => model.send({ action: "stop" }) }, "Stop")));
     }
+    const status = model.get("status") || {};
+    if (status.elsewhere) {
+      return h("div", { class: "m2-footer dirty" },
+        h("div", { class: "m2-footer-text" },
+          h("div", { class: "m2-footer-title" }, status.text),
+          "Extract can start again once that run ends; this list keeps up with it."),
+        h("div", { class: "m2-buttons" },
+          h("button", { class: "m2-button primary", type: "button", disabled: true },
+            targets.length ? label(targets.length) : "Extract")));
+    }
     if (run.state === "finished") {
       const failed = Object.entries(run.items).filter(([, v]) => v.state === "failed").map(([k]) => k);
       return h("div", { class: "m2-footer" },
@@ -195,12 +205,13 @@ function render({ model, el }) {
   model.on("change:problem", paint);
   model.on("change:sections", paint);
   model.on("change:facts", paint);
+  model.on("change:status", paint);
   model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
   paint();
   // Ask where the run stands while this page shows it going on: a cluster run's rows follow its jobs, and on
-  // either kind the list's "Last updated" moves.
+  // either kind the list's "Last updated" moves. A run that is not this page's is asked after too, until it ends.
   const poll = setInterval(() => {
-    if (model.get("run").state === "running") model.send({ action: "poll" });
+    if (model.get("run").state === "running" || (model.get("status") || {}).elsewhere) model.send({ action: "poll" });
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }
