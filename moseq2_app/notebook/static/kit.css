@@ -98,6 +98,7 @@
 .m2-section-title + .m2-row { border-top: none; }
 .m2-row-label { font-weight: 600; }
 .m2-row-help { font-size: 12.5px; color: var(--m2-soft); margin-top: 3px; }
+.m2-fact { font-size: 13.5px; padding-top: 1px; }
 @media (max-width: 640px) { .m2-row { grid-template-columns: 1fr; } }
 .m2 a.m2-doc, .m2 a.m2-doc:visited { color: var(--m2-navy); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: help; }
 

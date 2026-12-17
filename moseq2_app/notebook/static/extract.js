@@ -1,7 +1,8 @@
 // Step 3, Extract: what this run will do (one row per recording), where it runs, more settings
 // folded away, and a footer with the button that starts it. While it runs, the rows show progress,
 // each extracting row the time it has left, and the list when the page last heard how the run stands.
-// State from Python: `recordings` (each with its plan), `sections`, `saved`, `run` and `problem`.
+// State from Python: `recordings` (each with its plan), `facts` (what the recordings decide for every
+// extraction, shown as facts), `sections`, `saved`, `run` and `problem`.
 // While a run is shown going on, the page asks Python every few seconds where it stands.
 
 // How often, in milliseconds, the page asks where a run going on stands.
@@ -147,6 +148,13 @@ function render({ model, el }) {
           targets.length ? label(targets.length) : "Nothing to extract")));
   }
 
+  function factsSection(facts) {
+    if (!facts || !facts.length) return null;
+    return h("div", { class: "m2-section" },
+      h("div", { class: "m2-section-title" }, "This project"),
+      facts.map((f) => row(f, h("div", { class: "m2-fact" }, f.value))));
+  }
+
   function warnings(lines) {
     const seen = [...new Set(lines.filter((l) => l.kind === "warning").map((l) => l.text))];
     if (!seen.length) return null;
@@ -170,6 +178,7 @@ function render({ model, el }) {
           sortHeader(sort, (s) => { sort = s; paint(); }),
           sortRows([...shownRows, ...extra], active ? run : {}, sort).map((r) => planRow(r, active ? run.items[r.id] : null)))),
         active ? warnings(model.get("lines")) : null),
+      active ? null : factsSection(model.get("facts")),
       ...model.get("sections").map(settingsSection),
       actionFooter(run, targets)].filter(Boolean));
   }
@@ -178,6 +187,7 @@ function render({ model, el }) {
   model.on("change:recordings", paint);
   model.on("change:problem", paint);
   model.on("change:sections", paint);
+  model.on("change:facts", paint);
   model.on("change:saved", () => { draft = structuredClone(model.get("saved")); paint(); });
   paint();
   // Ask where the run stands while this page shows it going on: a cluster run's rows follow its jobs, and on

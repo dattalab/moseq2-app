@@ -1,7 +1,7 @@
 """The notebook's Extraction diagnostics step: ``from moseq2_app.notebook import diagnostics`` then ``diagnostics()``.
 
 Running the cell compares every extracted recording, as 1.x's QC cell did
-(today's outlier test and per-recording tests, ``moseq2_app.roi.validation``),
+(today's outlier test and per-recording tests, ``moseq2_app.validation``),
 and opens a GUI showing the recordings that extracted unusually, each with why
 in a plain sentence, "Show extraction" and a switch between keeping it and
 leaving it out; how every recording compares; any recording's measures frame by
@@ -91,10 +91,11 @@ def flagged(found) -> dict:
 def todays_qc(project: Project):
     """What 1.x's QC cell (``validate_extractions``) computed on ``project``: the flags of each session, keyed
     by uuid, after the outlier test and the per-session tests, and the scalar table."""
-    from moseq2_app.roi import validation
-    from moseq2_app.roi.sessions import extraction_movies
+    from moseq2_app import validation
 
-    paths = extraction_movies(str(project.folder))
+    # each session's movie, in its folder in aggregate_results/
+    paths = {movie.parent.name: str(movie)
+             for movie in sorted((Path(project.folder) / "aggregate_results").glob("*/results.mp4"))}
     status = validation.make_session_status_dicts(paths)
     scalars = validation.get_scalar_df(paths)
     status = validation.get_scalar_anomaly_sessions(scalars, status)
@@ -523,7 +524,7 @@ def test_leave_out_saves_exclude_and_updates_setup(tmp_path, extracted, in_folde
 @pytest.fixture
 def comparisons(monkeypatch):
     """How many times the recordings were compared: the calls to the outlier test's scalar table."""
-    from moseq2_app.roi import validation
+    from moseq2_app import validation
 
     calls = []
     real = validation.get_scalar_df

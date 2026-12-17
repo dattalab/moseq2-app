@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from moseq2_app.roi.validation import (
+from moseq2_app.validation import (
     count_frames_with_small_areas,
     count_stationary_frames,
     make_session_status_dicts,

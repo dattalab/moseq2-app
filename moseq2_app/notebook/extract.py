@@ -22,6 +22,12 @@ cancelled. Stop cancels the jobs (``moseq2_extract.project.stop``). The jobs do
 not depend on the notebook: a GUI opened while any job of the latest submission
 is queued or running, or after one failed, shows that submission's rows again.
 
+"This project" shows, as facts rather than settings, what the included
+recordings' cached startup probes decide for every extraction
+(``moseq2_app.preview.project_facts``): the output crop, the same for every
+recording, and the animals' size class. Before any recording has a probe it
+says they are measured when extraction starts (or when Setup opens).
+
 Above the rows, a run going on shows when the page last heard how it stands
 (``run["checked"]``): the page asks every few seconds while it shows a run going
 on, on this computer as on the cluster. Beside each recording's bar, its length
@@ -60,6 +66,43 @@ def _length(seconds: float) -> str:
     return f"Recording length: {length}"
 
 
+#: The animals' size classes as "This project" names them (Claude's drafts, for John).
+SCALE_NAMES = {"mice": ("mouse", "mice"), "rats": ("rat", "rats"), "pups": ("pup", "pups")}
+
+#: What "This project" says about each fact (Claude's drafts, for John).
+CROP_HELP = ("The square each frame of the animal is cut to: the same for every recording, set by the largest "
+             "animal the recordings show.")
+ANIMALS_HELP = "The animals' size, which picks the networks extraction uses, measured in each recording."
+NOT_MEASURED = "Measured when extraction starts, or when Setup opens."
+
+
+def project_facts(facts: Mapping) -> list[dict]:
+    """"This project"'s rows, each a label, its help and its value, from ``moseq2_app.preview.project_facts``."""
+    crop = facts["crop"]
+    if crop is None:
+        crop_text = animals_text = NOT_MEASURED
+    else:
+        side = crop["crop_size_px"] * crop["pixel_size_mm"]
+        crop_text = (f"{crop['crop_size_px']} by {crop['crop_size_px']} pixels at {crop['pixel_size_mm']:.2f} mm a "
+                     f"pixel, {side:.0f} mm across")
+        scales = facts["scales"]
+        if len(scales) == 1:
+            ((scale, n),) = scales.items()
+            animals_text = (f"{SCALE_NAMES[scale][1].capitalize()}, in "
+                            + ("the one recording" if n == 1 else f"all {n} recordings"))
+        else:
+            parts = [f"{SCALE_NAMES[scale][1]} in {n} {'recording' if n == 1 else 'recordings'}"
+                     for scale, n in sorted(scales.items(), key=lambda item: -item[1])]
+            animals_text = ", ".join(parts)
+            animals_text = animals_text[0].upper() + animals_text[1:]
+        if facts["measured"] < facts["recordings"]:
+            so_far = f" ({facts['measured']} of {facts['recordings']} recordings measured so far)"
+            crop_text += so_far
+            animals_text += so_far
+    return [{"label": "Crop", "help": CROP_HELP, "value": crop_text},
+            {"label": "Animals", "help": ANIMALS_HELP, "value": animals_text}]
+
+
 #: Where a cluster run happens, as the ``run`` trait says it.
 CLUSTER = "the cluster"
 
@@ -89,6 +132,8 @@ class ExtractWidget(RunningStep):
     PHASE = "extraction"
 
     recordings = traitlets.List().tag(sync=True)
+    #: "This project"'s rows (``project_facts``).
+    facts = traitlets.List().tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "extract.js")
 
     def __init__(self, project: Project | None = None):
@@ -139,6 +184,9 @@ class ExtractWidget(RunningStep):
                     field["hint"] = f"About {hours} {'hour' if hours == 1 else 'hours'} for these recordings."
         self.sections = [{"title": "Where it runs", "fields": where}]
         self.saved = saved
+        from moseq2_app import preview
+
+        self.facts = project_facts(preview.project_facts(self.project))
         self._pick_up(planned)
 
     def _pick_up(self, planned) -> None:

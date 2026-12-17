@@ -1,14 +1,11 @@
 """Which files in a project are its recordings.
 
-Two places look for a project's recordings: the app's session listing
-(``get_sessions`` in ``moseq2_app.roi.sessions``) and extraction
-(``moseq2_extract.project.extract``, which the notebook's Extract step and
-``moseq2 extract`` run). Both go through one finder,
+Extraction (``moseq2_extract.project.extract``, which the notebook's Extract
+step and ``moseq2 extract`` run) finds a project's recordings with
 ``find_recordings`` in ``moseq2_extract.recordings``, so each test here builds a
-project of empty files and asks each caller what it found. Nothing is opened,
+project of empty files and asks extraction what it found. Nothing is opened,
 so empty files are enough. Extraction takes the extensions and the depth to
-search from the project's ``config.yaml`` and reports what it found on stderr;
-the listing takes them as arguments and prints to stdout.
+search from the project's ``config.yaml`` and reports what it found on stderr.
 """
 
 from __future__ import annotations
@@ -19,19 +16,17 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from moseq2_app.roi.sessions import get_sessions
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract.project import generate_config
 
-#: Every extension each caller is asked for here, so that the callers differ
-#: only in how they search.
+#: Every extension extraction is asked for here.
 ALL = ("dat", "avi", "mkv", "tar.gz")
 
 #: Where each caller writes what it found.
-STREAM = {"listing": "out", "extraction": "err"}
+STREAM = {"extraction": "err"}
 
-#: The two messages a user saw for a project the callers found nothing in.
+#: The two messages a user saw for a project nothing was found in.
 OLD_EMPTY = (
     "Extraction Progress: 0 out of 0 session(s) extracted",
     "No sessions to show. There are either no sessions present or they are all extracted.",
@@ -54,7 +49,7 @@ def project_config(root, **extract):
     """``root/config.yaml`` as ``generate_config`` writes it, with ``extract`` set in its extract section."""
     config = Path(root) / "config.yaml"
     if not config.exists():
-        generate_config(str(config), "k2", overwrite=True)
+        generate_config(str(config), overwrite=True)
     data = read_yaml(str(config))
     data["extract"].update(extract)
     write_config(data, str(config))
@@ -72,15 +67,12 @@ def chosen(monkeypatch):
 
 @pytest.fixture
 def callers(chosen):
-    """The two callers, each returning the recordings it found as sorted paths.
+    """Extraction, returning the recordings it found as sorted paths.
 
     Extraction is stopped before it extracts anything: the list it would have
     extracted is what it found.
     """
     from moseq2_extract.project import extract
-
-    def listing(root, exts=ALL, **kw):
-        return sorted(get_sessions(str(root), skip_extracted=False, extensions=tuple(exts), **kw))
 
     def extraction(root, exts=ALL, max_depth=5):
         chosen.clear()
@@ -88,14 +80,14 @@ def callers(chosen):
         extract(Project.at(root))
         return sorted(chosen)
 
-    return {"listing": listing, "extraction": extraction}
+    return {"extraction": extraction}
 
 
 def found_by_each(callers, root, **kw):
     return {name: find(root, **kw) for name, find in callers.items()}
 
 
-def test_recordings_one_and_two_levels_down_are_found_by_both(callers, tmp_path):
+def test_recordings_one_and_two_levels_down_are_found(callers, tmp_path):
     """A project grouped by condition keeps its sessions two levels down
     (``GroupC/mouse21_session/depth.dat``, the layout in moseq2-app#289)."""
     root = tmp_path / "project"
@@ -154,7 +146,7 @@ def test_moseq2_extract_searches_deeper_when_asked(tmp_path, chosen):
     assert chosen == [str(deep)]
 
 
-@pytest.mark.parametrize("caller", ["listing", "extraction"])
+@pytest.mark.parametrize("caller", ["extraction"])
 def test_a_folder_without_metadata_is_found_with_a_warning(callers, tmp_path, capsys, caller):
     """Extraction writes a default metadata.json when there is none, so the
     recording is found; the warning names the folder."""
@@ -201,8 +193,8 @@ def test_a_symlinked_folder_is_searched_and_a_loop_ends(callers, tmp_path):
 
 
 def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys):
-    """The listing and extraction say where they looked and what counts as a recording, rather than "No
-    sessions to show" or nothing at all."""
+    """Extraction says where it looked and what counts as a recording, rather than "No sessions to show" or
+    nothing at all."""
     from moseq2_extract.project import extract
 
     root = tmp_path / "project"
@@ -211,13 +203,10 @@ def test_an_empty_project_says_where_it_looked_and_what_counts(tmp_path, capsys)
     project_config(root)
     capsys.readouterr()
 
-    assert get_sessions(str(root), skip_extracted=False) == []
-    listing_out = capsys.readouterr().out
-
     extract(Project.at(root))
     extract_out = capsys.readouterr().err
 
-    for out in (listing_out, extract_out):
+    for out in (extract_out,):
         for old in OLD_EMPTY:
             assert old not in out
         assert f"No recordings found under {root}." in out
