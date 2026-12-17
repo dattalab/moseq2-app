@@ -40,8 +40,8 @@ A run followed live says how far it has got and how long it has left. Its
 progress keeps ``counting``, whether its counted bar has begun (a run that has
 started and not yet begun counting is starting up: an extraction before its
 first pass begins), and ``step_times``, ``[seconds, done]``
-marks (``mark_step``): when the counted bar began, then its latest steps,
-``KEPT_STEP_TIMES`` marks in all. A time left is estimated from the steps done
+marks (``mark_step``): when the counted bar began, or when its clock was started
+(``start_clock``), then its latest steps, ``KEPT_STEP_TIMES`` marks in all. A time left is estimated from the steps done
 since the bar began over the time they took, which one slow or quick step
 moves little. A notebook GUI's
 reporter keeps the same in each row it draws; such a reporter also marks the
@@ -68,7 +68,7 @@ from moseq2_common.slurm import terminated
 
 __all__ = ["KEPT_STEP_TIMES", "Progress", "ProgressFileReporter", "Reporter", "TerminalReporter", "checkpoint",
            "current", "default_reporter", "iterate", "mark_step", "progress", "read_progress", "reporting", "running",
-           "working_on"]
+           "start_clock", "working_on"]
 
 
 @runtime_checkable
@@ -118,6 +118,11 @@ class _TqdmProgress:
 
     def advance(self, n: int = 1) -> None:
         self._bar.update(n)
+
+    def start_clock(self) -> None:
+        done = self._bar.n
+        self._bar.reset(total=self._bar.total)
+        self._bar.n = self._bar.last_print_n = done
 
     def __enter__(self) -> _TqdmProgress:
         return self
@@ -208,6 +213,15 @@ def progress(label: str, total: int | None = None, *, unit: str = "", show: bool
     return current().progress(label, total, unit=unit)
 
 
+def start_clock(bar: Progress) -> None:
+    """Time ``bar`` from now: its time left is estimated from the steps done after this rather than from when the bar
+    began, so work the bar's stage does before its first step (a model fitted first) is not counted as its steps'
+    time. A bar that keeps no clock is left as it is."""
+    start = getattr(bar, "start_clock", None)
+    if start is not None:
+        start()
+
+
 def iterate(items: Iterable, label: str, *, total: int | None = None, unit: str = "", show: bool = True) -> Iterator:
     """``items``, one at a time, with a bar ``label`` advanced as each is done (``progress``)."""
     if total is None and hasattr(items, "__len__"):
@@ -269,6 +283,11 @@ class _FileBar:
         if self._counted:
             self._owner._advance(n)
         self._also.advance(n)
+
+    def start_clock(self) -> None:
+        if self._counted:
+            self._owner._start_clock()
+        start_clock(self._also)
 
     def __enter__(self) -> _FileBar:
         self._also.__enter__()
@@ -336,6 +355,10 @@ class ProgressFileReporter:
     def _set(self, **values) -> None:
         with self._lock:
             self._state.update(values)
+
+    def _start_clock(self) -> None:
+        with self._lock:
+            self._state["step_times"] = mark_step([], self._state["done"])
 
     def _advance(self, n: int) -> None:
         with self._lock:

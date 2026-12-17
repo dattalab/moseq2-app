@@ -141,6 +141,28 @@ def test_the_progress_bar_ends_the_wait_once_stop_is_pressed():
         client.cancel(futures)
 
 
+def test_the_progress_bar_ends_the_wait_once_sigterm_has_reached_the_step(monkeypatch):
+    """A cluster job's SIGTERM whose interrupt was lost (``moseq2_common.slurm.terminated``) ends the wait at the next
+    redraw with ``KeyboardInterrupt``, as a checkpoint does, with the bar closed."""
+    import dask
+    from dask.distributed import Client, LocalCluster
+
+    from moseq2_pca.pca import util as pca_util
+
+    with LocalCluster(n_workers=1, threads_per_worker=1, processes=False, dashboard_address=None) as cluster, \
+            Client(cluster) as client:
+        futures = client.compute([dask.delayed(time.sleep)(3)])
+        reporter = CollectingReporter()
+        monkeypatch.setattr(pca_util, "terminated", lambda: True)
+        started = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            pca_util._ReportedProgress(futures, pca_util.TRAINING_BAR, reporter)
+        monkeypatch.undo()
+        assert time.monotonic() - started < 2.5
+        assert all(bar.closed for bar in reporter.bars)
+        client.cancel(futures)
+
+
 def _scored(project):
     from moseq2_pca.project import scores_and_changepoints, train_pca
 

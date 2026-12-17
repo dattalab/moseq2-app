@@ -100,8 +100,9 @@ def extract(input_file: str, output_dir: str | None, opts: ExtractOptions, *, uu
     a recording whose ``results.h5`` exists is left as it is, before anything about it is checked. A ``.dat``
     recording is compressed into an ``.avi`` beside it afterwards when ``opts.compress`` is on. What it does is
     reported to ``reporter`` (``moseq2_common.report``; the caller's, or the default, when None), and it stops
-    at the next batch of frames when the reporter says the person asked it to (``StepStopped``), leaving the
-    recording's previous outputs as they were.
+    at its next checkpoint when the reporter says the person asked it to (``StepStopped``): before the next frame
+    of the first pass, before the trajectory, before the next slab of the second pass or before the contact sheet
+    (``moseq2_extract.depth.run``, "Progress and Stop"), leaving the recording's previous outputs as they were.
     """
     with reporting(reporter):
         return _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, crop_size_px)
@@ -115,7 +116,7 @@ def _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, c
     if opts.skip_completed and outputs_in(folder).h5.is_file():
         current().status(SKIPPED.format(recording=input_file))
         return ExtractResult(h5_file=None)
-    check_inputs("extract", {input_file: RECORDING_ADVICE})
+    check_inputs("Extract", {input_file: RECORDING_ADVICE})
     if record is None:
         record = start_record("extract", opts, [])
     h5 = run.extract(input_file, folder, opts, record=record, uuid=str(uuid) if uuid else str(uuid4()),

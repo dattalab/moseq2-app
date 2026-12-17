@@ -3,7 +3,9 @@
 In a fresh Python process, every module of the six packages is imported, then a
 few frames of ``extract_projects.walking_recording`` are extracted with the
 networks that run for real (``moseq2_extract.depth.run.extract``), and neither
-step may bring ``torch``, or any module under it, into ``sys.modules``. The
+step may try to import ``torch``, or any module under it. A finder put first on
+``sys.meta_path`` records every such attempt, so an import guarded by
+``try``/``except ImportError`` is caught on a computer without torch too. The
 untethered track always runs; the cabled track runs when the cable model is in
 this computer's model cache (``moseq2_extract.depth.models.model_path`` without
 a download), and is skipped, saying so, when it is not, since the test never
@@ -23,14 +25,28 @@ from extract_projects import walking_recording
 #: The frames each track extracts.
 N_FRAMES = 30
 
-#: Imports every module of the six packages, extracts the recording on the tracks asked for, and prints the torch
-#: modules in ``sys.modules`` after the imports and after each extraction, with how many modules it imported.
+#: Records every attempt to import torch, then imports every module of the six packages, extracts the recording on
+#: the tracks asked for, and prints the torch imports tried so far, and the torch modules in ``sys.modules``, after
+#: the imports and after each extraction, with how many modules it imported.
 CHILD = r'''
-import importlib, json, pkgutil, sys
+import importlib, importlib.abc, json, pkgutil, sys
 from pathlib import Path
 
+tried = []
+
+class TorchImports(importlib.abc.MetaPathFinder):
+    """Notes every import of torch or a module under it, and leaves finding it to the finders after it."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "torch" or name.startswith("torch."):
+            tried.append(name)
+        return None
+
+sys.meta_path.insert(0, TorchImports())
+
 def torch_modules():
-    return sorted(name for name in sys.modules if name == "torch" or name.startswith("torch."))
+    loaded = [name for name in sys.modules if name == "torch" or name.startswith("torch.")]
+    return sorted(set(tried) | set(loaded))
 
 imported = 0
 for name in ("moseq2_common", "moseq2_extract", "moseq2_pca", "moseq2_model", "moseq2_viz", "moseq2_app"):

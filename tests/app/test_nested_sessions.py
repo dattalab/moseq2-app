@@ -55,11 +55,13 @@ def session_folder(root, where):
 
 
 def empty_session(root, where, recording="depth.dat"):
-    """A session folder at ``root/where`` holding an empty recording."""
+    """A session folder at ``root/where`` holding an empty recording, with a mouse's startup probe cached for it
+    (``cache_probe``), since an empty file can't be measured."""
     folder = Path(root, where)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / recording).touch()
     (folder / "metadata.json").write_text("{}")
+    cache_probe(Project.at(root), f"{where}/{recording}")
     return folder / recording
 
 

@@ -3,8 +3,9 @@
 Extraction (``moseq2_extract.project.extract``, which the notebook's Extract
 step and ``moseq2 extract`` run) finds a project's recordings with
 ``find_recordings`` in ``moseq2_extract.recordings``, so each test here builds a
-project of empty files and asks extraction what it found. Nothing is opened,
-so empty files are enough. Extraction takes the extensions and the depth to
+project of empty files and asks extraction what it found. Nothing is opened:
+each recording found has a mouse's startup probe cached (``cache_probes``), so
+empty files are enough. Extraction takes the extensions and the depth to
 search from the project's ``config.yaml`` and reports what it found on stderr.
 """
 
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from extract_projects import cache_probe, cache_probes
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract.project import generate_config
@@ -77,6 +79,7 @@ def callers(chosen):
     def extraction(root, exts=ALL, max_depth=5):
         chosen.clear()
         project_config(root, extensions=[f".{e}" for e in exts], max_depth=max_depth)
+        cache_probes(Project.at(root))
         extract(Project.at(root))
         return sorted(chosen)
 
@@ -130,6 +133,7 @@ def test_moseq2_extract_searches_deeper_when_asked(tmp_path, chosen):
     root = tmp_path / "project"
     deep = session(root, "a", "b", "c", "d", "e", "f")
     project_config(root)
+    cache_probe(Project.at(root), "a/b/c/d/e/f/depth.dat")
 
     before = os.getcwd()
     os.chdir(root)

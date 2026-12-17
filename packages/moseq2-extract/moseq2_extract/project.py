@@ -242,7 +242,7 @@ def recording_probe(project: Project, recording: str | os.PathLike, *, threads: 
         if failed is not None:
             raise failed
         try:
-            check_inputs("extract", {recording: steps.RECORDING_ADVICE})
+            check_inputs("Extract", {recording: steps.RECORDING_ADVICE})
             probe = measure_probe(recording, threads=threads)
         except InputError as error:
             _write_failure(project, recording, error)
@@ -1413,7 +1413,7 @@ def _step_times(value) -> tuple:
         return ()
 
 
-def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> dict:
+def _job_counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> dict:
     """How far the job has got (``done``, ``total``, ``counting``, ``step_times``, the pass it is in as ``stage``)
     and when that was written (``updated``), from ``progress``, unless the run seen before, of the same job, was
     read from a newer file: a progress file read through a cache may be older than the last one seen, or missing.
@@ -1477,7 +1477,7 @@ def cluster_runs(project: Project, *, previous: Mapping[str, RecordingRun] | Non
             runs[key] = before
             continue
         read = progress[key]
-        counts = _counts(read, before, job_id)
+        counts = _job_counts(read, before, job_id)
         done, total, updated = counts["done"], counts["total"], counts["updated"]
         stamp = dict(key=key, job_id=job_id, submitted=record.get("submitted"), **counts)
         job = states.get(job_id)

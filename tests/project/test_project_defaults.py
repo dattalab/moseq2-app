@@ -210,7 +210,7 @@ def test_moseq2_extract_works_on_the_project_it_runs_in(project, monkeypatch):
 
     calls = []
 
-    def extract(project_, *, recordings=None, settings=None, reporter=None):
+    def extract(project_, *, recordings=None, settings=None, reporter=None, command_line=False):
         calls.append((project_, recordings))
         return extraction.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
 

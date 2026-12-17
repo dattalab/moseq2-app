@@ -181,7 +181,7 @@ def test_an_empty_recording_is_named_as_empty_before_it_is_measured(tmp_path, ra
     result = _run(["setup"], folder)
 
     assert result.exit_code == 0, result.output
-    assert f"Warning: empty/depth.avi: measuring the animal failed. extract needs {folder / 'empty' / 'depth.avi'}, " \
+    assert f"Warning: empty/depth.avi: measuring the animal failed. Extract needs {folder / 'empty' / 'depth.avi'}, " \
            "which is empty. Check that it is the recording you meant and that it was copied completely, or copy it " \
            "again from where it was recorded. Extract stops at this recording, and the Animals suggestion leaves it " \
            "out." in result.stderr.splitlines()

@@ -40,6 +40,7 @@ import h5py
 import numpy as np
 import pytest
 
+from extract_projects import cache_probe
 from video import index_is_at_the_front, probe
 
 from moseq2_common.project import Project
@@ -124,9 +125,9 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
 
     The step finds recordings with ``find_recordings``, which decides from
     filenames alone and never opens anything. The config is the one
-    ``generate_config`` writes. An empty file has no animal to measure, so the
-    step caches no probe for it and leaves what is wrong to the extraction, which
-    the stand-in replaces.
+    ``generate_config`` writes. An empty file has no animal to measure, so each
+    has a mouse's startup probe cached (``cache_probe``), and the step measures
+    none of them.
     """
     from moseq2_extract.project import generate_config
 
@@ -136,6 +137,7 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
         session.mkdir(parents=True)
         (session / f"depth{extension}").touch()
         (session / "metadata.json").write_text("{}")
+        cache_probe(Project.at(root), f"{name}/depth{extension}")
     generate_config(str(root / "config.yaml"), overwrite=True)
     return root
 

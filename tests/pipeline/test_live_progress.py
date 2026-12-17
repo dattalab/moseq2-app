@@ -110,6 +110,32 @@ def test_a_row_in_stages_counts_each_from_zero_and_is_done_once_the_last_ends(tm
     assert [done for _, done in marks[0]] == [0], "the second stage's times begin again"
 
 
+def test_a_row_whose_clock_is_started_is_timed_from_then(tmp_path):
+    """An extraction's second pass fits its models before its first frame: started then
+    (``moseq2_common.report.start_clock``), the row's time left counts from that moment, at the steps done."""
+    import time
+
+    from moseq2_common.report import start_clock
+
+    def work(reporter):
+        with working_on("a"):
+            with reporter.stage_progress("a", "Pass 2 of 2", 4, unit="frames", last=True) as bar:
+                bar.advance()
+                time.sleep(0.05)
+                start_clock(bar)
+                bar.advance(3)
+
+    widget = _step(tmp_path, work)
+    seen = _watch(widget, "a")
+    widget.start()
+    run = widget.wait(30)
+
+    assert run["state"] == "finished", widget.problem
+    marks = [item["step_times"] for item in seen if item.get("state") == "running"]
+    assert [[done for _, done in m] for m in marks] == [[0], [0, 1], [1], [1, 4]]
+    assert marks[2][0][0] > marks[1][-1][0], "the clock starts when it is started, not when the bar began"
+
+
 def test_a_row_whose_work_fails_before_its_bar_shows_the_problem(tmp_path):
     def work(reporter):
         try:
