@@ -2,8 +2,9 @@
 
 Each recording's startup probe is measured once and cached in the project under the recording's
 fingerprint (``moseq2_extract.project.probe_file``), so a recording replaced by another is measured
-again and a damaged cache file is measured again rather than read. A recording that cannot be measured
-is left out of the probes, and extracting it says what is wrong.
+again, and a damaged cache file, or one measured by another segmenter than the one installed, is measured
+again rather than read. A recording that cannot be measured is left out of the probes, and extracting it
+says what is wrong.
 
 ``suggest_cable`` reads every probe's cable score: rat-sized recordings are never flagged, half the
 mouse recordings or more showing a cable suggests the cabled track, and a few showing one says the
@@ -21,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from extract_projects import cache_probe, mouse_probe, walking_recording
+from extract_projects import cache_probe, mouse_probe, stand_in_cable_model, walking_recording
 from moseq2_common.project import Project
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract import project as extraction
@@ -92,6 +93,23 @@ def test_a_damaged_cache_file_is_measured_again(project, monkeypatch):
 
     assert list(probes) == [KEY]
     assert measured == [str(Path(project.folder) / KEY)]
+
+
+def test_a_probe_measured_by_another_segmenter_is_measured_again(project, monkeypatch):
+    from moseq2_extract.depth import models
+
+    installed = models.MODELS["segmenter"].sha256
+    extraction.measure_probes(project)
+    path = extraction.probe_file(project, Path(project.folder) / KEY)
+    cached = read_yaml(str(path))
+    assert cached["segmenter_sha256"] == installed
+    write_config({**cached, "segmenter_sha256": "0" * 64}, str(path))
+    measured = _measurements(monkeypatch)
+
+    assert extraction.cached_probe(project, Path(project.folder) / KEY) is None
+    assert list(extraction.measure_probes(project)) == [KEY]
+    assert measured == [str(Path(project.folder) / KEY)]
+    assert read_yaml(str(path))["segmenter_sha256"] == installed
 
 
 def test_two_threads_asking_at_once_measure_a_recording_once(project, monkeypatch):
@@ -221,8 +239,10 @@ def test_a_short_or_unreadable_recording_asks_for_one_hour(monkeypatch):
 
 
 @pytest.mark.parametrize("tethered, time", [(False, "5:00:00"), (True, "15:00:00")], ids=["untethered", "cabled"])
-def test_a_submitted_job_asks_for_its_tracks_time(project, monkeypatch, fake_slurm, tethered, time):
+def test_a_submitted_job_asks_for_its_tracks_time(project, monkeypatch, fake_slurm, tethered, time,
+                                                  tmp_path_factory):
     fake_slurm.hold()
+    stand_in_cable_model(monkeypatch, tmp_path_factory.mktemp("models"))
     data = read_yaml(str(project.config_file))
     data["tethered"] = tethered
     data["computing"]["extract"].update(cluster_type="slurm")

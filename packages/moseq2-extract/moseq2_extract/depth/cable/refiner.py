@@ -61,20 +61,26 @@ class CableTrackScaleError(ExpectedError):
     """A recording the cabled track can't extract because its animal is rat-sized."""
 
 
-def require_mouse_scale(probe: Probe, recording: str) -> None:
-    """Raise ``CableTrackScaleError`` when the probe put ``recording``'s animal at the rat grid scale."""
+def require_mouse_scale(probe: Probe, recording: str, *, in_project: bool = True) -> None:
+    """Raise ``CableTrackScaleError`` when the probe put ``recording``'s animal at the rat grid scale. The message
+    names the project's Animals setting when ``in_project``, else ``moseq2 standalone extract``'s ``--cable``."""
     if probe.grid_scale >= mc.GRID_SCALE_MOUSE:
         return
+    found = (f"{recording} holds a rat-sized animal (median area {probe.area_mm2:,.0f} mm², measured by the startup "
+             "probe), and ")
+    cannot = " The cable repair was trained on mice and can't be used on a rat's recording."
+    without = " The recording is then extracted without the cable repair."
+    if in_project:
+        raise CableTrackScaleError(
+            found + "the project's Animals setting says the animals wear a cable or an implant." + cannot,
+            title="The cable repair is for mice only",
+            fix="in Setup, set Animals to No cable and press Extract again." + without,
+            command_line_fix="run `moseq2 setup --no-cable` in the project folder, then `moseq2 extract` again."
+                             + without)
+    fix = "extract it again with `moseq2 standalone extract --no-cable`." + without
     raise CableTrackScaleError(
-        f"{recording} holds a rat-sized animal (median area {probe.area_mm2:,.0f} mm², measured by the startup "
-        "probe), and the project's Animals setting says the animals wear a cable or an implant. The cable repair "
-        "was trained on mice and can't be used on a rat's recording.",
-        title="The cable repair is for mice only",
-        fix="in Setup, set Animals to No cable and press Extract again. The recording is then extracted without "
-            "the cable repair.",
-        command_line_fix="run `moseq2 setup --no-cable` in the project folder, then `moseq2 extract` again (outside "
-                         "a project, `moseq2 standalone extract --no-cable`). The recording is then extracted "
-                         "without the cable repair.")
+        found + "`--cable` (or `tethered: true` in the `--config-file`) says it wears a cable or an implant." + cannot,
+        title="The cable repair is for mice only", fix=fix, command_line_fix=fix)
 
 
 @dataclass(frozen=True)

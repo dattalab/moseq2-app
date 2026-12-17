@@ -2,7 +2,8 @@
 
 **Extracting a recording** (``extract``) runs in four parts.
 
-1. *What the passes read* (``prepare``): the recording opened (``reader.open_recording``); its
+1. *What the passes read* (``prepare``): the recording opened (``reader.open_recording``), with its
+   lens (``intrinsics.resolve``) and its ``metadata.json`` (``output.acquisition_metadata``); its
    timestamps read and matched to its frames before any frame is read (``timestamps.find``,
    ``timestamps.match``): extra timestamps are left unused, up to a second of frames past the last
    timestamp are left out, and more stops the extraction (``timestamps.TimestampCountError``). An
@@ -11,8 +12,8 @@
    frame interval the passes use from the median interval of the timestamps read
    (``timestamps.nominal_interval_ms``) and the frame rate written for the steps after from the same
    median to the nearest whole frame per second (``moseq2_common.timestamps.rate_from_timestamps``, else
-   the rate the video declares); its lens (``intrinsics.resolve``); ``SAMPLE_FRAMES`` frames spread across
-   it and Stage 1 built from them (``stage1.build_stage1``); the startup probe, measured on those frames
+   the rate the video declares); ``SAMPLE_FRAMES`` frames spread across it and Stage 1 built from them
+   (``stage1.build_stage1``); the startup probe, measured on those frames
    (``probe.probe_recording``) or the one a project cached, and the background switched as the probe found
    the recording (``probe.apply_probe``). The frames extracted are ``[first, last)`` of the frames with a
    timestamp (``frame_range``): ``num_frames`` takes the first of those, and ``frame_trim``'s end trim
@@ -20,7 +21,8 @@
 2. *The streaming pass* (``loop.stream``) over those frames through the track ``tethered`` picks
    (``loop.UntetheredTrack``, ``loop.CabledTrack``), each frame's crop written to the pass-one cache
    (``output.FrameCache``) and its picture to ``results.mp4`` (``output.Movie``). The cabled track
-   refuses a rat-sized animal first (``cable.refiner.require_mouse_scale``).
+   refuses a rat-sized animal first (``cable.refiner.require_mouse_scale``), naming the project's
+   Animals setting when the run's record names a project, else ``--cable``.
 3. *The trajectory* (``trajectory``): the heading model over every frame
    (``heading.hmm.heading_hmm``), each frame's crop angle (its body axis, turned by half a turn where
    the heading points against it), and the smoothed heading and centroid (``heading.smooth``).
@@ -39,7 +41,14 @@
    a frame whose written mask is empty keeps the streaming pass's area.
 
 Then the 17 scalars (``heading.smooth.trajectory_scalars``), the per-frame confidence and its summary
-(``qc``), and the contact sheet. ``results.h5``, ``results.mp4`` and ``results_qc.png`` are written
+(``qc``), and the contact sheet.
+
+**Progress and Stop.** The recording's bar (``loop.BAR``) counts each frame of the streaming pass and then
+each slab of the second pass (``second_pass_steps``), and ends when the outputs are written, so a
+GUI's row reads done only then. A Stop is checked before each frame, before the trajectory, before each
+slab of the second pass and before the contact sheet.
+
+``results.h5``, ``results.mp4`` and ``results_qc.png`` are written
 under temporary names and renamed when all three are complete, ``results.h5`` last
 (``moseq2_common.records.atomic_outputs``), so a recording is extracted exactly when its
 ``results.h5`` exists; a Stop or a failure leaves the folder's previous outputs as they were. The
@@ -76,13 +85,13 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from moseq2_common.records import Record, StepInputError, atomic_outputs, start_record, write_h5_record
-from moseq2_common.report import current
+from moseq2_common.report import checkpoint, current, progress
 from moseq2_common.timestamps import rate_from_timestamps
 
 from moseq2_extract.depth import models
@@ -97,7 +106,7 @@ from moseq2_extract.depth.heading.smooth import (
     warp_crops,
 )
 from moseq2_extract.depth.intrinsics import resolve as resolve_intrinsics
-from moseq2_extract.depth.loop import CabledTrack, Columns, FlipBatch, Pass1, UntetheredTrack, Writer, stream
+from moseq2_extract.depth.loop import BAR, CabledTrack, Columns, FlipBatch, Pass1, UntetheredTrack, Writer, stream
 from moseq2_extract.depth.output import (
     MOVIE_HEIGHTS_MM,
     FrameCache,
@@ -117,7 +126,7 @@ __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "
            "PREVIEW_TIMED_FRAMES", "SAMPLE_FRAMES", "SLAB_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES",
            "TIMELINE_POINTS", "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract",
            "frame_range", "measure_probe", "model_fingerprints", "model_keys", "prepare", "preview_clip",
-           "second_pass", "timeline_order", "trajectory"]
+           "second_pass", "second_pass_steps", "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
 SAMPLE_FRAMES = 200
@@ -156,7 +165,8 @@ class Prepared:
     and ``timestamps_left_out`` the timestamps past its last frame.
     ``nominal_ms`` is the frame interval the passes use; ``fps`` the frame rate the outputs are written at.
     ``probe`` is the probe as measured; ``output`` the same with the output crop the frames are cut at.
-    ``stage1`` is Stage 1 with the probe applied.
+    ``stage1`` is Stage 1 with the probe applied. ``acquisition`` is the recording's ``metadata.json`` (or its
+    stand-in) and ``acquisition_source`` the file read, None for none (``output.acquisition_metadata``).
     """
 
     recording: object
@@ -167,6 +177,8 @@ class Prepared:
     output: Probe
     samples: np.ndarray
     sample_indices: np.ndarray
+    acquisition: dict = field(default_factory=dict)
+    acquisition_source: Path | None = None
     timestamps_ms: np.ndarray | None = None
     timestamp_source: str = ""
     timestamp_count: int = 0
@@ -190,8 +202,9 @@ class Prepared:
 
 
 def _scene(recording, name: str, segmenter, *, probe: Probe | None, pixel_size_mm: float | None,
-           crop_size_px: int | None) -> Prepared:
-    intrinsics = resolve_intrinsics(recording)
+           crop_size_px: int | None, intrinsics: Intrinsics | None = None) -> Prepared:
+    if intrinsics is None:
+        intrinsics = resolve_intrinsics(recording)
     indices, samples = recording.sample(SAMPLE_FRAMES)
     stage1 = build_stage1(samples, intrinsics, name)
     if probe is None:
@@ -211,12 +224,16 @@ def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, p
     project cached, None to measure it; ``pixel_size_mm`` and ``crop_size_px`` the output crop, None for the
     probe's. ``frames`` is the most frames from the first the passes read, None for every frame: an ``.mkv``
     without a timestamp file is counted, and its frames' times read, only that far, and nothing else is read
-    past the frames passed over. The timestamps are matched to the frames first, so a recording whose timestamps
-    stop too early raises ``timestamps.TimestampCountError`` before any frame is read; warns when frames or
-    timestamps are left out.
+    past the frames passed over. The lens and the ``metadata.json`` are read and the timestamps matched to the
+    frames first, so a recording without a lens (``intrinsics.CameraCalibrationError``), with a ``metadata.json``
+    that cannot be read (``reader.MetadataError``) or whose timestamps stop too early
+    (``timestamps.TimestampCountError``) stops before any frame is read; warns when frames or timestamps are left
+    out.
     """
     recording = open_recording(path)
     name = str(path)
+    intrinsics = resolve_intrinsics(recording)
+    acquisition, acquisition_source = acquisition_metadata(recording)
     found, source = ts.find(recording, frames)
     fps = rate_from_timestamps(found, ts.TIMESTAMP_UNIT) or float(recording.fps or _DEFAULT_FPS)
     if source == ts.own_times(recording):
@@ -238,7 +255,9 @@ def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, p
             f"{timestamps_left_out} are not used. If {source} belongs to another recording, put the recording's own "
             "timestamp file beside it and extract it again.")
     prepared = _scene(recording, name, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                      crop_size_px=crop_size_px)
+                      crop_size_px=crop_size_px, intrinsics=intrinsics)
+    prepared.acquisition = acquisition
+    prepared.acquisition_source = acquisition_source
     prepared.timestamps_ms = matched
     prepared.timestamp_source = source
     prepared.timestamp_count = int(found.size)
@@ -317,9 +336,10 @@ def _arena_box(mask: np.ndarray) -> tuple[int, int, int, int]:
 
 
 def _first_pass(prepared: Prepared, first: int, last: int, cache, movie, *, tethered: bool, threads: int,
-                segmenter, times_ms: np.ndarray | None = None) -> Columns:
+                segmenter, times_ms: np.ndarray | None = None, bar=None) -> Columns:
     """The streaming pass over frames ``[first, last)``, whose times are ``times_ms`` (``prepared.times`` when
-    None): the per-frame columns, with every crop in ``cache``."""
+    None): the per-frame columns, with every crop in ``cache``. ``bar`` is the bar it advances a frame at a time
+    (``loop.stream``)."""
     from moseq2_extract.depth.heading.flip import FlipNetwork
 
     if times_ms is None:
@@ -340,7 +360,7 @@ def _first_pass(prepared: Prepared, first: int, last: int, cache, movie, *, teth
         track = UntetheredTrack(stage1, prepared.probe, out, flips, segmenter,
                                 timestamps_ms=times_ms, nominal_ms=prepared.nominal_ms,
                                 pixel_size_mm=output.pixel_size_mm)
-    stream(prepared.recording, first, last, track, out)
+    stream(prepared.recording, first, last, track, out, bar=bar)
     cache.close_writing()
     return columns
 
@@ -404,10 +424,20 @@ def _cabled_reader(cache, flips: np.ndarray):
     return read
 
 
-def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write, *, tethered: bool) -> _Written:
+def second_pass_steps(n: int, *, tethered: bool) -> int:
+    """The steps the second pass over ``n`` frames counts on the recording's bar: one a slab."""
+    from moseq2_extract.depth.cable.repair import SLAB_FRAMES as CABLE_SLAB_FRAMES
+
+    return max(1, math.ceil(int(n) / (CABLE_SLAB_FRAMES if tethered else SLAB_FRAMES)))
+
+
+def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write, *, tethered: bool,
+                bar=None) -> _Written:
     """The second pass (module docstring, part 4) over the ``cache`` of the streaming pass's crops.
 
-    ``write(start, frames, masks)`` takes each written stretch in order: uint8 frames and bool masks.
+    ``write(start, frames, masks)`` takes each written stretch in order: uint8 frames and bool masks. A Stop is
+    checked before each slab (``moseq2_common.report.checkpoint``), and ``bar``, when given, advances once a slab
+    (``second_pass_steps`` in all).
     """
     n = columns.n
     found = np.asarray(columns.found, dtype=bool)
@@ -426,12 +456,15 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         clip = min(float(output.height_clip_mm), float(output.ceiling_mm))
         zero = np.zeros(n, dtype=np.float64)
         for s0 in range(0, n, SLAB_FRAMES):
+            checkpoint()
             s1 = min(n, s0 + SLAB_FRAMES)
             heights, masks, _ = cache.slab(s0, s1)
             frames, kept = warp_crops(heights, masks > 0, found[s0:s1], zero[s0:s1], path.heading[s0:s1],
                                       columns.x_mm[s0:s1], columns.y_mm[s0:s1], path.x_mm[s0:s1], path.y_mm[s0:s1],
                                       pixel, clip)
             emit(s0, frames, kept)
+            if bar is not None:
+                bar.advance()
         return written
 
     from moseq2_extract.depth.cable.frame import FLAG_BODY, HEIGHT_CAP_MM
@@ -448,6 +481,7 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     held_from = 0  # the frame the held warped frames start at
     cleaned_to = 0  # the next frame to clean and write
     for s0, s1, h0, h1 in slabs(n, CABLE_SLAB_FRAMES):
+        checkpoint()
         heights, flags, priors = cache.slab(h0, h1)
         turn = path.flips[h0:h1]
         if np.any(turn):
@@ -478,6 +512,8 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         held_frames = held_frames[keep_from - held_from:]
         held_masks = held_masks[keep_from - held_from:]
         held_from = keep_from
+        if bar is not None:
+            bar.advance()
     return written
 
 
@@ -536,7 +572,8 @@ def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, reco
     ``frame_trim`` and ``num_frames`` the frames, its ``threads`` the cores. ``record`` is the run's record (a new
     one when None); ``uuid`` the session's. ``probe`` is the probe a project cached, None to measure it;
     ``pixel_size_mm`` and ``crop_size_px`` the project's output crop, None for the probe's. Raises
-    ``moseq2_common.errors.StepStopped`` when the person asks the step to stop.
+    ``moseq2_common.errors.StepStopped`` when the person asks the step to stop (module docstring, "Progress and
+    Stop").
     """
     folder = Path(folder)
     threads = max(1, int(options.threads))
@@ -550,14 +587,13 @@ def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, reco
         if tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
-            require_mouse_scale(prepared.probe, prepared.name)
+            require_mouse_scale(prepared.probe, prepared.name, in_project=record.data.get("project") is not None)
         first, last = frame_range(prepared.n_frames, options.frame_trim, options.num_frames, prepared.name)
-        acquisition, acquisition_source = acquisition_metadata(prepared.recording)
-        _describe(record, prepared, acquisition_source, tethered)
+        _describe(record, prepared, prepared.acquisition_source, tethered)
         record.ran_with(_ran_with(prepared, first, last, tethered))
         folder.mkdir(parents=True, exist_ok=True)
         with atomic_outputs(folder / OUTPUT_NAME, OUTPUT_SUFFIXES) as stem:
-            _extract_into(prepared, first, last, folder, stem, record, uuid, acquisition, tethered=tethered,
+            _extract_into(prepared, first, last, folder, stem, record, uuid, prepared.acquisition, tethered=tethered,
                           threads=threads, segmenter=segmenter)
     return folder / f"{OUTPUT_NAME}.h5"
 
@@ -570,47 +606,51 @@ def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem:
     cache = FrameCache(folder / CACHE_NAME, output.crop_size_px, cabled=tethered)
     movie = results = None
     try:
+        # one bar over both passes, ended when the outputs are written (module docstring, "Progress and Stop")
         movie = Movie(f"{stem}.mp4", _arena_box(stage1.arena.mask), stage1.effective_background_mm,
                       stage1.height_background_valid, prepared.fps)
         timestamps_ms = prepared.times(first, last)
-        columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
-                              segmenter=segmenter, times_ms=timestamps_ms)
-        movie.close()
-        movie = None
-        path = trajectory(columns, timestamps_ms, prepared.nominal_ms)
-        results = ResultsFile(f"{stem}.h5", n, output.crop_size_px)
-        shown = sheet_indices(n)
-        sheet = np.zeros((len(shown), output.crop_size_px, output.crop_size_px), np.uint8)
+        with progress(BAR, n + second_pass_steps(n, tethered=tethered)) as bar:
+            columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
+                                  segmenter=segmenter, times_ms=timestamps_ms, bar=bar)
+            movie.close()
+            movie = None
+            checkpoint()
+            path = trajectory(columns, timestamps_ms, prepared.nominal_ms)
+            results = ResultsFile(f"{stem}.h5", n, output.crop_size_px)
+            shown = sheet_indices(n)
+            sheet = np.zeros((len(shown), output.crop_size_px, output.crop_size_px), np.uint8)
 
-        def write(start, frames, masks):
-            results.write_frames(start, frames, masks)
-            stop = start + len(frames)
-            for j in np.nonzero((shown >= start) & (shown < stop))[0]:
-                sheet[j] = frames[shown[j] - start]
+            def write(start, frames, masks):
+                results.write_frames(start, frames, masks)
+                stop = start + len(frames)
+                for j in np.nonzero((shown >= start) & (shown < stop))[0]:
+                    sheet[j] = frames[shown[j] - start]
 
-        written = second_pass(cache, columns, path, output, write, tethered=tethered)
-        scalars = _scalars(prepared, columns, path, written)
-        qc = frame_qc(columns, path.confidence, written.cable_cleaned, tethered=tethered)
-        gaps = int(np.count_nonzero(ts.gaps(timestamps_ms, prepared.nominal_ms)))
-        overview = summary(qc, fps=prepared.fps, gaps=gaps, flips=path.flips, crop_angle=path.crop_angle,
-                           smoothed_heading=path.heading, probe=prepared.probe)
-        results.write_trajectory(scalars, timestamps_ms)
-        results.write_metadata(uuid=uuid, fps=prepared.fps, acquisition=acquisition, roi=stage1.arena.mask,
-                               true_depth_mm=float(stage1.arena.floor_depth_mm), frame_range=(first, last),
-                               probe=asdict(prepared.probe),
-                               crop={"pixel_size_mm": float(output.pixel_size_mm),
-                                     "crop_size_px": int(output.crop_size_px)},
-                               qc_frames=qc, qc_summary=overview)
-        write_misc_metadata(results.file, Path(prepared.recording.path).parent)
-        contact_sheet(f"{stem}_qc.png", sheet, shown, qc, fps=prepared.fps, title=prepared.name)
-        finished = record.finish({
-            "frames": results.frames, "frames_mask": results.masks, "timestamps": results.file["timestamps"],
-            "files": {"h5": str(folder / f"{OUTPUT_NAME}.h5"), "movie": str(folder / f"{OUTPUT_NAME}.mp4"),
-                      "qc": str(folder / f"{OUTPUT_NAME}_qc.png")},
-            "qc": overview})
-        write_h5_record(results.file, finished)
-        results.close()
-        results = None
+            written = second_pass(cache, columns, path, output, write, tethered=tethered, bar=bar)
+            scalars = _scalars(prepared, columns, path, written)
+            qc = frame_qc(columns, path.confidence, written.cable_cleaned, tethered=tethered)
+            gaps = int(np.count_nonzero(ts.gaps(timestamps_ms, prepared.nominal_ms)))
+            overview = summary(qc, fps=prepared.fps, gaps=gaps, flips=path.flips, crop_angle=path.crop_angle,
+                               smoothed_heading=path.heading, probe=prepared.probe)
+            results.write_trajectory(scalars, timestamps_ms)
+            results.write_metadata(uuid=uuid, fps=prepared.fps, acquisition=acquisition, roi=stage1.arena.mask,
+                                   true_depth_mm=float(stage1.arena.floor_depth_mm), frame_range=(first, last),
+                                   probe=asdict(prepared.probe),
+                                   crop={"pixel_size_mm": float(output.pixel_size_mm),
+                                         "crop_size_px": int(output.crop_size_px)},
+                                   qc_frames=qc, qc_summary=overview)
+            write_misc_metadata(results.file, Path(prepared.recording.path).parent)
+            checkpoint()
+            contact_sheet(f"{stem}_qc.png", sheet, shown, qc, fps=prepared.fps, title=prepared.name)
+            finished = record.finish({
+                "frames": results.frames, "frames_mask": results.masks, "timestamps": results.file["timestamps"],
+                "files": {"h5": str(folder / f"{OUTPUT_NAME}.h5"), "movie": str(folder / f"{OUTPUT_NAME}.mp4"),
+                          "qc": str(folder / f"{OUTPUT_NAME}_qc.png")},
+                "qc": overview})
+            write_h5_record(results.file, finished)
+            results.close()
+            results = None
     finally:
         cache.close()
         if movie is not None:

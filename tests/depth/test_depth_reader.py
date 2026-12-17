@@ -3,7 +3,9 @@
 Each kind is written in the test from a synthetic scene and read back: in order from the start and
 from a later frame, and sampled across the recording. An ``.mkv``, with its depth stored as an Azure
 Kinect stores it (raw samples) and as FFV1, is read and counted no further than a read asks, and read
-by time. A real recording of each kind on durable storage is read too, when it is there.
+by time. The same frames sample the same in every container that counts its frames. A copy that did not finish (a video cut short, at a frame's end or inside one) and a
+``metadata.json`` that is not a JSON object are refused by name. A real recording of each kind on durable
+storage is read too, when it is there.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ import pytest
 
 from depth_scenes import (Animal, Scene, azure_calibration, log_depth_reads, write_avi, write_dat, write_mkv,
                           write_tar)
-from moseq2_extract.depth.reader import RecordingError, open_recording
+from moseq2_extract.depth import reader
+from moseq2_extract.depth.reader import IncompleteRecordingError, MetadataError, RecordingError, open_recording
 
 GROUP = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization")
 REAL = {
@@ -204,6 +207,20 @@ def test_samples_spread_across_the_recording_are_the_frames_at_their_indices(tmp
         np.testing.assert_array_equal(frame, long[index])
 
 
+@pytest.mark.parametrize("n", [20, 60], ids=["each-sought", "read-in-order"])
+def test_the_same_frames_in_any_container_that_counts_them_sample_the_same(tmp_path, frames, n):
+    """The background is built from these samples, so a recording copied into another container extracts the
+    same."""
+    long = np.concatenate([frames] * 4)
+    expected = np.unique(np.linspace(0, len(long) - 1, n, dtype=np.int64))
+    for writer, name in ((write_dat, "depth.dat"), (write_avi, "depth.avi"), (write_tar, "s.tar.gz")):
+        folder = tmp_path / writer.__name__
+        folder.mkdir()
+        indices, sampled = open_recording(writer(folder / name, long)).sample(n)
+        np.testing.assert_array_equal(indices, expected, err_msg=name)
+        np.testing.assert_array_equal(sampled, long[expected], err_msg=name)
+
+
 def test_sampling_a_short_video_reads_it_in_order(tmp_path, frames):
     recording = open_recording(write_avi(tmp_path / "depth.avi", frames[:12]))
     indices, sampled = recording.sample(20)
@@ -247,6 +264,112 @@ def test_a_damaged_video_is_refused_with_what_to_do(tmp_path):
     with pytest.raises(RecordingError) as raised:
         open_recording(path)
     assert "could not be opened as a video" in raised.value.message and "copy it again" in raised.value.fix
+
+
+# --- a copy that did not finish --------------------------------------------------------------------------
+
+
+def _cut(path, *, frames_kept, inside_a_frame):
+    """Cut the video at ``path`` as an unfinished copy does: just after its depth frame ``frames_kept`` ends, or
+    (``inside_a_frame``) halfway into the frame after it."""
+    import av
+
+    with av.open(str(path)) as container:
+        stream = reader._depth_stream(container, path)
+        packets = [(p.pos, p.size) for p in container.demux(stream) if p.size]
+    pos, size = packets[frames_kept]
+    end = pos + size // 2 if inside_a_frame else packets[frames_kept - 1][0] + packets[frames_kept - 1][1]
+    path.write_bytes(path.read_bytes()[:end])
+    return path
+
+
+@pytest.mark.parametrize("inside_a_frame", [False, True], ids=["at-a-frame-end", "inside-a-frame"])
+def test_an_avi_copy_cut_short_is_refused_with_both_counts(tmp_path, frames, inside_a_frame):
+    path = _cut(write_avi(tmp_path / "depth.avi", frames), frames_kept=22, inside_a_frame=inside_a_frame)
+    with pytest.raises(IncompleteRecordingError) as raised:
+        open_recording(path)
+    error = raised.value
+    assert str(path) in error.message and "ends after 22 frames" in error.message
+    assert "its header says it holds 40" in error.message and "copy did not finish" in error.message
+    assert error.fix.startswith("copy the recording again")
+
+
+@pytest.mark.parametrize("inside_a_frame", [False, True], ids=["at-a-frame-end", "inside-a-frame"])
+def test_an_avi_that_runs_out_while_reading_is_refused(tmp_path, frames, monkeypatch, inside_a_frame):
+    path = _cut(write_avi(tmp_path / "depth.avi", frames), frames_kept=22, inside_a_frame=inside_a_frame)
+    monkeypatch.setattr(reader, "_riff_cut_short", lambda path: False)  # the check at open misses it
+    recording = open_recording(path)
+    np.testing.assert_array_equal(_read(recording, 0, 10), frames[:10])  # a read that stops early is fine
+    with pytest.raises(IncompleteRecordingError) as raised:
+        _read(recording)
+    assert str(path) in raised.value.message and "its header says it holds 40" in raised.value.message
+    with pytest.raises(IncompleteRecordingError):
+        _read(recording, 30)
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["raw-samples", "ffv1"])
+def test_an_mkv_copy_cut_short_is_refused_with_how_far_it_reaches(tmp_path, frames, raw):
+    path = write_mkv(tmp_path / "rec.mkv", frames, calibration=azure_calibration(), raw=raw)
+    _cut(path, frames_kept=22, inside_a_frame=True)
+    with pytest.raises(IncompleteRecordingError) as raised:
+        open_recording(path)
+    error = raised.value
+    assert str(path) in error.message and "ends after 22 frames, 0.7 s into the recording" in error.message
+    assert "its header says the recording lasts 1.3 s" in error.message
+    assert error.fix.startswith("copy the recording again")
+
+
+def test_an_mkv_its_writer_never_closed_reads_the_frames_it_holds(tmp_path, frames):
+    """A recorder stopped without closing its file leaves the Segment's size unknown: the file holds the whole
+    recording, so it is read as it is."""
+    path = write_mkv(tmp_path / "rec.mkv", frames, raw=True)
+    data = bytearray(path.read_bytes())
+    segment = data.index(bytes.fromhex("18538067"))
+    assert data[segment + 4] == 0x01  # an eight-byte size, which all ones makes unknown
+    data[segment + 4:segment + 12] = bytes.fromhex("01ffffffffffffff")
+    path.write_bytes(bytes(data))
+    recording = open_recording(_cut(path, frames_kept=22, inside_a_frame=True))
+    assert recording.n_frames == 22
+    np.testing.assert_array_equal(_read(recording), frames[:22])
+
+
+# --- metadata.json ---------------------------------------------------------------------------------------
+
+
+def test_a_dat_beside_a_metadata_json_that_is_not_json_names_the_file_and_line(tmp_path, frames):
+    path = write_dat(tmp_path / "depth.dat", frames)
+    (tmp_path / "metadata.json").write_text('{\n  "SubjectName": "mouse",\n  "IsLittleEndian": true,\n}\n')
+    with pytest.raises(MetadataError) as raised:
+        open_recording(path)
+    error = raised.value
+    assert error.message.startswith(f"{tmp_path / 'metadata.json'} could not be read as JSON: ")
+    assert "at line 4, column 1." in error.message
+    assert "move it out of the recording's folder" in error.fix
+
+
+@pytest.mark.parametrize("text, held", [(b"[512, 424]", "a list"), (b"\xff\xfe\x00", "not text")])
+def test_a_metadata_json_that_is_not_an_object_says_what_it_holds(tmp_path, frames, text, held):
+    path = write_dat(tmp_path / "depth.dat", frames)
+    (tmp_path / "metadata.json").write_bytes(text)
+    with pytest.raises(MetadataError, match=held):
+        open_recording(path)
+
+
+def test_a_tarball_whose_metadata_json_is_not_json_says_it_is_inside(tmp_path, frames):
+    import io
+    import tarfile
+
+    path = tmp_path / "session.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in (("depth.dat", frames.astype("<u2").tobytes()), ("metadata.json", b'{"a": 1,}')):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    with pytest.raises(MetadataError) as raised:
+        open_recording(path)
+    assert raised.value.message.startswith(f"The metadata.json inside {path} could not be read as JSON: ")
+    assert "line 1, column 9" in raised.value.message
+    assert raised.value.fix.startswith("unpack the archive, correct its metadata.json")
 
 
 def _real(kind):

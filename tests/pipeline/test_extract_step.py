@@ -2,8 +2,9 @@
 
 Running the cell only opens the GUI. Its button starts extraction in the
 background, saving the settings changed on the page first; each recording's row
-follows its extraction (initializing until its first frame, then its frames
-with the times of the latest), beside its length labelled as a recording length,
+follows its extraction (initializing until its first frame, then its frames and
+the second pass's slabs, with the times of the latest, done once its outputs are
+written), beside its length labelled as a recording length,
 and the run says when the page last heard from it; the wall time's hint says how
 long a cluster job asks for these recordings. A problem is a panel saying what
 happened and the fix, or, for a bug, that something unexpected went wrong with
@@ -26,6 +27,7 @@ import pytest
 from moseq2_common.computing import available_cores
 from moseq2_common.project import step_lock
 from moseq2_common.yaml import read_yaml, write_config
+from moseq2_extract.depth.run import second_pass_steps
 from extract_projects import cache_probe, small_project
 
 TWO = ("saline_example_0", "saline_example_1")
@@ -94,8 +96,10 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
 
     assert run["state"] == "finished", widget.problem
     progress = [(item.get("state"), item.get("done"), item.get("total")) for item in seen if item]
-    assert [step for step in progress if step[0] == "running"] == [("running", done, 20) for done in range(21)]
-    assert progress[-1] == ("done", 20, 20)
+    steps = 20 + second_pass_steps(20, tethered=False)  # each frame, then each slab of the second pass
+    assert [step for step in progress if step[0] == "running"] == [("running", done, steps)
+                                                                   for done in range(steps + 1)]
+    assert progress[-1] == ("done", steps, steps)
 
 
 def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_frame_times(tmp_path, raw_sessions,
@@ -117,7 +121,8 @@ def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_fra
     assert "starting" in states and states.index("starting") < states.index("running")
     assert "waiting" not in states[states.index("starting"):]
     last = [item for item in seen if item.get("state") == "running"][-1]
-    assert [done for _, done in last["step_times"]] == list(range(21))[-KEPT_STEP_TIMES:]
+    steps = 20 + second_pass_steps(20, tethered=False)
+    assert [done for _, done in last["step_times"]] == list(range(steps + 1))[-KEPT_STEP_TIMES:]
     assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == last["step_times"]
 
 

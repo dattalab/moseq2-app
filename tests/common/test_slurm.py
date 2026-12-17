@@ -1,17 +1,23 @@
-"""The sbatch line, in one place, and what a step's cluster job asks for.
+"""The sbatch line, in one place, what a step's cluster job asks for, and how a job ends on SIGTERM.
 
 ``sbatch_command`` writes the line ``moseq2 extract`` and ``moseq2 fit-model``
 run, the job's command quoted as ``--wrap``'s one argument. Where each step
 runs, on a cluster included, is its ``computing`` block; on a cluster
-``moseq2 extract`` always says each job it submits.
+``moseq2 extract`` always says each job it submits. Inside
+``terminate_as_interrupt`` SIGTERM ends the block as Ctrl-C does, and outside
+it, or off the main thread, SIGTERM is handled as before.
 """
 
 from __future__ import annotations
 
+import os
+import signal
+import threading
 
+import pytest
 from click.testing import CliRunner
 
-from moseq2_common.slurm import sbatch_command
+from moseq2_common.slurm import sbatch_command, terminate_as_interrupt
 from moseq2_common.yaml import read_yaml, write_yaml
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -22,6 +28,34 @@ def test_sbatch_command_matches_batch_extracts_line():
         "sbatch -c 1 --mem=5GB -p short -t 3:00:00 "
         "--wrap 'moseq2-extract extract --config-file c.yaml d.dat; '"
     )
+
+
+def test_sigterm_inside_the_block_ends_it_as_ctrl_c_and_the_handler_comes_back():
+    before = signal.getsignal(signal.SIGTERM)
+    cleaned = []
+    with pytest.raises(KeyboardInterrupt):
+        with terminate_as_interrupt():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)  # Python runs the handler before the next line
+                cleaned.append(False)
+            finally:
+                cleaned.append(True)
+    assert cleaned == [True]
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_off_the_main_thread_the_block_changes_nothing():
+    before = signal.getsignal(signal.SIGTERM)
+    seen = []
+
+    def inside():
+        with terminate_as_interrupt():
+            seen.append(signal.getsignal(signal.SIGTERM))
+
+    thread = threading.Thread(target=inside)
+    thread.start()
+    thread.join()
+    assert seen == [before]
 
 
 def test_fit_jobs_request_16gb_and_auto_time_by_default(tmp_path, monkeypatch):

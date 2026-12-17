@@ -10,7 +10,8 @@ session. The research code is never imported here.
 - The flip crop: 300 frames (1000 to 1299), from the recording's own frames and the package's Stage 1,
   with the research run's centroid, axis, depth, drift, segmenter mask and 3D test per frame.
 - The flip network: the research run's first two batches of 128 crops, one onnxruntime thread.
-- The axis: 400 candidates' moment fits, and the continuity step on all 9,000 frames.
+- The axis: 400 candidates' moment fits (``segment.physical_moments``), and the continuity step on
+  all 9,000 frames (``track.AxisOrientation``).
 - The heading model: the whole 9,000 frames, float64 and float32.
 - The smoother: the heading and centroid over 9,000 frames, the warp over 300 crops, the 17 scalars.
 
@@ -29,11 +30,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth.grid import build_arena_grid
-from moseq2_extract.depth.heading import axis, flip, hmm, smooth
+from moseq2_extract.depth.heading import flip, hmm, smooth
 from moseq2_extract.depth.reader import open_recording
+from moseq2_extract.depth.segment import physical_moments
 from moseq2_extract.depth.stage1 import build_stage1
+from moseq2_extract.depth.track import AxisOrientation
 from moseq2_extract.depth.types import Intrinsics
 
 REFERENCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
@@ -63,7 +67,7 @@ def crops_ref():
     if not path.is_file():
         pytest.skip(f"the recording {path} is not on this machine")
     recording = open_recording(path)
-    _, samples = recording.sample(200)
+    _, samples = research_samples(recording, 200)
     stage1 = build_stage1(samples, camera.resolve(recording), str(path))
     frames = ref["frame"]
     raw = {index: frame.copy() for index, frame in recording.frames(int(frames.min()) - 1, int(frames.max()) + 2)}
@@ -114,15 +118,15 @@ def test_the_same_axis_fits():
     for k in range(len(ref["n"])):
         part = slice(at[k], at[k + 1])
         sx, sy = (float(v) for v in ref["scale"][k])
-        fit = axis.body_axis(ref["ys"][part], ref["xs"][part], ref["weights"][part].astype(dtype), sx, sy)
-        assert (fit.x, fit.y, fit.length_mm, fit.width_mm, fit.angle_rad) == tuple(float(v) for v in ref["fit"][k])
+        fit = physical_moments(ref["ys"][part], ref["xs"][part], ref["weights"][part].astype(dtype), sx, sy)
+        assert fit == tuple(float(v) for v in ref["fit"][k])
 
 
 def test_the_same_continuous_axis():
     ref = _load("axis")
-    continuity = axis.AxisContinuity()
+    continuity = AxisOrientation()
     steps = ref["refine"]
-    got = np.array([continuity.step(a, length, width) for a, length, width, _ in steps.tolist()])
+    got = np.array([continuity.refine(a, length, width) for a, length, width, _ in steps.tolist()])
     np.testing.assert_array_equal(got, steps[:, 3])
 
 

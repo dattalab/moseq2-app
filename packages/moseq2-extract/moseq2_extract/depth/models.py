@@ -1,11 +1,14 @@
 """The trained networks: where each file lives, its SHA-256, and the one way to load it.
 
-``MODELS`` lists every file by key. The segmenters, the flip network and its calibration ship inside
+``MODELS`` lists every file by key. The segmenter, the flip network and its calibration ship inside
 the package (``weights/``). The cable refiner, 16 MB, is downloaded the first time the cabled track
 needs it, from ``MODEL_URL``, into the user's cache directory (``cache_dir``), and kept there.
 
 Every file is checked against its SHA-256 before it is used, so a damaged install or a half-finished
-download stops with a message instead of running a network that isn't the one it should be.
+download stops with a message instead of running a network that isn't the one it should be. Each
+download writes to a temporary name of its own and is moved into place once checked, so several
+processes fetching the file at once (a project's cluster jobs, or the preview and Extract in one
+notebook) each end with it.
 ``session`` loads a network into onnxruntime on the CPU, with the thread count the caller gives,
 and checks its input and output against ``model_contract``; ``flip_calibration`` loads the flip
 network's calibration and checks it the same way.
@@ -26,6 +29,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from moseq2_common.errors import ExpectedError
 
@@ -59,9 +63,6 @@ MODELS = {model.key: model for model in (
     ModelFile("segmenter", "s2d_hybrid_121k_multiscale_3d.onnx",
               "b78cfc0c8651c3fd8ad69541f67186d18f4d35fa40d97161110786cdf0df00e8", 488466, True,
               "the segmenter"),
-    ModelFile("segmenter_v3_f5", "local_hybrid_95k_multiscale_3d.onnx",
-              "81e7889e20fd2a831772b8d6ab298bdd820a97e0d0daf4639cc4a203c1ef4d37", 383242, True,
-              "the alternative segmenter"),
     ModelFile("flip", "stage3_flip_best.onnx",
               "a7ba19521e21b0463738e3be59ca0679bb2d95c9228092769b6e2577c19fcb68", 118151, True,
               "the head and tail network"),
@@ -74,8 +75,7 @@ MODELS = {model.key: model for model in (
 )}
 
 #: Which ``model_contract`` input each network key is checked against.
-_KINDS = {"segmenter": "segmenter", "segmenter_v3_f5": "segmenter", "flip": "flip",
-          "cable_refiner": "cable_refiner"}
+_KINDS = {"segmenter": "segmenter", "flip": "flip", "cable_refiner": "cable_refiner"}
 
 
 class ModelFileError(ExpectedError):
@@ -169,28 +169,33 @@ def _download(url: str, destination: Path) -> None:
 
 
 def _fetch(model: ModelFile, path: Path) -> Path:
-    """Download ``model`` to ``path`` through a partial file, check it, and move it into place."""
+    """Download ``model`` to a temporary name of this download's own beside ``path``, check it, and move it into
+    place; when another download put the file in place meanwhile, keep that one. The temporary file is deleted
+    however the download ends."""
     from moseq2_common.report import current
 
     url = MODEL_URL.format(file=model.filename)
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".part")
+    partial = path.with_name(f".{path.name}.{uuid4().hex}.partial")
     current().status(f"Downloading {model.what} ({model.size / 1e6:.0f} MB) to {path}")
     try:
-        _download(url, partial)
-    except Exception as error:  # noqa: BLE001 -- every failed download is the same problem to the person
+        try:
+            _download(url, partial)
+            got = _sha256(partial)
+        except Exception as error:  # noqa: BLE001 -- every failed download is the same problem to the person
+            raise ModelDownloadError(
+                f"{model.what.capitalize()} is downloaded the first time it is needed, and the download from {url} "
+                f"didn't finish ({error}).", title=f"Couldn't get {model.what}", fix=_download_fix(model)) from error
+        if got != model.sha256:
+            raise ModelDownloadError(
+                f"The file downloaded from {url} is not {model.what} this version of moseq2-extract was made with: "
+                f"its SHA-256 is {got}, and {model.sha256} was expected.", title=f"Couldn't get {model.what}",
+                fix=f"run the extraction again to download it afresh. If it fails the same way, report it at "
+                    f"{ISSUES}.")
+        if not (path.is_file() and _matches(model, path)):
+            os.replace(partial, path)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ModelDownloadError(
-            f"{model.what.capitalize()} is downloaded the first time it is needed, and the download from {url} "
-            f"didn't finish ({error}).", title=f"Couldn't get {model.what}", fix=_download_fix(model)) from error
-    got = _sha256(partial)
-    if got != model.sha256:
-        partial.unlink(missing_ok=True)
-        raise ModelDownloadError(
-            f"The file downloaded from {url} is not {model.what} this version of moseq2-extract was made with: "
-            f"its SHA-256 is {got}, and {model.sha256} was expected.", title=f"Couldn't get {model.what}",
-            fix=f"run the extraction again to download it afresh. If it fails the same way, report it at {ISSUES}.")
-    os.replace(partial, path)
     return path
 
 

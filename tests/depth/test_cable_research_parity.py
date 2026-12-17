@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 
 from cable_scenes import probe as make_probe
+from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth import models
 from moseq2_extract.depth.cable.frame import cabled_frame
@@ -60,7 +61,7 @@ def recording(ref):
     if not path.is_file():
         pytest.skip(f"the recording {path} is not on this machine")
     recording = open_recording(path)
-    _, samples = recording.sample(200)
+    _, samples = research_samples(recording, 200)
     stage1 = build_stage1(samples, camera.resolve(recording), str(path))
     grid = build_arena_grid(stage1.arena, stage1.intrinsics, scale=1.0)
     return recording, stage1, grid

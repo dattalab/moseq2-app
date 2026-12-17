@@ -3,7 +3,8 @@
 The research outputs are saved arrays (``REFERENCE``), made by the research code's own Stage 1
 (``scripts/2026-12-16_extraction_integration/v5-depth-stage1/make_stage1_reference.py`` in the
 modernization project); the research code is never imported here. Each real recording is 200
-background samples and 100 consecutive frames: the samples read, the background, the arena, the 3D
+background samples, the ones the research reader took (``research_inputs``), and 100 consecutive
+frames: the samples, which the reader reads by their indices too, the background, the arena, the 3D
 arena test's tables, both height backgrounds, the segmenter grid at both scales, and per frame the
 floor drift, the segmenter's heights over the arena's box and over a 70 pixel window, and the
 working heights with their ceiling. Neither recording has an animal rearing past the arena's
@@ -21,6 +22,7 @@ import numpy as np
 import pytest
 
 from depth_scenes import WIDTH, HEIGHT, intrinsics as scene_intrinsics, parity_frames
+from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth.drift import FloorDrift
 from moseq2_extract.depth.grid import build_arena_grid
@@ -55,16 +57,18 @@ def real(request):
     if not path.is_file():
         pytest.skip(f"the recording {path} is not on this machine")
     recording = open_recording(path)
-    indices, samples = recording.sample(200)
+    indices, samples = research_samples(recording, 200)
     intr = camera.resolve(recording)
     stage1 = build_stage1(samples, intr, str(path))
     return ref, recording, indices, samples, stage1
 
 
 def test_the_same_background_frames_are_read(real):
-    ref, _, indices, samples, _ = real
+    ref, recording, indices, samples, _ = real
     _same(indices, ref["sample_indices"])
     assert sha(samples) == str(ref["samples_sha"])
+    by_index = np.stack([frame for i in indices for _, frame in recording.frames(int(i), int(i) + 1)])
+    assert sha(by_index) == str(ref["samples_sha"])
 
 
 def test_the_same_lens_background_and_arena(real):

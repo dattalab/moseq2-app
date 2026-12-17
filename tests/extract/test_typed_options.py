@@ -32,7 +32,7 @@ from moseq2_common.project import Project
 from moseq2_common.slurm import job_settings_file
 from moseq2_common.yaml import read_yaml, write_yaml
 from moseq2_extract.depth import run as depth_run
-from extract_projects import cache_probe
+from extract_projects import cache_probe, stand_in_cable_model
 from slurm_fakes import fake_slurm, job_file_of, submitted_lines  # noqa: F401 -- the fixture
 
 #: The cores ``computing.extract`` gives a local run.
@@ -174,8 +174,10 @@ def slurm_extracted(received, fake_slurm):
     return go
 
 
-def test_slurm_batch_extract_typed_options_reach_each_recording(project, slurm_extracted):
+def test_slurm_batch_extract_typed_options_reach_each_recording(project, slurm_extracted, monkeypatch,
+                                                                 tmp_path_factory):
     root, _ = project
+    stand_in_cable_model(monkeypatch, tmp_path_factory.mktemp("models"))  # the cabled run fetches it to submit
     (opts,) = slurm_extracted(root, "--num-frames", "50", "--frame-trim", "10", "10", "--cable", KEY)
 
     assert (opts.num_frames, tuple(opts.frame_trim), opts.tethered) == (50, (10, 10), True)

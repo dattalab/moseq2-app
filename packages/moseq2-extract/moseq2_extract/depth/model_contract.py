@@ -5,7 +5,7 @@ retraining feeds the network something it has never seen. ``check_session`` and
 ``check_flip_calibration`` compare a loaded network, and the flip network's calibration file,
 against them when ``models`` loads it.
 
-**Segmenter** (``s2d_hybrid_121k_multiscale_3d.onnx`` and ``local_hybrid_95k_multiscale_3d.onnx``).
+**Segmenter** (``s2d_hybrid_121k_multiscale_3d.onnx``).
 It sees a fixed grid centred on the arena, ``GRID_SIZE`` pixels of ``GRID_MM_PER_PX`` mm, scaled by
 the grid scale (``GRID_SCALE_MOUSE`` or ``GRID_SCALE_RAT``), and segments a ``LOCAL_WINDOW`` window of
 it around the animal. Three input channels:

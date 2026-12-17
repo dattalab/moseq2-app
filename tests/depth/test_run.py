@@ -8,8 +8,12 @@ Checked here: the three files an extraction writes and the layout of ``results.h
 17 scalars, timestamps with their unit, flips False on every frame, even on the cabled track's frames
 whose heading points against the body axis, metadata, the record), that every per-frame dataset holds
 one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p), that two runs
-write the same frames and scalars to the bit and that a Stop or a failure leaves the folder's previous
-outputs as they were and no temporary file (each on both tracks), which frames ``frame_range`` picks,
+write the same frames and scalars to the bit, that the recording's bar counts both passes and ends only
+when the outputs are written, and that a Stop (in either pass) or a failure leaves the folder's previous
+outputs as they were and no temporary file (each on both tracks), that an incomplete copy, a
+``metadata.json`` that is not JSON and a rat on the cabled track each stop with what to do before an
+output is written, that the same frames as an ``.avi`` and a ``.dat`` give the same background and probe,
+that the contact sheet leaves the plotting backend alone, which frames ``frame_range`` picks,
 what happens when the timestamps and the frames differ in number (a second of frames past the last
 timestamp left out, one frame more stopping the extraction before a frame is read, extra timestamps
 unused), that an Azure Kinect ``.mkv`` extracted for its first frames reads none past them and records the
@@ -28,9 +32,12 @@ import pytest
 from cable_scenes import StubSession
 from extract_projects import walking_recording
 from moseq2_common.errors import StepStopped
+from moseq2_common.report import reporting
 from moseq2_extract.depth import models
 from moseq2_extract.depth import run as depth_run
+from moseq2_extract.depth.loop import BAR
 from moseq2_extract.depth.output import FLIPS_DESCRIPTION
+from reporting import Bar, CollectingReporter
 
 N_FRAMES = 40
 SCALARS = ("centroid_x_px", "centroid_y_px", "velocity_2d_px", "velocity_3d_px", "width_px", "length_px",
@@ -185,6 +192,187 @@ def test_a_failure_leaves_no_output(recording, tmp_path, monkeypatch, tethered, 
         extract(recording, tmp_path, tethered=tethered)
 
     assert list(tmp_path.iterdir()) == []
+
+
+SMALL_SLAB = 10  # the second pass's slab in the tests below, so the 40 frames take four slabs
+
+
+def _small_slabs(monkeypatch, tethered):
+    from moseq2_extract.depth.cable import repair
+
+    monkeypatch.setattr(repair if tethered else depth_run, "SLAB_FRAMES", SMALL_SLAB)
+    return N_FRAMES // SMALL_SLAB
+
+
+class _ListingBar(Bar):
+    """A bar that lists its folder when it ends."""
+
+    folder: Path = None
+    listed: list = None
+
+    def __exit__(self, *exc):
+        self.listed = sorted(p.name for p in self.folder.iterdir())
+        super().__exit__(*exc)
+
+
+@pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])
+def test_the_bar_counts_both_passes_and_ends_once_the_outputs_are_written(recording, tmp_path, monkeypatch,
+                                                                          tethered, request):
+    if tethered:
+        request.getfixturevalue("cable_model")
+    slabs = _small_slabs(monkeypatch, tethered)
+    bars = []
+
+    class Watching(CollectingReporter):
+        def progress(self, label, total=None, *, unit=""):
+            bar = _ListingBar(label, total, unit)
+            bar.folder = tmp_path
+            bars.append(bar)
+            return bar
+
+    with reporting(Watching()):
+        extract(recording, tmp_path, tethered=tethered)
+
+    (bar,) = [b for b in bars if b.label == BAR]
+    assert depth_run.second_pass_steps(N_FRAMES, tethered=tethered) == slabs
+    assert bar.total == N_FRAMES + slabs and bar.done == bar.total and bar.closed
+    assert {".results.partial.h5", ".results.partial.mp4", ".results.partial_qc.png"} <= set(bar.listed)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(OUTPUTS)
+
+
+@pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])
+def test_a_stop_during_the_second_pass_stops_between_slabs(recording, tmp_path, monkeypatch, tethered, request):
+    if tethered:
+        request.getfixturevalue("cable_model")
+    extract(recording, tmp_path, num_frames=20, tethered=tethered)
+    before = _listing(tmp_path)
+    _small_slabs(monkeypatch, tethered)
+
+    class StopAfterTwoSlabs(CollectingReporter):
+        def stop_requested(self):
+            return any(bar.label == BAR and bar.done >= N_FRAMES + 2 for bar in self.bars)
+
+    reporter = StopAfterTwoSlabs()
+    with reporting(reporter), pytest.raises(StepStopped):
+        extract(recording, tmp_path, tethered=tethered)
+
+    (bar,) = [b for b in reporter.bars if b.label == BAR]
+    assert bar.done == N_FRAMES + 2 and bar.closed
+    assert _listing(tmp_path) == before
+
+
+def _cut_after(path, frames_kept):
+    """Cut the ``.avi`` at ``path`` just after its frame ``frames_kept`` ends, as a copy that did not finish."""
+    import av
+
+    with av.open(str(path)) as container:
+        ends = [p.pos + p.size for p in container.demux(container.streams.video[0]) if p.size]
+    path.write_bytes(path.read_bytes()[:ends[frames_kept - 1]])
+
+
+@pytest.mark.parametrize("found", ["at-open", "while-reading"])
+@pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])
+def test_an_incomplete_copy_stops_with_both_counts_and_writes_nothing(tmp_path, monkeypatch, tethered, found,
+                                                                      request):
+    from moseq2_extract.depth import reader
+    from moseq2_extract.depth.reader import IncompleteRecordingError
+
+    if tethered:
+        request.getfixturevalue("cable_model")
+    path = walking_recording(tmp_path / "session", "avi", N_FRAMES)
+    _cut_after(path, 22)
+    if found == "while-reading":  # the check at open misses it
+        monkeypatch.setattr(reader, "_riff_cut_short", lambda path: False)
+    with pytest.raises(IncompleteRecordingError) as raised:
+        extract(path, tmp_path / "out", tethered=tethered)
+
+    assert raised.value.message.startswith(f"{path} ends after 22 frames, and its header says it holds 40.")
+    assert raised.value.fix.startswith("copy the recording again")
+    assert not (tmp_path / "out").exists() or list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_metadata_json_that_is_not_json_stops_before_a_frame_is_read(tmp_path, monkeypatch):
+    from moseq2_extract.depth.reader import MetadataError
+
+    path = walking_recording(tmp_path / "session", "avi", N_FRAMES)
+    (path.parent / "metadata.json").write_text('{"SubjectName": "mouse", "SessionName": "s1",}')
+    monkeypatch.setattr(depth_run, "_scene", lambda *a, **k: pytest.fail("read the recording's frames"))
+    with pytest.raises(MetadataError) as raised:
+        extract(path, tmp_path / "out")
+
+    assert raised.value.message.startswith(f"{path.parent / 'metadata.json'} could not be read as JSON: ")
+    assert "line 1, column 46" in raised.value.message
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("in_project", [False, True], ids=["standalone", "project"])
+def test_a_rat_on_the_cabled_track_is_refused_in_the_words_of_how_it_was_run(recording, tmp_path, monkeypatch,
+                                                                            in_project, cable_model):
+    from dataclasses import replace
+
+    from moseq2_common.project import Project
+    from moseq2_common.records import start_record
+    from moseq2_extract.depth import model_contract as mc
+    from moseq2_extract.depth.cable.refiner import CableTrackScaleError
+    from moseq2_extract.project import generate_config
+
+    real = depth_run.prepare
+
+    def a_rat(*args, **kwargs):
+        prepared = real(*args, **kwargs)
+        prepared.probe = replace(prepared.probe, grid_scale=mc.GRID_SCALE_RAT)
+        return prepared
+
+    monkeypatch.setattr(depth_run, "prepare", a_rat)
+    record = None
+    if in_project:
+        generate_config(str(tmp_path / "config.yaml"), overwrite=True)
+        record = start_record("extract", options(tethered=True), [], project=Project.at(tmp_path))
+    with pytest.raises(CableTrackScaleError) as raised:
+        depth_run.extract(recording, tmp_path / "out", options(tethered=True), record=record, uuid="uuid-walking")
+
+    error = raised.value
+    if in_project:
+        assert "the project's Animals setting" in error.message
+        assert error.fix.startswith("in Setup, set Animals to No cable")
+    else:
+        assert "`--cable` (or `tethered: true` in the `--config-file`)" in error.message
+        assert error.command_line_fix.startswith("extract it again with `moseq2 standalone extract --no-cable`")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_same_frames_in_an_avi_and_a_dat_give_the_same_background_and_probe(tmp_path, monkeypatch):
+    """With 40 background samples the 200-frame ``.avi`` is sampled by seeking to each frame, as a long
+    recording is with 200."""
+    monkeypatch.setattr(depth_run, "SAMPLE_FRAMES", 40)
+    segmenter = models.session("segmenter", 2)
+    avi = depth_run.prepare(walking_recording(tmp_path / "avi", "avi", 200), segmenter)
+    dat = depth_run.prepare(walking_recording(tmp_path / "dat", "dat", 200), segmenter)
+
+    np.testing.assert_array_equal(avi.sample_indices, np.unique(np.linspace(0, 199, 40, dtype=np.int64)))
+    np.testing.assert_array_equal(avi.sample_indices, dat.sample_indices)
+    np.testing.assert_array_equal(avi.samples, dat.samples)
+    np.testing.assert_array_equal(avi.stage1.background.depth_mm, dat.stage1.background.depth_mm)
+    np.testing.assert_array_equal(avi.stage1.arena.mask, dat.stage1.arena.mask)
+    assert avi.probe == dat.probe
+
+
+def test_the_contact_sheet_leaves_the_plotting_backend_alone(tmp_path):
+    import matplotlib
+
+    from moseq2_extract.depth.qc import contact_sheet
+
+    before = matplotlib.get_backend()
+    matplotlib.use("svg")
+    try:
+        qc = {"found": np.ones(4, bool), "segmentation_probability": np.full(4, 0.9),
+              "heading_confidence": np.full(4, 0.8)}
+        contact_sheet(tmp_path / "sheet.png", np.zeros((2, 80, 80), np.uint8), np.array([0, 2]), qc, fps=30.0,
+                      title="rec")
+        assert matplotlib.get_backend() == "svg"
+        assert (tmp_path / "sheet.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    finally:
+        matplotlib.use(before)
 
 
 def test_trimmed_frames_are_left_out_of_every_per_frame_dataset(recording, untethered, tmp_path):
