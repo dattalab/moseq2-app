@@ -14,9 +14,13 @@ step between lines: under 1 is seconds, over 5,000 is microseconds, anything els
 ``match`` matches the timestamps to the frames the video holds, and no timestamp is ever made up. A
 longer list is cut to the frames. A shorter one by up to ``SHORT_SECONDS`` of frames means the camera
 stopped while the timestamp file was being written: the frames past the last timestamp are left out.
-A shorter one by more stops the extraction (``TimestampCountError``). ``nominal_interval_ms`` is the
-camera's frame interval and ``gaps`` marks every frame that follows an interval of more than
-``GAP_INTERVALS`` of them: one dropped frame or more.
+A shorter one by more stops the extraction (``TimestampCountError``). A recording whose frames are
+counted by reading them (an ``.mkv``) needs counting only to one frame more than that allows past the
+last timestamp, so its error can name the frames it holds as at least that many; and an extraction
+counts them during its first pass, so its error can come once that pass has read up to the last
+timestamp, which the error says. ``nominal_interval_ms`` is the camera's frame interval and ``gaps``
+marks every frame that follows an interval of more than ``GAP_INTERVALS`` of them: one dropped frame
+or more.
 """
 
 from __future__ import annotations
@@ -173,14 +177,16 @@ def short_frames_allowed(fps: float) -> int:
 
 
 def match(timestamps_ms: np.ndarray, n_frames: int, fps: float, *, recording: str, source: str,
-          in_tarball: bool = False) -> tuple[np.ndarray, int, int]:
+          in_tarball: bool = False, at_least: bool = False, after_pass: bool = False) -> tuple[np.ndarray, int, int]:
     """``(timestamps, frames_left_out, timestamps_left_out)``: ``timestamps_ms`` matched to a recording of
     ``n_frames`` frames at ``fps`` frames a second (module docstring). ``timestamps`` holds one per frame that is
     extracted from: every frame, or the frames up to the last timestamp.
 
     Raises ``TimestampCountError``, naming ``recording`` and ``source`` (where the timestamps were read), when
     more than ``short_frames_allowed(fps)`` frames follow the last timestamp; ``in_tarball`` says the file
-    belongs inside the recording's ``.tar.gz``.
+    belongs inside the recording's ``.tar.gz``. ``at_least`` says the recording holds at least ``n_frames``
+    frames, counted no further, and ``after_pass`` that they were counted by the extraction's first pass; the
+    error says both.
     """
     found = np.asarray(timestamps_ms, dtype=np.float64)
     if found.size >= n_frames:
@@ -189,11 +195,14 @@ def match(timestamps_ms: np.ndarray, n_frames: int, fps: float, *, recording: st
     allowed = short_frames_allowed(fps)
     if short > allowed:
         where = "inside the tarball" if in_tarball else "beside it"
+        bound = "at least " if at_least else ""
+        when = (" An .mkv's frames are counted as the extraction reads them, so this was found only once it had "
+                "read the recording up to the last timestamp; nothing it wrote was kept.") if after_pass else ""
         raise TimestampCountError(
-            f"{recording} has {n_frames} frames but {source} holds {found.size} timestamps, {short} fewer. A "
-            f"recording can end at most {allowed} frames (one second) after its last timestamp, when the camera "
-            "stopped while the timestamp file was being written; this many fewer usually means the timestamp file "
-            "belongs to another recording, was cut short when copied, or could not be read in full.",
+            f"{recording} has {bound}{n_frames} frames but {source} holds {found.size} timestamps, {bound}{short} "
+            f"fewer. A recording can end at most {allowed} frames (one second) after its last timestamp, when the "
+            "camera stopped while the timestamp file was being written; this many fewer usually means the timestamp "
+            f"file belongs to another recording, was cut short when copied, or could not be read in full.{when}",
             fix=f"put the recording's own full timestamp file {where}, as the acquisition software wrote it, and "
                 "extract the recording again.")
     return found.copy(), short, 0

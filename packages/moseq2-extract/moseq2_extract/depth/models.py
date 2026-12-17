@@ -1,7 +1,7 @@
 """The trained networks: where each file lives, its SHA-256, and the one way to load it.
 
 ``MODELS`` lists every file by key. The segmenter, the flip network and its calibration ship inside
-the package (``weights/``). The cable refiner, 16 MB, is downloaded the first time the cabled track
+the package (``weights/``). The cable refiner, 6 MB, is downloaded the first time the cabled track
 needs it, from ``MODEL_URL``, into the user's cache directory (``cache_dir``), and kept there.
 
 Every file is checked against its SHA-256 before it is used, so a damaged install or a half-finished
@@ -69,8 +69,8 @@ MODELS = {model.key: model for model in (
     ModelFile("flip_calibration", "stage3_hmm_calibration.json",
               "248d96cf227b66cce66fb746419402c4a020a586c078b701d9eb3aa8c22e2e60", 2154, True,
               "the head and tail calibration"),
-    ModelFile("cable_refiner", "tethered_a1_convnext_med_5f_local128.onnx",
-              "b885f38b6b935a9a079d0457347da7c6f4bd0a8ad43cc615c73f8f335e848c48", 15969755, False,
+    ModelFile("cable_refiner", "R2_std_attn_mid_128_kd.onnx",
+              "71aee3d3412a44e539bf6c5dada0e946e9cebc90589a242dd6461e601b2be231", 6114039, False,
               "the cable model"),
 )}
 

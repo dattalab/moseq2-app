@@ -17,6 +17,11 @@ synthetic walk (``depth_scenes.tracking_frames``) covers them: holes filled from
 frames and from around, a still patch the start must pass over, a tall object beside the animal, a
 dropped frame, a leap beyond the gate, a 0.8 s gap and frames with no animal.
 
+The research run measured its crops from the background throughout, so the tracker compared with it
+measures them without the wall's curved foot (``depth_scenes.without_fillet``). A second tracker, fed
+the same frames, measures them as extraction does, and everything but its crops' heights is the
+first's (``test_with_the_wall_fillet_only_the_crops_heights_move``).
+
 The saved arrays were made under OpenCV 5.1, whose linear warp every grid and crop passes through
 (``research_arrays``): under another OpenCV the comparisons skip, and
 ``test_the_research_arrays_were_made_under_this_opencv`` fails saying which two versions differ. The tests
@@ -133,12 +138,15 @@ def tracked(request, session):
             shas.append(sha(raw))
             yield k, raw
 
-    tracker = AnimalTracker(stage1, RESEARCH_DEFAULTS, session, reference_every=1)
-    results = []
+    tracker = AnimalTracker(depth_scenes.without_fillet(stage1), RESEARCH_DEFAULTS, session, reference_every=1)
+    curved = AnimalTracker(stage1, RESEARCH_DEFAULTS, session, reference_every=1)
+    results, with_fillet = [], []
     for item in with_neighbours(frames(), pts if np.all(np.isfinite(pts)) else None, float(ref["track_nominal_ms"])):
         results += tracker.push(*item)
+        with_fillet += curved.push(*item)
     results += tracker.finish()
-    return ref, tracker, results, shas
+    with_fillet += curved.finish()
+    return ref, tracker, results, shas, with_fillet
 
 
 def run_of(session):
@@ -179,25 +187,25 @@ def test_the_probe_calls_each_real_mouse_a_mouse(real, session):
 
 
 def test_the_same_frames_are_tracked(tracked):
-    ref, _, results, shas = tracked
+    ref, _, results, shas, _ = tracked
     _same(shas, ref["track_frame_sha"])
     _same([r.index for r in results], ref["track_index"] - int(ref["track_start"]))
 
 
 def test_the_same_passes_run(tracked):
-    ref, tracker, results, _ = tracked
+    ref, tracker, results, _, _ = tracked
     _same([r.full_arena_pass for r in results], ref["track_full"])
     _same([tracker.n_full, tracker.n_local, tracker.n_fallback], ref["track_counts"])
     _same([r.n_blobs for r in results], ref["track_n_blobs"])
 
 
 def test_the_same_floor_drift(tracked):
-    ref, _, results, _ = tracked
+    ref, _, results, _, _ = tracked
     _same([r.drift_mm for r in results], ref["track_drift"])
 
 
 def test_the_same_animal_is_chosen_and_measured(tracked):
-    ref, _, results, _ = tracked
+    ref, _, results, _, _ = tracked
     _same([not r.lost for r in results], ref["track_found"])
     chosen = [r.candidate for r in results if not r.lost]
     found = ref["track_found"]
@@ -211,14 +219,14 @@ def test_the_same_animal_is_chosen_and_measured(tracked):
 
 
 def test_the_tracker_decides_the_same(tracked):
-    ref, _, results, _ = tracked
+    ref, _, results, _, _ = tracked
     found = ref["track_found"]
     _same([r.axis_angle_rad for r in results if not r.lost], ref["track_angle"][found])
     _same([r.jump_mm for r in results], ref["track_jump"])
 
 
 def test_the_same_hole_fill_and_crop(tracked):
-    ref, _, results, _ = tracked
+    ref, _, results, _, _ = tracked
     found = ref["track_found"]
     _same([r.filled_fraction for r in results if not r.lost], ref["track_filled_frac"][found])
     _same([r.valid_fraction for r in results if not r.lost], ref["track_valid_frac"][found])
@@ -229,10 +237,29 @@ def test_the_same_hole_fill_and_crop(tracked):
 
 
 def test_the_probability_crop_is_high_on_the_animal(tracked):
-    _, _, results, _ = tracked
+    _, _, results, _, _ = tracked
     for r in results:
         if r.lost:
             continue
         assert r.probability_crop.shape == r.crop_mm.shape
         assert float(np.median(r.probability_crop[r.mask])) > 0.5
         assert math.isfinite(r.axis_angle_rad)
+
+
+def test_with_the_wall_fillet_only_the_crops_heights_move(tracked):
+    """Measured as extraction measures them (Stage 1 with the wall's curved foot), the frames keep their animal,
+    its mask, centroid, axis, passes, drift, hole fill and probability; their crops' heights move only on the
+    animal."""
+    _, _, results, _, with_fillet = tracked
+    assert len(with_fillet) == len(results)
+    for a, b in zip(with_fillet, results):
+        assert (a.index, a.lost, a.full_arena_pass, a.n_blobs) == (b.index, b.lost, b.full_arena_pass, b.n_blobs)
+        _same([a.drift_mm, a.jump_mm, a.axis_angle_rad, a.probability, a.max_probability, a.filled_fraction,
+               a.valid_fraction], [b.drift_mm, b.jump_mm, b.axis_angle_rad, b.probability, b.max_probability,
+                                   b.filled_fraction, b.valid_fraction])
+        _same(a.centroid_px, b.centroid_px)
+        _same(a.mask, b.mask)
+        _same(a.filled if a.filled is not None else a.mask & False, b.filled if b.filled is not None else b.mask & False)
+        if a.probability_crop is not None or b.probability_crop is not None:
+            _same(a.probability_crop, b.probability_crop)
+        assert not np.any((a.crop_mm != b.crop_mm) & ~a.mask), f"frame {a.index}"

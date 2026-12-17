@@ -70,6 +70,10 @@ arena and it connects through small depth steps to the animal inside.
   of an opaque wall); ``1e9`` and ``-1e9`` elsewhere.
 - ``z_lo_u16``, ``z_hi_u16``: uint16 ``(H, W)``, the same bounds widened by 45 mm, for a first pass
   on the raw frame without converting it; 65535 and 0 off the band.
+- ``band_count``: int32 ``(H + 1, W + 1)``, ``cv2.integral`` of ``outer_band``, so whether a window
+  holds any band pixel is four lookups.
+- ``band_ys``, ``band_xs``: intp, the band's pixels in row-major order, and ``band_lo_u16``,
+  ``band_hi_u16``: their widened bounds, for the first pass over a window much larger than the band.
 - ``wall_foreground_mm`` (20): how far in front of an opaque wall a pixel must be.
 - ``wall_foot_margin_mm`` (8): how much further inside the arena than the wall's own foot a pixel in
   front of an opaque wall must land.
@@ -109,6 +113,15 @@ arena and it connects through small depth steps to the animal inside.
 - ``burnt_in_patch``: bool ``(H, W)``, where the background holds something raised that moved away
   during the recording (some sample frames show the floor there): an animal burnt into the
   background, as opposed to an object standing on the floor. Empty when there is none.
+- ``crop_background_mm``: float32 ``(H, W)``, what the animal's crop heights are measured against:
+  ``height_background_mm`` with the floor plane on the transparent-wall pixels of the arena's rim
+  (within 35 mm of the wall, where ``roi3d.static_wall`` is False). Usable wherever
+  ``height_background_valid`` is.
+- ``fillet_mm``: float32 ``(H, W)``, the height of the wall's curved foot inside the arena above the
+  floor plane, ``floor_plane - height_background``, fading out between 25 and 35 mm from the wall,
+  where the crop's heights add it back in front of it; 0 elsewhere (``heights.wall_fillet``).
+- ``fillet_ramp_start_mm``: the height measured in front of the curve from which it starts being
+  added back, ``max(6, 2 * background.noise_sd_mm)``.
 
 ``Heights`` (``heights.py``): one frame's signed heights over a window of the image.
 
@@ -300,6 +313,11 @@ class Roi3D:
     z_hi_mm: np.ndarray
     z_lo_u16: np.ndarray
     z_hi_u16: np.ndarray
+    band_count: np.ndarray | None = None
+    band_ys: np.ndarray | None = None
+    band_xs: np.ndarray | None = None
+    band_lo_u16: np.ndarray | None = None
+    band_hi_u16: np.ndarray | None = None
     wall_foreground_mm: float = 20.0
     wall_foot_margin_mm: float = 8.0
     min_rear_height_mm: float = 20.0
@@ -337,6 +355,9 @@ class Stage1:
     height_background_mm: np.ndarray
     height_background_valid: np.ndarray
     burnt_in_patch: np.ndarray
+    crop_background_mm: np.ndarray
+    fillet_mm: np.ndarray
+    fillet_ramp_start_mm: float
 
 
 @dataclass

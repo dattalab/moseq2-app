@@ -20,6 +20,9 @@ arena, to take in the animal's lower edge, without reaching into the rest of the
 An object that never moves shows no floor in any sample and stays in the background; so does an
 animal that never left its spot.
 
+The crop's background and the wall's curved foot (``heights.wall_fillet``) follow the height background,
+so they are built with it.
+
 ``use_floor_plane_over_burn_in`` switches a built ``Stage1`` to ``"plane_over_burn_in"``; the probe makes
 the switch when it finds the animal burnt in.
 """
@@ -35,10 +38,10 @@ import numpy as np
 
 from moseq2_extract.depth.background import MAX_DEPTH_MM, compute_background
 from moseq2_extract.depth.geometry import detect_arena, disk
-from moseq2_extract.depth.heights import height_background
+from moseq2_extract.depth.heights import height_background, wall_fillet
 from moseq2_extract.depth.intrinsics import check_depth_units
 from moseq2_extract.depth.roi3d import build_roi3d
-from moseq2_extract.depth.types import Arena, Intrinsics, Stage1
+from moseq2_extract.depth.types import Arena, Background, Intrinsics, Roi3D, Stage1
 
 __all__ = ["BACKGROUND_MODES", "FLOOR_SEEN_MM", "MIN_PATCH_MM2", "PATCH_GROW_MM", "build_stage1", "burnt_in_patch",
            "effective_background", "use_floor_plane_over_burn_in"]
@@ -106,11 +109,8 @@ def build_stage1(samples: np.ndarray, intrinsics: Intrinsics, recording: str = "
     arena = detect_arena(background.depth_mm, intrinsics, recording)
     burnt_in = burnt_in_patch(samples, arena)
     roi3d = build_roi3d(background.depth_mm, arena, intrinsics, valid_fraction=background.valid_fraction)
-    effective = effective_background(background.depth_mm, arena, background_mode, burnt_in)
-    height_bg, height_valid = height_background(effective, arena.mask, arena.floor_plane_mm)
     return Stage1(intrinsics=intrinsics, background=background, arena=arena, roi3d=roi3d,
-                  background_mode=background_mode, effective_background_mm=effective,
-                  height_background_mm=height_bg, height_background_valid=height_valid, burnt_in_patch=burnt_in)
+                  burnt_in_patch=burnt_in, **_measured_against(background, arena, roi3d, background_mode, burnt_in))
 
 
 def use_floor_plane_over_burn_in(stage1: Stage1) -> Stage1:
@@ -120,7 +120,18 @@ def use_floor_plane_over_burn_in(stage1: Stage1) -> Stage1:
 
 
 def _with_mode(stage1: Stage1, mode: str) -> Stage1:
-    effective = effective_background(stage1.background.depth_mm, stage1.arena, mode, stage1.burnt_in_patch)
-    height_bg, height_valid = height_background(effective, stage1.arena.mask, stage1.arena.floor_plane_mm)
-    return replace(stage1, background_mode=mode, effective_background_mm=effective,
-                   height_background_mm=height_bg, height_background_valid=height_valid)
+    return replace(stage1, **_measured_against(stage1.background, stage1.arena, stage1.roi3d, mode,
+                                               stage1.burnt_in_patch))
+
+
+def _measured_against(background: Background, arena: Arena, roi3d: Roi3D, mode: str,
+                      burnt_in: np.ndarray) -> dict:
+    """``Stage1``'s fields that follow ``mode``: the effective and height backgrounds, the crop's background
+    and the wall's curved foot."""
+    effective = effective_background(background.depth_mm, arena, mode, burnt_in)
+    height_bg, height_valid = height_background(effective, arena.mask, arena.floor_plane_mm)
+    crop_bg, fillet, ramp_start = wall_fillet(height_bg, arena.floor_plane_mm, arena.mask, arena.dist_to_wall_mm,
+                                              arena.static_object_mask, roi3d.static_wall, background.noise_sd_mm)
+    return {"background_mode": mode, "effective_background_mm": effective, "height_background_mm": height_bg,
+            "height_background_valid": height_valid, "crop_background_mm": crop_bg, "fillet_mm": fillet,
+            "fillet_ramp_start_mm": ramp_start}

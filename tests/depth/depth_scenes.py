@@ -17,6 +17,9 @@ Azure-Kinect-like ``.mkv`` (a ``COLOR`` track before a titled ``DEPTH`` track, `
 calibration attachment; the depth FFV1, or the raw 16-bit samples an Azure Kinect stores), a ``.tar.gz``
 holding a ``depth.dat``, and a timestamp file. ``log_depth_reads`` records how far into a video the
 depth reader reads.
+
+``without_fillet`` gives a ``Stage1`` whose crops are measured as the research extraction the saved
+references come from measured them: from the height background, with no curved wall foot added back.
 """
 
 from __future__ import annotations
@@ -249,6 +252,13 @@ def intrinsics():
     return Intrinsics(WIDTH, HEIGHT, FX, FX, CX, CY, "nominal:kinect_v2")
 
 
+def without_fillet(stage1):
+    """``stage1`` with its crops measured from the height background and no curved wall foot added back."""
+    from dataclasses import replace
+
+    return replace(stage1, crop_background_mm=stage1.height_background_mm, fillet_mm=np.zeros_like(stage1.fillet_mm))
+
+
 def write_dat(path, frames, metadata=True, big_endian=False):
     path = Path(path)
     frames = np.asarray(frames, dtype=">u2" if big_endian else "<u2")
@@ -397,3 +407,15 @@ def log_depth_reads(monkeypatch, *, sampling: bool = True) -> list:
     monkeypatch.setattr(reader, "_open", lambda path: Logged(real_open(path)))
     monkeypatch.setattr(reader.Recording, "sample", sample)
     return read
+
+
+def sample_without_counting(monkeypatch) -> None:
+    """``Recording.sample`` reads through a copy of the recording from here on, so it counts nothing on the
+    recording itself. A recording as short as these is sampled by reading it whole, which counts its frames before
+    any pass; a long one is sampled by seeking, which counts nothing."""
+    import dataclasses
+
+    from moseq2_extract.depth import reader
+
+    real = reader.Recording.sample
+    monkeypatch.setattr(reader.Recording, "sample", lambda self, *a, **k: real(dataclasses.replace(self), *a, **k))

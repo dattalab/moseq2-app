@@ -5,7 +5,8 @@ a strip three pixels wide at 145 mm, running from the middle of the animal out p
 cable model's output (``Refined``) is drawn from the same geometry: body where the animal is, cable
 where the strip is, the height prior the animal's true heights, and the height channel the animal's
 heights with the cable on top. So the tests know where the animal is, how tall, where the cable lies
-and what is under it.
+and what is under it. The crop is checked against its straightforward form over a wider patch
+(``cable_previous_forms``), to the bit.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import binary_dilation, binary_erosion
 
+from cable_previous_forms import cabled_frame_wide
 from cable_scenes import probe
 from depth_scenes import CX, CY, Animal, Scene, intrinsics
 from moseq2_extract.depth.cable import frame as frame_module
@@ -25,6 +27,7 @@ from moseq2_extract.depth.cable.frame import (FLAG_BODY, FLAG_CABLE, FLAG_EXTERI
 from moseq2_extract.depth.cable.refiner import WINDOW, Refined, window_origin
 from moseq2_extract.depth.cable.select import Selection
 from moseq2_extract.depth.grid import build_arena_grid
+from moseq2_extract.depth.roi3d import exterior_pixels
 from moseq2_extract.depth.stage1 import build_stage1
 
 SCENE = Scene()
@@ -68,9 +71,9 @@ def _scene(grid, animal, cable=True, seed=5):
     truth = animal.heights(rows, cols).astype(np.float32)
     body = truth > 0
     strip = _strip(animal, rows, cols) if cable else np.zeros(body.shape, bool)
-    refined = Refined(index=7, origin=origin, body_probability=np.where(body, 0.95, 0.02).astype(np.float32),
-                      cable=strip, height_prior_mm=truth, height_mm=np.where(strip, CABLE_MM, truth).astype(np.float32),
-                      valid=np.ones(body.shape, bool))
+    refined = Refined(index=7, origin=origin, body_logits=np.where(body, 3.0, -4.0).astype(np.float32), cable=strip,
+                      prior_logits=truth / np.float32(50.0),
+                      height_mm=np.where(strip, CABLE_MM, truth).astype(np.float32), valid=np.ones(body.shape, bool))
     return raw, refined, Selection(mask=body, centre=None, probability=0.95, n_blobs=1)
 
 
@@ -203,6 +206,115 @@ def test_a_rearing_animals_head_past_the_clear_wall_stays_on_the_body(stage1, gr
     monkeypatch.setattr(frame_module, "exterior_pixels", lambda *a: (np.zeros(0, int), np.zeros(0, int)))
     cut = cabled_frame(refined, selection, raw, 0.0, stage1, grid, probe())
     assert cut.body_px < 0.92 * kept.body_px
+
+
+def _hole(raw, animal, dx=4.0, dy=2.0, r=5.0):
+    """``raw`` with no depth over a disk of radius ``r`` pixels on the animal's back."""
+    holed = raw.copy()
+    holed[np.hypot(SCENE.cols - (animal.x + dx), SCENE.rows - (animal.y + dy)) <= r] = 0
+    return holed
+
+
+def test_a_hole_in_the_depth_on_a_cable_free_body_takes_the_height_prior(stage1, grid):
+    raw, refined, selection = _scene(grid, ANIMAL, cable=False)
+    assert not refined.cable.any()
+    result = cabled_frame(refined, selection, _hole(raw, ANIMAL), 0.0, stage1, grid, probe())
+    body, covered, seed, exterior = decode_flags(result.flags)
+    assert covered.sum() > 30 and not seed.any() and not exterior.any()
+    assert float(np.median(result.heights[covered])) < 5.0
+    assert float(np.median(result.prior_heights[covered])) > 25.0
+    whole = cabled_frame(refined, selection, raw, 0.0, stage1, grid, probe())
+    assert float(np.median(np.abs(result.prior_heights[covered] - whole.heights[covered]))) < 2.0
+
+
+def test_with_nothing_covered_the_height_prior_is_never_brought_to_the_patch(stage1, grid, monkeypatch):
+    raw, refined, selection = _scene(grid, ANIMAL, cable=False)
+    warps = []
+    real = frame_module.cv2.warpAffine
+
+    def counting(image, *a, **k):
+        warps.append(image.dtype)
+        return real(image, *a, **k)
+
+    monkeypatch.setattr(frame_module.cv2, "warpAffine", counting)
+    clean = cabled_frame(refined, selection, raw, 0.0, stage1, grid, probe())
+    assert not decode_flags(clean.flags)[1].any()
+    assert np.float32 not in warps[:-2]
+    warps.clear()
+    holed = cabled_frame(refined, selection, _hole(raw, ANIMAL), 0.0, stage1, grid, probe())
+    assert decode_flags(holed.flags)[1].any() and np.float32 in warps[:-2]
+
+
+def test_the_3d_test_the_packing_ran_is_reused(stage1, grid, monkeypatch):
+    rear = SCENE.rearing_animal()
+    raw, refined, selection = _scene(grid, rear, cable=False)
+    exterior = exterior_pixels(raw, 0.0, stage1.roi3d)
+    assert exterior[0].size > 0
+    monkeypatch.setattr(frame_module, "exterior_pixels", lambda *a: pytest.fail("ran the 3D test again"))
+    kept = cabled_frame(refined, selection, raw, 0.0, stage1, grid, probe(), exterior=exterior)
+    pixel = kept.z_mouse_mm / stage1.intrinsics.fx
+    assert kept.area_mm2 == pytest.approx(math.pi * rear.half_length * rear.half_width * pixel ** 2, rel=0.08)
+
+
+def _same_frame(new, old):
+    assert new.found == old.found
+    if not new.found:
+        return
+    for name in ("centroid_px", "centroid_mm", "z_mouse_mm", "axis_rad", "length_mm", "width_mm", "elongation",
+                 "area_mm2", "body_px", "cable_px", "cable_fraction", "max_height_mm", "height_p90_mm",
+                 "exterior_touch", "origin"):
+        assert getattr(new, name) == getattr(old, name), name
+    for name in ("heights", "prior_heights", "flags", "grid_mask", "cable_mask", "height_prior_mm"):
+        np.testing.assert_array_equal(getattr(new, name), getattr(old, name), err_msg=name)
+
+
+SCENES = {
+    "cable": dict(animal=ANIMAL),
+    "no cable": dict(animal=ANIMAL, cable=False),
+    "a hole": dict(animal=ANIMAL, cable=False, hole=True),
+    "cable and a hole": dict(animal=Animal(CX - 30.0, CY + 15.0, angle=-1.1, half_length=28.0, half_width=11.0),
+                             hole=True),
+    "turned": dict(animal=Animal(CX + 5.0, CY + 25.0, angle=2.6, half_length=24.0, half_width=13.0, height=35.0)),
+    "rearing at the wall": dict(animal=SCENE.rearing_animal(), cable=False),
+    "drifted": dict(animal=ANIMAL, drift=18.0),
+}
+
+
+def _spec_scene(grid, stage1, name):
+    spec = SCENES[name]
+    animal = spec["animal"]
+    raw, refined, selection = _scene(grid, animal, cable=spec.get("cable", True))
+    if spec.get("hole"):
+        raw = _hole(raw, animal)
+    drift = spec.get("drift", 0.0)
+    if drift:
+        raw = (raw.astype(np.int32) + np.where(raw > 0, int(drift), 0)).astype(np.uint16)
+    return raw, refined, selection, drift, exterior_pixels(raw, drift, stage1.roi3d)
+
+
+@pytest.mark.parametrize("name", list(SCENES))
+def test_the_crop_is_its_straightforward_form_to_the_bit(stage1, grid, name):
+    raw, refined, selection, drift, exterior = _spec_scene(grid, stage1, name)
+    for p in (probe(), probe(pixel_size_mm=1.6, length_mm=75.0)):
+        new = cabled_frame(refined, selection, raw, drift, stage1, grid, p, exterior=exterior)
+        old = cabled_frame_wide(refined, selection, raw, drift, stage1, grid, p, exterior=exterior, bounds="tight")
+        assert new.found
+        _same_frame(new, old)
+
+
+@pytest.mark.parametrize("name", list(SCENES))
+def test_the_tight_patch_gives_the_wide_patchs_crop_up_to_the_matrix_rounding(stage1, grid, name):
+    raw, refined, selection, drift, exterior = _spec_scene(grid, stage1, name)
+    for p in (probe(), probe(pixel_size_mm=1.6, length_mm=75.0)):
+        new = cabled_frame(refined, selection, raw, drift, stage1, grid, p, exterior=exterior)
+        old = cabled_frame_wide(refined, selection, raw, drift, stage1, grid, p, exterior=exterior, bounds="wide")
+        assert new.centroid_px == old.centroid_px and new.z_mouse_mm == old.z_mouse_mm
+        assert new.axis_rad == old.axis_rad and new.length_mm == old.length_mm
+        assert int(np.count_nonzero(new.flags != old.flags)) <= 3
+        assert abs(new.body_px - old.body_px) <= 2 and abs(new.cable_px - old.cable_px) <= 2
+        same = new.flags == old.flags
+        assert float(np.abs(new.heights - old.heights)[same].max()) < 0.05
+        assert float(np.abs(new.prior_heights - old.prior_heights)[same].max()) < 0.05
 
 
 # -- the masks ------------------------------------------------------------------------------------------------------

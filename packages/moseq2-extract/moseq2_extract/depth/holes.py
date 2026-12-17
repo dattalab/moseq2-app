@@ -4,16 +4,18 @@ Only pixels that held no depth are ever filled; a measured height is never paint
 happens on a patch around the animal: its image box plus ``max(12, close radius + 10)`` pixels.
 
 **The patch** (``animal_patch``). The animal's segmenter mask is warped onto the patch (bilinear on
-0/255, kept from 128). Outside the 2D arena, pixels the 3D test accepted and the mask covers are
-measured from the floor plane and join the region; mask pixels outside the arena the 3D test did not
-accept are dropped from the mask. Heights are ``heights.working_heights`` with the probe's clip and
-ceiling.
+0/255, kept from 128). Heights are measured from the crop background (``Stage1.crop_background_mm``),
+with the wall's curved foot added back in front of it (``heights.restore_fillet``). Outside the 2D
+arena, pixels the 3D test accepted and the mask covers are measured from the floor plane and join the
+region; mask pixels outside the arena the 3D test did not accept are dropped from the mask. Heights
+are ``heights.working_heights`` with the probe's clip and ceiling.
 
 **Filling** (``fill_holes``), on the pixels of the segmentation region that held no depth where the
 background did:
 
 1. *temporal*: from the previous and next frames, when both are given (each within 1.75 nominal
-   frame intervals) and both held a depth there: their mean height, when both are at or under the
+   frame intervals) and both held a depth there: their heights measured as the frame's are, with the
+   wall's curved foot added back in front of it, and their mean, when both are at or under the
    ceiling and within 18 mm of each other, clipped to the height clip and kept when at least 10 mm;
 2. *spatial*: over the animal's pixels (10 mm and higher, not rejected above the ceiling; specks
    under 4 pixels dropped when there is more than one blob, and only when there are at least 8),
@@ -26,6 +28,11 @@ background did:
 **Dips** (``repair_dips``): pixels inside the animal's mask whose height is under 10 mm, a specular
 dip, take the Gaussian-weighted mean (sigma 1.5 pixels) of the mask's pixels at 10 mm and higher
 when at least 8 are. Unlike filling, this replaces measured heights.
+
+``animal_patch`` fills only when some pixel of the mask held no depth. Filling supplies only pixels
+that held no depth, and only the mask's heights, its filled pixels and its share of them leave the
+patch (the dip repair reads only the mask too), so a fill that could reach no mask pixel would
+change nothing that is extracted; such a patch's ``filled`` is None.
 """
 
 from __future__ import annotations
@@ -37,7 +44,7 @@ import numpy as np
 from scipy import ndimage
 
 from moseq2_extract.depth.geometry import disk
-from moseq2_extract.depth.heights import ring_kernel, working_heights
+from moseq2_extract.depth.heights import FILLET_RAMP_MIN_MM, restore_fillet, ring_kernel, working_heights
 from moseq2_extract.depth.types import Candidate, Stage1
 
 __all__ = ["CLOSE_RADIUS_MM", "DIP_MM", "MIN_HEIGHT_MM", "SIGMA_MM", "TEMPORAL_MAX_DIFF_MM", "HoleKernels",
@@ -102,10 +109,12 @@ class Patch:
 def fill_holes(heights: np.ndarray, valid: np.ndarray, rejected: np.ndarray, region: np.ndarray,
                background_valid: np.ndarray, background_mm: np.ndarray, drift_mm: float,
                previous: np.ndarray | None, following: np.ndarray | None, *, clip_mm: float, ceiling_mm: float,
-               kernels: HoleKernels) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+               kernels: HoleKernels, fillet_mm: np.ndarray | None = None,
+               fillet_ramp_start_mm: float = FILLET_RAMP_MIN_MM) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """``(heights, valid, filled)`` with the missing pixels filled; see the module docstring.
 
-    Every array is the patch. ``heights``, ``valid`` and ``rejected`` are ``working_heights``'s;
+    Every array is the patch. ``heights``, ``valid`` and ``rejected`` are ``working_heights``'s, and
+    ``background_mm``, ``drift_mm``, ``fillet_mm`` and ``fillet_ramp_start_mm`` what it measured them with;
     ``previous`` and ``following`` are the neighbouring frames' raw depths over the patch, or None.
     ``clip_mm`` is the height clip already applied (``min(clip, ceiling)``). The inputs are not
     modified; ``filled`` is None when no pixel was missing.
@@ -124,6 +133,11 @@ def fill_holes(heights: np.ndarray, valid: np.ndarray, rejected: np.ndarray, reg
             base = background_mm[by, bx] + np.float32(drift_mm)
             hp = base - before[both].astype(np.float32)
             hn = base - after[both].astype(np.float32)
+            if fillet_mm is not None:
+                curve = fillet_mm[by, bx]
+                if np.any(curve):
+                    restore_fillet(hp, curve, fillet_ramp_start_mm)
+                    restore_fillet(hn, curve, fillet_ramp_start_mm)
             agree = (hp <= ceiling_mm) & (hn <= ceiling_mm) & (np.abs(hp - hn) <= TEMPORAL_MAX_DIFF_MM)
             if np.any(agree):
                 cy, cx = by[agree], bx[agree]
@@ -223,6 +237,7 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
 
     ``raw``, ``previous`` and ``following`` are whole uint16 frames (the neighbours None beyond a gap);
     ``exterior`` is the 3D test's accepted pixels ``(ys, xs)`` from the pass that found ``candidate``.
+    The holes are filled only when a pixel of the mask held no depth (module docstring).
     """
     arena = stage1.arena
     height, width = raw.shape
@@ -237,8 +252,11 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
                           borderMode=cv2.BORDER_CONSTANT, borderValue=0) >= 128
 
     raw_p = raw[py0:py1, px0:px1]
-    background = stage1.height_background_mm[py0:py1, px0:px1]
+    background = stage1.crop_background_mm[py0:py1, px0:px1]
     background_valid = stage1.height_background_valid[py0:py1, px0:px1]
+    fillet = stage1.fillet_mm[py0:py1, px0:px1]
+    if not np.any(fillet):
+        fillet = None
     region = arena.segmentation_mask[py0:py1, px0:px1]
     inside = arena.mask[py0:py1, px0:px1]
     accepted = np.zeros((ph, pw), dtype=bool)
@@ -258,13 +276,17 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
 
     work, valid, rejected = working_heights(
         raw_p, background, background_valid, region, arena.dist_to_wall_mm[py0:py1, px0:px1], drift_mm,
-        clip_mm=clip_mm, ceiling_mm=ceiling_mm, mm_per_px=arena.mm_per_px, exterior=accepted, kernel=kernels.ring)
+        clip_mm=clip_mm, ceiling_mm=ceiling_mm, mm_per_px=arena.mm_per_px, exterior=accepted, kernel=kernels.ring,
+        fillet_mm=fillet, fillet_ramp_start_mm=stage1.fillet_ramp_start_mm)
     effective_clip = min(float(clip_mm), float(ceiling_mm))
-    work, valid_work, filled = fill_holes(
-        work, valid, rejected, region, background_valid, background, drift_mm,
-        None if previous is None else previous[py0:py1, px0:px1],
-        None if following is None else following[py0:py1, px0:px1],
-        clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels)
+    filled = None
+    if np.any(mask & region & ~valid):
+        work, _, filled = fill_holes(
+            work, valid, rejected, region, background_valid, background, drift_mm,
+            None if previous is None else previous[py0:py1, px0:px1],
+            None if following is None else following[py0:py1, px0:px1],
+            clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels, fillet_mm=fillet,
+            fillet_ramp_start_mm=stage1.fillet_ramp_start_mm)
     n_mask = int(np.count_nonzero(mask))
     if n_mask:
         work = repair_dips(work, mask)

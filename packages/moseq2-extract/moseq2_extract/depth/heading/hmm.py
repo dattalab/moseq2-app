@@ -197,17 +197,26 @@ class _Emissions:
         return reversed(starts) if reverse else starts
 
     def slab(self, s0: int) -> tuple[np.ndarray, np.ndarray]:
-        """``(L, shift)`` for frames ``s0`` to ``s0 + SLAB``: ``L = exp(ll - shift)`` and each row's ``shift``."""
+        """``(L, shift)`` for frames ``s0`` to ``s0 + SLAB``: ``L = exp(ll - shift)`` and each row's ``shift``.
+
+        Each step runs in place on one or two slab-sized arrays, in the order the formula reads."""
         s1 = min(self.n, s0 + SLAB)
-        th = self.theta[s0:s1]
-        grid = self.grid
-        lvm = (self.kappa_axis[s0:s1, None] * np.cos(2.0 * (grid[None, :] - th[:, None])) - math.log(math.pi)
-               - self.log_i0[s0:s1, None])
-        ll = np.logaddexp(self.log_keep[s0:s1, None] + lvm, self.log_floor[s0:s1, None])
+        diff = self.grid[None, :] - self.theta[s0:s1, None]
+        lvm = np.multiply(diff, 2.0)
+        np.cos(lvm, out=lvm)
+        lvm *= self.kappa_axis[s0:s1, None]
+        lvm -= math.log(math.pi)
+        lvm -= self.log_i0[s0:s1, None]
+        lvm += self.log_keep[s0:s1, None]
+        ll = np.logaddexp(lvm, self.log_floor[s0:s1, None], out=lvm)
         ll[~self.valid[s0:s1]] = 0.0
-        ll += self.vote[s0:s1, None] * np.cos(grid[None, :] - th[:, None])
+        np.cos(diff, out=diff)
+        diff *= self.vote[s0:s1, None]
+        ll += diff
         shift = ll.max(axis=1)
-        return np.exp(ll - shift[:, None]).astype(self.dtype, copy=False), shift
+        ll -= shift[:, None]
+        np.exp(ll, out=ll)
+        return ll.astype(self.dtype, copy=False), shift
 
 
 def _forward_backward(emissions: _Emissions, w: np.ndarray, narrow: np.ndarray, wide: np.ndarray,
@@ -226,29 +235,38 @@ def _forward_backward(emissions: _Emissions, w: np.ndarray, narrow: np.ndarray, 
     scale = np.empty(T, dtype=np.float64)
     shifts = np.empty(T, dtype=np.float64)
     y = np.empty(2 * K, dtype=dtype)
+    y_narrow, y_wide = y[:K], y[K:]
     tmp = np.empty(K, dtype=dtype)
+    wide_part = np.empty(K, dtype=dtype)
     uniform = dtype(1.0 / K)
+    # Per-frame scalars as Python numbers: each holds its dtype value exactly, and numpy applies a Python number
+    # to an array in the array's dtype, so every product below is the one the dtype scalars would give.
+    modes = mode.tolist()
+    keeps = keep.tolist()
+    widths = w_arr.tolist()
 
     for s0 in emissions.slabs():
         L, shift = emissions.slab(s0)
         shifts[s0:s0 + len(L)] = shift
-        for j in range(len(L)):
+        first = 0
+        if s0 == 0:
+            np.multiply(L[0], uniform, out=tmp)
+            s = float(tmp.sum())
+            if s <= 0.0:
+                alpha[0] = uniform
+                scale[0] = 1.0
+            else:
+                scale[0] = s
+                np.divide(tmp, s, out=alpha[0])
+            first = 1
+        for j in range(first, len(L)):
             t = s0 + j
-            if t == 0:
-                np.multiply(L[0], uniform, out=tmp)
-                s = float(tmp.sum())
-                if s <= 0.0:
-                    alpha[0] = uniform
-                    scale[0] = 1.0
-                else:
-                    scale[0] = s
-                    np.divide(tmp, dtype(s), out=alpha[0])
-                continue
-            m = mode[t]
+            m = modes[t]
             if m == 0:
                 np.dot(alpha[t - 1], stacked, out=y)
-                np.multiply(y[:K], keep[t], out=tmp)
-                tmp += w_arr[t] * y[K:]
+                np.multiply(y_narrow, keeps[t], out=tmp)
+                np.multiply(y_wide, widths[t], out=wide_part)
+                tmp += wide_part
             elif m == 1:
                 np.dot(alpha[t - 1], broad, out=tmp)
             else:
@@ -260,7 +278,7 @@ def _forward_backward(emissions: _Emissions, w: np.ndarray, narrow: np.ndarray, 
                 scale[t] = 1e-30
             else:
                 scale[t] = s
-                np.divide(tmp, dtype(s), out=alpha[t])
+                np.divide(tmp, s, out=alpha[t])
     log_likelihood = float(np.log(np.maximum(scale, 1e-300)).sum() + shifts.sum())
 
     beta = np.ones(K, dtype=dtype)
@@ -273,11 +291,12 @@ def _forward_backward(emissions: _Emissions, w: np.ndarray, narrow: np.ndarray, 
             if t == 0:
                 break
             np.multiply(L[j], beta, out=lb)
-            m = mode[t]
+            m = modes[t]
             if m == 0:
                 np.dot(lb, stacked, out=y)
-                np.multiply(y[:K], keep[t], out=beta_prev)
-                beta_prev += w_arr[t] * y[K:]
+                np.multiply(y_narrow, keeps[t], out=beta_prev)
+                np.multiply(y_wide, widths[t], out=wide_part)
+                beta_prev += wide_part
             elif m == 1:
                 np.dot(lb, broad, out=beta_prev)
             else:
@@ -286,13 +305,14 @@ def _forward_backward(emissions: _Emissions, w: np.ndarray, narrow: np.ndarray, 
             if not math.isfinite(top) or top <= 1e-30:
                 beta_prev.fill(1.0)
             else:
-                beta_prev /= dtype(top)
-            alpha[t - 1] *= beta_prev
-            total = float(alpha[t - 1].sum())
+                beta_prev /= top
+            row = alpha[t - 1]
+            row *= beta_prev
+            total = float(row.sum())
             if math.isfinite(total) and total > 0.0:
-                alpha[t - 1] /= dtype(total)
+                row /= total
             else:
-                alpha[t - 1].fill(uniform)
+                row.fill(uniform)
             beta, beta_prev = beta_prev, beta
     return alpha, log_likelihood
 
