@@ -23,7 +23,9 @@ output stays its own. The command line passes a ``TerminalReporter`` honouring
 
 A long loop calls ``checkpoint()`` once per chunk of work: it raises
 ``moseq2_common.errors.StepStopped`` when the current reporter says the person
-asked to stop (``stop_requested``). Python ``logging`` (loggers named
+asked to stop (``stop_requested``), and ``KeyboardInterrupt`` again when SIGTERM
+has reached the step and the interrupt it raised was lost
+(``moseq2_common.slurm.terminated``). Python ``logging`` (loggers named
 ``moseq2.<package>``) carries debugging detail only.
 
 A step running where no one watches it, such as a cluster job, reports through
@@ -36,8 +38,8 @@ removed writes nothing more there.
 
 A run followed live says how far it has got and how long it has left. Its
 progress keeps ``counting``, whether its counted bar has begun (a run that has
-started and not yet begun counting is starting up: an extraction estimating
-the background before its first batch), and ``step_times``, ``[seconds, done]``
+started and not yet begun counting is starting up: an extraction before its
+first pass begins), and ``step_times``, ``[seconds, done]``
 marks (``mark_step``): when the counted bar began, then its latest steps,
 ``KEPT_STEP_TIMES`` marks in all. A time left is estimated from the steps done
 since the bar began over the time they took, which one slow or quick step
@@ -56,12 +58,13 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TextIO, runtime_checkable
 
 from moseq2_common.errors import ExpectedError, StepStopped
+from moseq2_common.slurm import terminated
 
 __all__ = ["KEPT_STEP_TIMES", "Progress", "ProgressFileReporter", "Reporter", "TerminalReporter", "checkpoint",
            "current", "default_reporter", "iterate", "mark_step", "progress", "read_progress", "reporting", "running",
@@ -189,7 +192,11 @@ def reporting(reporter: Reporter | None) -> Iterator[Reporter]:
 
 
 def checkpoint() -> None:
-    """Raise ``StepStopped`` when the person asked the running step to stop (``Reporter.stop_requested``)."""
+    """Raise ``StepStopped`` when the person asked the running step to stop (``Reporter.stop_requested``), and
+    ``KeyboardInterrupt`` when SIGTERM has reached the step (``moseq2_common.slurm.terminated``), as the signal
+    itself does when its interrupt is not lost."""
+    if terminated():
+        raise KeyboardInterrupt
     if current().stop_requested():
         raise StepStopped("Stopped.")
 
@@ -278,9 +285,10 @@ class ProgressFileReporter:
     rewritten whole (through a temporary name) every ``every`` seconds; on leaving it says ``finished``, or
     ``failed`` with an expected error's text as ``message``, its fix as ``fix``, its fix in the command line's
     words as ``command_line_fix`` and its help page as ``help_page``. ``stage`` is the last status
-    line or bar label; ``done`` and ``total`` count the bar labelled ``bar`` (every bar when None), ``counting``
-    says whether that bar has begun, and ``step_times`` holds when it began and when its latest steps were done
-    (``mark_step``); ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job
+    line or bar label; ``done`` and ``total`` count the bar labelled ``bar``, or, when ``bar`` lists several
+    labels (the stages of a run, in turn), the one of them begun last (every bar when None); ``counting`` says
+    whether such a bar has begun, and ``step_times`` holds when the bar counted began and when its latest steps
+    were done (``mark_step``); ``updated`` is when the file was written, with its UTC offset; ``job`` is the SLURM job
     running it (``SLURM_JOB_ID``), or None. Every call is passed on to ``also`` as well, when given (a job's log).
 
     Entering takes the file for this run. From then on it is written only while it holds what this reporter wrote
@@ -288,11 +296,11 @@ class ProgressFileReporter:
     ending), the file is that run's, and neither this run's progress nor how it ended is written there.
     """
 
-    def __init__(self, path: str | os.PathLike, *, every: float = 2.0, bar: str | None = None,
+    def __init__(self, path: str | os.PathLike, *, every: float = 2.0, bar: str | Sequence[str] | None = None,
                  also: Reporter | None = None):
         self.path = Path(path)
         self.every = every
-        self._bar = bar
+        self._bars = None if bar is None else ((bar,) if isinstance(bar, str) else tuple(bar))
         self._also = also
         self._lock = threading.Lock()
         self._state = {"state": "running", "stage": "", "done": 0, "total": None, "counting": False,
@@ -323,7 +331,7 @@ class ProgressFileReporter:
 
     # ---- the file
     def _follows(self, label: str) -> bool:
-        return self._bar is None or label == self._bar
+        return self._bars is None or label in self._bars
 
     def _set(self, **values) -> None:
         with self._lock:

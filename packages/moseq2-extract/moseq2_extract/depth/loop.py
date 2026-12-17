@@ -9,9 +9,9 @@ One loop serves both tracks. Three threads share the work:
 - **the writer** (``Writer``) appends each frame's crop to the pass-one cache (``output.FrameCache``)
   and its picture to the movie (``output.Movie``).
 
-``stream`` drives them: it counts the frames on the ``"Processing batches"`` bar (``BAR``; the bar of
-the whole extraction when ``run.extract`` hands it one) and asks ``moseq2_common.report.checkpoint``
-before each one, so a Stop lands within a frame. When any thread fails, the others stop and the first
+``stream`` drives them: it counts the frames on the first pass's bar (``FIRST_PASS``; the one
+``run.extract`` opens when it hands it one) and asks ``moseq2_common.report.checkpoint`` before each
+one, so a Stop lands within a frame. When any thread fails, the others stop and the first
 error is raised from ``stream``; on any exit the reader and the writer are stopped and joined before
 ``stream`` returns or raises.
 
@@ -67,13 +67,16 @@ from moseq2_extract.depth.segment import grid_canvas, pack_canvas
 from moseq2_extract.depth.track import AnimalTracker, with_neighbours
 from moseq2_extract.depth.types import Candidate, Probe, Stage1
 
-__all__ = ["BAR", "COARSE_BATCH", "COARSE_GATE_PX", "PREFETCH_FRAMES", "CabledTrack", "Columns", "FlipBatch",
-           "Pass1", "Prefetch", "UntetheredTrack", "Writer", "candidate_window_mask", "stream"]
+__all__ = ["COARSE_BATCH", "COARSE_GATE_PX", "FIRST_PASS", "PASSES", "PREFETCH_FRAMES", "SECOND_PASS", "CabledTrack",
+           "Columns", "FlipBatch", "Pass1", "Prefetch", "UntetheredTrack", "Writer", "candidate_window_mask", "stream"]
 
-#: The progress bar the streaming pass advances, one step a frame, and an extraction's second pass after it,
-#: one step a slab (``run.second_pass_steps``); a project's run shows it in the recording's row and a cluster
-#: job counts it (``moseq2_extract.project``).
-BAR = "Processing batches"
+#: The two stages an extraction's progress shows, each a bar counting the recording's frames: the streaming pass,
+#: a frame at a time, then the second pass (``run.second_pass``), a slab of frames at a time, from the heading
+#: model until the outputs are written. A project's run shows them in the recording's row, and a cluster job
+#: counts them (``moseq2_extract.project``). Claude's drafts, for John.
+FIRST_PASS = "Pass 1 of 2"
+SECOND_PASS = "Pass 2 of 2"
+PASSES = (FIRST_PASS, SECOND_PASS)
 #: Frames the reader decodes ahead of the loop.
 PREFETCH_FRAMES = 32
 #: Blocks the writer holds before the loop waits for it.
@@ -485,8 +488,7 @@ def stream(recording, first: int, last: int, track, out: Pass1, *, threads: int 
     Every frame is committed to ``out`` in order when it returns, and the writer has written everything submitted.
     Raises ``moseq2_common.errors.StepStopped`` when the person asks the step to stop, and whatever a thread
     raised. ``bar`` is advanced a frame at a time, and its owner ends it; without one the pass opens its own
-    ``BAR`` of ``last - first`` frames, which ends with whatever ended the pass, so a GUI's row reads stopped or
-    failed rather than done.
+    ``FIRST_PASS`` bar of ``last - first`` frames, which ends with whatever ended the pass.
     """
     reader = Prefetch(recording, first, last, threads=threads)
     finished = False
@@ -501,7 +503,7 @@ def stream(recording, first: int, last: int, track, out: Pass1, *, threads: int 
         if bar is not None:
             track.run(frames(bar))
         else:
-            with progress(BAR, last - first) as own:
+            with progress(FIRST_PASS, last - first, unit="frames") as own:
                 track.run(frames(own))
         if out.committed != last - first:
             raise RuntimeError(f"the streaming pass handed back {out.committed} of {last - first} frames")

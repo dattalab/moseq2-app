@@ -146,15 +146,15 @@ def test_mixed_recordings_are_a_warning_whichever_the_setting(tmp_path, raw_sess
 
 def test_a_recording_whose_animal_cannot_be_measured_is_named_with_its_fix(tmp_path, raw_sessions):
     folder = _recordings(tmp_path / "project", raw_sessions)
-    (folder / "empty").mkdir()
-    (folder / "empty" / "depth.avi").write_bytes(b"")
+    (folder / "broken").mkdir()
+    (folder / "broken" / "depth.avi").write_bytes(b"not a video")
 
     result = _run(["setup"], folder)
 
     assert result.exit_code == 0, result.output
-    (line,) = [line for line in result.stderr.splitlines() if line.startswith("Warning: empty/depth.avi")]
-    assert line.startswith(f"Warning: empty/depth.avi: measuring the animal failed. {folder / 'empty' / 'depth.avi'} "
-                           "could not be opened as a video")
+    (line,) = [line for line in result.stderr.splitlines() if line.startswith("Warning: broken/depth.avi")]
+    assert line.startswith(f"Warning: broken/depth.avi: measuring the animal failed. "
+                           f"{folder / 'broken' / 'depth.avi'} could not be opened as a video")
     assert line.endswith("Extract stops at this recording, and the Animals suggestion leaves it out. To fix it: "
                          "check that the file finished copying and plays in a video player such as VLC. If it is "
                          "damaged, copy it again from where it was recorded.")
@@ -162,7 +162,30 @@ def test_a_recording_whose_animal_cannot_be_measured_is_named_with_its_fix(tmp_p
 
     again = _run(["setup"], folder)
     assert not any("measuring the animal (first time only)" in line for line in again.stderr.splitlines())
-    assert [line for line in again.stderr.splitlines() if line.startswith("Warning: empty/depth.avi")] == [line]
+    assert [line for line in again.stderr.splitlines() if line.startswith("Warning: broken/depth.avi")] == [line]
+
+
+def test_an_empty_recording_is_named_as_empty_before_it_is_measured(tmp_path, raw_sessions, monkeypatch):
+    """The input check that says a file is empty comes before the startup probe, which would say only that the
+    file can't be opened as a video."""
+    from moseq2_extract.depth import run as depth_run
+
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    (folder / "empty").mkdir()
+    (folder / "empty" / "depth.avi").write_bytes(b"")
+    measured = []
+    real = depth_run.measure_probe
+    monkeypatch.setattr(depth_run, "measure_probe",
+                        lambda recording, **kwargs: measured.append(str(recording)) or real(recording, **kwargs))
+
+    result = _run(["setup"], folder)
+
+    assert result.exit_code == 0, result.output
+    assert f"Warning: empty/depth.avi: measuring the animal failed. extract needs {folder / 'empty' / 'depth.avi'}, " \
+           "which is empty. Check that it is the recording you meant and that it was copied completely, or copy it " \
+           "again from where it was recorded. Extract stops at this recording, and the Animals suggestion leaves it " \
+           "out." in result.stderr.splitlines()
+    assert str(folder / "empty" / "depth.avi") not in measured
 
 
 def test_cable_or_implant_with_rats_is_a_warning(tmp_path, raw_sessions):

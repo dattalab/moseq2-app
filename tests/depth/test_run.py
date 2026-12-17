@@ -35,7 +35,7 @@ from moseq2_common.errors import StepStopped
 from moseq2_common.report import reporting
 from moseq2_extract.depth import models
 from moseq2_extract.depth import run as depth_run
-from moseq2_extract.depth.loop import BAR
+from moseq2_extract.depth.loop import FIRST_PASS, PASSES, SECOND_PASS
 from moseq2_extract.depth.output import FLIPS_DESCRIPTION
 from reporting import Bar, CollectingReporter
 
@@ -205,10 +205,15 @@ def _small_slabs(monkeypatch, tethered):
 
 
 class _ListingBar(Bar):
-    """A bar that lists its folder when it ends."""
+    """A bar that keeps each step it advances by, and lists its folder when it ends."""
 
     folder: Path = None
     listed: list = None
+    steps: list = None
+
+    def advance(self, n: int = 1) -> None:
+        self.steps = [*(self.steps or []), n]
+        super().advance(n)
 
     def __exit__(self, *exc):
         self.listed = sorted(p.name for p in self.folder.iterdir())
@@ -216,8 +221,9 @@ class _ListingBar(Bar):
 
 
 @pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])
-def test_the_bar_counts_both_passes_and_ends_once_the_outputs_are_written(recording, tmp_path, monkeypatch,
-                                                                          tethered, request):
+def test_each_pass_counts_the_frames_and_the_second_ends_once_the_outputs_are_written(recording, tmp_path,
+                                                                                      monkeypatch, tethered, request):
+    """Two bars, one after the other: the first pass a frame a step, the second a slab of frames a step."""
     if tethered:
         request.getfixturevalue("cable_model")
     slabs = _small_slabs(monkeypatch, tethered)
@@ -233,10 +239,12 @@ def test_the_bar_counts_both_passes_and_ends_once_the_outputs_are_written(record
     with reporting(Watching()):
         extract(recording, tmp_path, tethered=tethered)
 
-    (bar,) = [b for b in bars if b.label == BAR]
-    assert depth_run.second_pass_steps(N_FRAMES, tethered=tethered) == slabs
-    assert bar.total == N_FRAMES + slabs and bar.done == bar.total and bar.closed
-    assert {".results.partial.h5", ".results.partial.mp4", ".results.partial_qc.png"} <= set(bar.listed)
+    first, second = [b for b in bars if b.label in PASSES]
+    assert (first.label, second.label) == (FIRST_PASS, SECOND_PASS)
+    assert (first.unit, second.unit) == ("frames", "frames")
+    assert (first.total, first.done, first.steps) == (N_FRAMES, N_FRAMES, [1] * N_FRAMES) and first.closed
+    assert (second.total, second.done, second.steps) == (N_FRAMES, N_FRAMES, [SMALL_SLAB] * slabs) and second.closed
+    assert {".results.partial.h5", ".results.partial.mp4", ".results.partial_qc.png"} <= set(second.listed)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(OUTPUTS)
 
 
@@ -250,14 +258,14 @@ def test_a_stop_during_the_second_pass_stops_between_slabs(recording, tmp_path, 
 
     class StopAfterTwoSlabs(CollectingReporter):
         def stop_requested(self):
-            return any(bar.label == BAR and bar.done >= N_FRAMES + 2 for bar in self.bars)
+            return any(bar.label == SECOND_PASS and bar.done >= 2 * SMALL_SLAB for bar in self.bars)
 
     reporter = StopAfterTwoSlabs()
     with reporting(reporter), pytest.raises(StepStopped):
         extract(recording, tmp_path, tethered=tethered)
 
-    (bar,) = [b for b in reporter.bars if b.label == BAR]
-    assert bar.done == N_FRAMES + 2 and bar.closed
+    (bar,) = [b for b in reporter.bars if b.label == SECOND_PASS]
+    assert bar.done == 2 * SMALL_SLAB and bar.closed
     assert _listing(tmp_path) == before
 
 

@@ -11,11 +11,11 @@ from cytoolz import keyfilter, curry
 from moseq2_common.h5 import h5_to_dict
 from moseq2_viz.util import strided_app
 from scipy.spatial.distance import squareform, pdist
+from moseq2_viz.model.trans_graph import get_transitions
 from moseq2_viz.model.util import (
     whiten_pcs,
     parse_model_results,
     simulate_ar_trajectory,
-    get_transitions,
     get_syllable_slices,
     retrieve_pcs_from_slices,
     normalize_pcs,

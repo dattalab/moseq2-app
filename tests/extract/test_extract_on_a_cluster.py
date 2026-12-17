@@ -37,6 +37,7 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_config
+from moseq2_extract.depth.loop import FIRST_PASS, SECOND_PASS
 from extract_projects import cache_probe, small_project, stand_in_cable_model
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
@@ -74,9 +75,10 @@ def _now(seconds_ago: float = 0) -> str:
 
 def _progress(project, name, *, job, state="running", done=0, total=None, seconds_ago=0, message=None, fix=None,
               **more):
-    """Write ``name``'s progress file as its job writes it; ``more`` adds or replaces its other fields."""
+    """Write ``name``'s progress file as its job writes it in its first pass; ``more`` adds or replaces its other
+    fields."""
     path = _folder(project, name) / "extract-progress.json"
-    path.write_text(json.dumps({"state": state, "stage": "Processing batches", "done": done, "total": total,
+    path.write_text(json.dumps({"state": state, "stage": FIRST_PASS, "done": done, "total": total,
                                 "updated": _now(seconds_ago), "message": message, "fix": fix, "job": job, **more}))
     return path
 
@@ -202,9 +204,13 @@ def test_moseq2_extract_submits_and_says_how_to_follow(tmp_path, raw_sessions, f
     again = _run(["extract"], project.folder)
 
     assert again.exit_code == 0, again.output
-    assert f"{KEYS[0]}: in progress on the cluster, running as job 1001 (50% done)." in again.stderr
+    assert f"{KEYS[0]}: in progress on the cluster, running as job 1001 (pass 1 of 2, 50% done)." in again.stderr
     assert f"{KEYS[1]}: in progress on the cluster, waiting in the queue as job 1002." in again.stderr
     assert len(fake_slurm.calls("sbatch")) == 2, "a rerun submitted a recording whose job is on the cluster"
+
+    _progress(project, TWO[0], job="1001", done=1, total=4, stage=SECOND_PASS)
+    later = _run(["extract"], project.folder)
+    assert f"{KEYS[0]}: in progress on the cluster, running as job 1001 (pass 2 of 2, 25% done)." in later.stderr
 
 
 def test_sbatch_refusing_a_job_names_its_answer(tmp_path, raw_sessions, fake_slurm):
@@ -340,25 +346,26 @@ def test_an_older_progress_file_keeps_the_batch_times_seen_before(tmp_path, raw_
     assert extraction.cluster_runs(project, previous=again)[KEYS[0]].step_times == ()
 
 
-def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, raw_sessions, fake_slurm,
-                                                                     monkeypatch):
+def test_a_job_keeps_when_its_pass_began_and_its_latest_frames_were_done(tmp_path, raw_sessions, fake_slurm,
+                                                                          monkeypatch):
     from moseq2_common.report import KEPT_STEP_TIMES, read_progress
     from moseq2_extract import project as extraction
-    from moseq2_extract.depth.run import second_pass_steps
+    from moseq2_extract.depth import run as depth_run
 
     fake_slurm.hold()
     project = _project(tmp_path, raw_sessions, TWO[:1], probes=False, num_frames=20)
     _extract(project)
     monkeypatch.setenv("SLURM_JOB_ID", "1001")
+    monkeypatch.setattr(depth_run, "SLAB_FRAMES", 2)  # the second pass's 20 frames in ten slabs
 
     extraction.run_job(_folder(project, TWO[0]) / "extract-job.yaml", reporter=CollectingReporter())
 
     progress = read_progress(_folder(project, TWO[0]) / "extract-progress.json")
-    steps = 20 + second_pass_steps(20, tethered=False)  # each frame, then each slab of the second pass
-    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, steps,
-                                                                                              steps)
-    assert [done for _, done in progress["step_times"]] == [0, *range(steps - KEPT_STEP_TIMES + 2, steps + 1)], \
-        "when the counting began, then the latest steps"
+    # the pass counted last is the second, a slab of frames a step
+    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, 20,
+                                                                                              20)
+    assert [done for _, done in progress["step_times"]] == [0, *range(20 - 2 * (KEPT_STEP_TIMES - 2), 21, 2)], \
+        "when the second pass began, then its latest slabs"
     stamps = [when for when, _ in progress["step_times"]]
     assert stamps == sorted(stamps)
 

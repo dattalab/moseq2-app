@@ -43,10 +43,11 @@
 Then the 17 scalars (``heading.smooth.trajectory_scalars``), the per-frame confidence and its summary
 (``qc``), and the contact sheet.
 
-**Progress and Stop.** The recording's bar (``loop.BAR``) counts each frame of the streaming pass and then
-each slab of the second pass (``second_pass_steps``), and ends when the outputs are written, so a
-GUI's row reads done only then. A Stop is checked before each frame, before the trajectory, before each
-slab of the second pass and before the contact sheet.
+**Progress and Stop.** The extraction's progress is two stages, each a bar counting the recording's frames
+(``loop.PASSES``): ``loop.FIRST_PASS`` counts each frame of the streaming pass as it is read, and
+``loop.SECOND_PASS`` begins with the trajectory and counts each slab's frames as the second pass writes them,
+ending when the outputs are written, so a GUI's row reads done only then. A Stop is checked before each
+frame, before the trajectory, before each slab of the second pass and before the contact sheet.
 
 ``results.h5``, ``results.mp4`` and ``results_qc.png`` are written
 under temporary names and renamed when all three are complete, ``results.h5`` last
@@ -106,7 +107,8 @@ from moseq2_extract.depth.heading.smooth import (
     warp_crops,
 )
 from moseq2_extract.depth.intrinsics import resolve as resolve_intrinsics
-from moseq2_extract.depth.loop import BAR, CabledTrack, Columns, FlipBatch, Pass1, UntetheredTrack, Writer, stream
+from moseq2_extract.depth.loop import (FIRST_PASS, SECOND_PASS, CabledTrack, Columns, FlipBatch, Pass1,
+                                       UntetheredTrack, Writer, stream)
 from moseq2_extract.depth.output import (
     MOVIE_HEIGHTS_MM,
     FrameCache,
@@ -126,7 +128,7 @@ __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "
            "PREVIEW_TIMED_FRAMES", "SAMPLE_FRAMES", "SLAB_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES",
            "TIMELINE_POINTS", "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract",
            "frame_range", "measure_probe", "prepare", "preview_clip",
-           "second_pass", "second_pass_steps", "timeline_order", "trajectory"]
+           "second_pass", "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
 SAMPLE_FRAMES = 200
@@ -418,20 +420,13 @@ def _cabled_reader(cache, flips: np.ndarray):
     return read
 
 
-def second_pass_steps(n: int, *, tethered: bool) -> int:
-    """The steps the second pass over ``n`` frames counts on the recording's bar: one a slab."""
-    from moseq2_extract.depth.cable.repair import SLAB_FRAMES as CABLE_SLAB_FRAMES
-
-    return max(1, math.ceil(int(n) / (CABLE_SLAB_FRAMES if tethered else SLAB_FRAMES)))
-
-
 def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write, *, tethered: bool,
                 bar=None) -> _Written:
     """The second pass (module docstring, part 4) over the ``cache`` of the streaming pass's crops.
 
     ``write(start, frames, masks)`` takes each written stretch in order: uint8 frames and bool masks. A Stop is
-    checked before each slab (``moseq2_common.report.checkpoint``), and ``bar``, when given, advances once a slab
-    (``second_pass_steps`` in all).
+    checked before each slab (``moseq2_common.report.checkpoint``), and ``bar``, when given, advances by each
+    slab's frames once they are done, ``columns.n`` frames in all.
     """
     n = columns.n
     found = np.asarray(columns.found, dtype=bool)
@@ -458,7 +453,7 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
                                       pixel, clip)
             emit(s0, frames, kept)
             if bar is not None:
-                bar.advance()
+                bar.advance(s1 - s0)
         return written
 
     from moseq2_extract.depth.cable.frame import FLAG_BODY, HEIGHT_CAP_MM
@@ -507,7 +502,7 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         held_masks = held_masks[keep_from - held_from:]
         held_from = keep_from
         if bar is not None:
-            bar.advance()
+            bar.advance(s1 - s0)
     return written
 
 
@@ -594,15 +589,17 @@ def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem:
     cache = FrameCache(folder / CACHE_NAME, output.crop_size_px, cabled=tethered)
     movie = results = None
     try:
-        # one bar over both passes, ended when the outputs are written (module docstring, "Progress and Stop")
+        # two stages, each counting frames; the second ends when the outputs are written (module docstring,
+        # "Progress and Stop")
         movie = Movie(f"{stem}.mp4", _arena_box(stage1.arena.mask), stage1.effective_background_mm,
                       stage1.height_background_valid, prepared.fps)
         timestamps_ms = prepared.times(first, last)
-        with progress(BAR, n + second_pass_steps(n, tethered=tethered)) as bar:
+        with progress(FIRST_PASS, n, unit="frames") as bar:
             columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
                                   segmenter=segmenter, times_ms=timestamps_ms, bar=bar)
             movie.close()
             movie = None
+        with progress(SECOND_PASS, n, unit="frames") as bar:
             checkpoint()
             path = trajectory(columns, timestamps_ms, prepared.nominal_ms)
             results = ResultsFile(f"{stem}.h5", n, output.crop_size_px)

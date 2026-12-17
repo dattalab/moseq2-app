@@ -215,7 +215,7 @@ def test_a_recording_whose_animal_cannot_be_measured_shows_why_and_is_not_measur
     from moseq2_extract.project import probe_failure
 
     project = walking_project(tmp_path / "project", names=("s0",))
-    (Path(project.folder) / "s0" / "depth.avi").write_bytes(b"")
+    (Path(project.folder) / "s0" / "depth.avi").write_bytes(b"not a video")
     first = _open(project.folder, in_folder)
     assert first.problem["kind"] == "expected"
     assert str(Path(project.folder) / "s0" / "depth.avi") in first.problem["title"] + first.problem["text"]

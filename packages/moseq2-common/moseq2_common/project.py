@@ -43,12 +43,11 @@ date and why, waiting for the step before it, or being made by a run going on.
 
 A step's project layer (``moseq2_<package>.project``) lists the settings files a
 step in the project reads as its record's inputs (``settings_files``). Where a
-step needs a person's decision (an output that already exists, one of several
-things to pick, an earlier step out of date), neither layer asks: it raises a
-``DecisionNeeded`` (``OverwriteNeeded``, ``ChoiceNeeded``, ``EarlierOutOfDate``)
-before doing any work or printing anything, and the interface asks and calls it
-again with the answer passed as the exception's ``keyword``
-(``moseq2_common.interface.answered``).
+step needs a person's decision (an output that already exists, an earlier step
+out of date), neither layer asks: it raises a ``DecisionNeeded``
+(``OverwriteNeeded``, ``EarlierOutOfDate``) before doing any work or printing
+anything, and the interface asks and calls it again with the answer passed as
+the exception's ``keyword`` (``moseq2_common.interface.answered``).
 
 A step that runs on what an earlier step made waits while that earlier step has
 never run, and goes ahead anyway when told to while it is out of date or running
@@ -73,11 +72,11 @@ from pathlib import Path, PurePath
 from typing import ClassVar
 
 from moseq2_common.clock import time_of_day
-from moseq2_common.errors import INLINE_UP_TO, LIST_INDENT, ExpectedError, StepRunning, in_sentence, with_list
+from moseq2_common.errors import LIST_INDENT, ExpectedError, StepRunning, in_sentence, with_list
 from moseq2_common.reading import forget
 from moseq2_common.yaml import read_yaml, write_config
 
-__all__ = ["CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
+__all__ = ["CONFIG_NAME", "DecisionNeeded", "EarlierOutOfDate",
            "OldProjectError", "OutOfDateEarlier", "OutdatedNotebookError", "OverwriteNeeded", "Project",
            "check_not_old", "earlier_out_of_date", "find_project", "going_ahead", "is_job_file",
            "old_project_message", "outdated_names", "outdated_notebook_message", "check_session_names",
@@ -484,25 +483,6 @@ class OverwriteNeeded(DecisionNeeded):
             f"{self.output} already exists, and {step} replaces an existing output only when told to. Call it "
             f"again with replace_existing=True to replace it or replace_existing=False to keep it, or pass "
             f"{option}=True in its options to replace it every time.")
-
-
-class ChoiceNeeded(DecisionNeeded):
-    """``step`` needs one of ``choices`` (each label and what it names), numbered from 0 in their order.
-
-    The answer is ``selection``: the number of the one to use.
-    """
-
-    keyword = "selection"
-
-    def __init__(self, choices: Mapping[str, str], *, what: str, step: str):
-        self.choices = dict(choices)
-        self.what = what
-        self.step = step
-        numbered = [f"{index} {label}" for index, label in enumerate(self.choices)]
-        said = (" or ".join(numbered) if len(numbered) <= INLINE_UP_TO
-                else in_sentence(numbered, below="one of the {n} listed below"))
-        super().__init__(with_list(f"{step} needs a choice of {what}: {said}. Call it again with selection= the "
-                                   "number of the one to use.", numbered))
 
 
 class EarlierOutOfDate(DecisionNeeded):

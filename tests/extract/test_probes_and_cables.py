@@ -3,7 +3,8 @@
 Each recording's startup probe is measured once and cached in the project under the recording's
 fingerprint (``moseq2_extract.project.probe_file``), so a recording replaced by another is measured
 again, and a damaged cache file, or one measured by another segmenter than the one installed, is measured
-again rather than read. A recording that cannot be measured is left out of the probes. Its error is kept
+again rather than read. A recording that cannot be measured is left out of the probes; an empty one is not
+measured at all, and fails with Extract's input check, which says it is empty. Its error is kept
 beside the probes (``probe_failure``), so it is not measured again until the recording, the file beside
 it, the segmenter or the package changes: Setup lists it with the error, the Extraction preview raises it,
 Extract's plan and status line show it as failing, and a run records it as the recording's failure
@@ -138,20 +139,23 @@ def test_two_threads_asking_at_once_measure_a_recording_once(project, monkeypatc
         [extraction.probe_file(project, recording).name]
 
 
-EMPTY = "empty/depth.avi"
+BROKEN = "broken/depth.avi"
+#: What a recording that is not a video holds: a file with something in it, which the probe can't open.
+NOT_A_VIDEO = b"not a video"
 
 
-def _empty_recording(project) -> Path:
-    """An included recording whose probe fails on the recording: an empty file, which can't be opened."""
-    folder = Path(project.folder) / "empty"
+def _broken_recording(project) -> Path:
+    """An included recording whose probe fails on the recording: a file that is not a video, which can't be
+    opened."""
+    folder = Path(project.folder) / "broken"
     folder.mkdir(exist_ok=True)
-    (folder / "depth.avi").write_bytes(b"")
+    (folder / "depth.avi").write_bytes(NOT_A_VIDEO)
     (folder / "metadata.json").write_text("{}")
     return folder / "depth.avi"
 
 
 def test_a_recording_that_cannot_be_measured_is_left_out(project):
-    _empty_recording(project)
+    _broken_recording(project)
 
     assert list(extraction.measure_probes(project)) == [KEY]
 
@@ -159,28 +163,28 @@ def test_a_recording_that_cannot_be_measured_is_left_out(project):
 def test_a_failed_probe_is_kept_and_not_measured_again(project, monkeypatch):
     from moseq2_extract.depth.reader import RecordingError
 
-    empty = _empty_recording(project)
+    broken = _broken_recording(project)
     measured = _measurements(monkeypatch)
     with pytest.raises(RecordingError) as raised:
-        extraction.recording_probe(project, empty)
+        extraction.recording_probe(project, broken)
     first = CollectingReporter()
     extraction.measure_probes(project, reporter=first)
     assert first.statuses == [extraction.PROBE_LINE.format(key=KEY)]
-    assert measured == [str(empty), str(Path(project.folder) / KEY)]
+    assert measured == [str(broken), str(Path(project.folder) / KEY)]
 
     again = CollectingReporter()
     assert list(extraction.measure_probes(project, reporter=again)) == [KEY]
     with pytest.raises(extraction.ProbeFailedError) as kept:
-        extraction.recording_probe(project, empty)
+        extraction.recording_probe(project, broken)
     failures = extraction.probe_failures(project)
 
     assert again.statuses == []
-    assert measured == [str(empty), str(Path(project.folder) / KEY)]
-    assert list(failures) == [EMPTY]
-    for error in (kept.value, failures[EMPTY]):
+    assert measured == [str(broken), str(Path(project.folder) / KEY)]
+    assert list(failures) == [BROKEN]
+    for error in (kept.value, failures[BROKEN]):
         assert isinstance(error, extraction.ProbeFailedError) and isinstance(error, ValueError)
         assert (error.message, error.fix) == (raised.value.message, raised.value.fix)
-        assert str(empty) in error.message
+        assert str(broken) in error.message
 
 
 @pytest.mark.parametrize("change", ["package version", "file beside it", "segmenter"])
@@ -191,39 +195,39 @@ def test_a_failed_probe_is_forgotten_when_what_it_read_changes(project, monkeypa
 
     from moseq2_extract.depth import models
 
-    empty = _empty_recording(project)
+    broken = _broken_recording(project)
     extraction.measure_probes(project)
-    assert extraction.probe_failure(project, empty) is not None
+    assert extraction.probe_failure(project, broken) is not None
     if change == "package version":
         monkeypatch.setattr("moseq2_extract.__version__", "0.0.0")
     elif change == "file beside it":
-        (empty.parent / "metadata.json").write_text('{"DepthResolution": [512, 424]}')
+        (broken.parent / "metadata.json").write_text('{"DepthResolution": [512, 424]}')
     else:
         monkeypatch.setitem(models.MODELS, "segmenter", replace(models.MODELS["segmenter"], sha256="0" * 64))
 
-    assert extraction.probe_failure(project, empty) is None
+    assert extraction.probe_failure(project, broken) is None
     assert extraction.probe_failures(project) == {}
 
 
 def test_a_failed_probe_forgotten_is_measured_again(project, monkeypatch):
-    empty = _empty_recording(project)
+    broken = _broken_recording(project)
     extraction.measure_probes(project)
-    (empty.parent / "metadata.json").write_text('{"DepthResolution": [512, 424]}')
+    (broken.parent / "metadata.json").write_text('{"DepthResolution": [512, 424]}')
     measured = _measurements(monkeypatch)
 
     extraction.measure_probes(project)
 
-    assert measured == [str(empty)]
-    assert list(extraction.probe_failures(project)) == [EMPTY]
+    assert measured == [str(broken)]
+    assert list(extraction.probe_failures(project)) == [BROKEN]
 
 
 def test_a_failed_probe_kept_for_a_copy_names_the_copy(project, monkeypatch):
-    """Two empty recordings share a fingerprint, so the second finds the first's failure without being measured,
-    and its error names it, not the first."""
-    empty = _empty_recording(project)
-    other = Path(project.folder) / "empty_too" / "depth.avi"
+    """Two copies of a recording share a fingerprint, so the second finds the first's failure without being
+    measured, and its error names it, not the first."""
+    broken = _broken_recording(project)
+    other = Path(project.folder) / "broken_too" / "depth.avi"
     other.parent.mkdir()
-    other.write_bytes(b"")
+    other.write_bytes(NOT_A_VIDEO)
     (other.parent / "metadata.json").write_text("{}")
     extraction.measure_probes(project)
     measured = _measurements(monkeypatch)
@@ -231,20 +235,43 @@ def test_a_failed_probe_kept_for_a_copy_names_the_copy(project, monkeypatch):
     failures = extraction.probe_failures(project)
 
     assert measured == []
-    assert sorted(failures) == [EMPTY, "empty_too/depth.avi"]
-    assert str(empty) in failures[EMPTY].message and str(other) not in failures[EMPTY].message
-    assert str(other) in failures["empty_too/depth.avi"].message
-    assert str(empty) not in failures["empty_too/depth.avi"].message
+    assert sorted(failures) == [BROKEN, "broken_too/depth.avi"]
+    assert str(broken) in failures[BROKEN].message and str(other) not in failures[BROKEN].message
+    assert str(other) in failures["broken_too/depth.avi"].message
+    assert str(broken) not in failures["broken_too/depth.avi"].message
+
+
+def test_an_empty_recording_fails_with_the_input_check_without_being_measured(project, monkeypatch):
+    """An empty file says it is empty, in Extract's words, before the probe opens it: that is its kept failure, so
+    Setup lists it and Extract stops at it with that message."""
+    from moseq2_common.records import InputError
+    from moseq2_extract.steps import RECORDING_ADVICE
+
+    empty = Path(project.folder) / "empty" / "depth.avi"
+    empty.parent.mkdir()
+    empty.write_bytes(b"")
+    measured = _measurements(monkeypatch)
+
+    with pytest.raises(InputError) as raised:
+        extraction.recording_probe(project, empty)
+    failures = extraction.probe_failures(project)
+
+    assert raised.value.message == f"extract needs {empty}, which is empty. {RECORDING_ADVICE}"
+    assert measured == []
+    assert list(failures) == ["empty/depth.avi"]
+    assert failures["empty/depth.avi"].message == raised.value.message
+    assert list(extraction.measure_probes(project)) == [KEY]
+    assert measured == [str(Path(project.folder) / KEY)]
 
 
 def test_a_recording_that_comes_good_is_measured(project):
-    empty = _empty_recording(project)
+    broken = _broken_recording(project)
     extraction.measure_probes(project)
-    assert extraction.probe_failure(project, empty) is not None
-    walking_recording(empty.parent, "avi", 30)
+    assert extraction.probe_failure(project, broken) is not None
+    walking_recording(broken.parent, "avi", 30)
 
-    assert extraction.probe_failure(project, empty) is None
-    assert sorted(extraction.measure_probes(project)) == [EMPTY, KEY]
+    assert extraction.probe_failure(project, broken) is None
+    assert sorted(extraction.measure_probes(project)) == [BROKEN, KEY]
     assert extraction.probe_failures(project) == {}
 
 
@@ -271,7 +298,7 @@ def test_extract_records_a_failed_probe_without_extracting(project, monkeypatch)
     nothing extracts it; the others are extracted."""
     from moseq2_extract import steps
 
-    empty = _empty_recording(project)
+    broken = _broken_recording(project)
     extraction.measure_probes(project)
     extracted = []
     monkeypatch.setattr(extraction, "_extract_recording",
@@ -280,9 +307,9 @@ def test_extract_records_a_failed_probe_without_extracting(project, monkeypatch)
 
     run = extraction.extract(project, reporter=reporter, command_line=True)
 
-    assert list(run.failed) == [EMPTY] and isinstance(run.failed[EMPTY], extraction.ProbeFailedError)
+    assert list(run.failed) == [BROKEN] and isinstance(run.failed[BROKEN], extraction.ProbeFailedError)
     assert extracted == [str(Path(project.folder) / KEY)]
-    lines = steps.failure_lines(EMPTY, run.failed[EMPTY], empty, command_line=True)
+    lines = steps.failure_lines(BROKEN, run.failed[BROKEN], broken, command_line=True)
     assert all(line in reporter.statuses for line in lines)
 
 
@@ -291,20 +318,20 @@ def test_the_plan_shows_a_recording_whose_probe_failed_as_failing(project):
     new again."""
     from moseq2_app.status import step_status
 
-    empty = _empty_recording(project)
-    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "new", KEY: "new"}
+    broken = _broken_recording(project)
+    assert {p.key: p.plan for p in extraction.plan(project)} == {BROKEN: "new", KEY: "new"}
     extraction.measure_probes(project)
 
     planned = {p.key: p for p in extraction.plan(project)}
-    failed = extraction.probe_failure(project, empty)
+    failed = extraction.probe_failure(project, broken)
 
-    assert {key: p.plan for key, p in planned.items()} == {EMPTY: "failing", KEY: "new"}
-    assert (planned[EMPTY].reason, planned[EMPTY].failure.message) == (failed.headline, failed.message)
+    assert {key: p.plan for key, p in planned.items()} == {BROKEN: "failing", KEY: "new"}
+    assert (planned[BROKEN].reason, planned[BROKEN].failure.message) == (failed.headline, failed.message)
     assert planned[KEY].failure is None
     assert step_status(project, "extract").text == f"1 new, 1 {extraction.FAILING_COUNT}."
 
-    walking_recording(empty.parent, "avi", 30)
-    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "new", KEY: "new"}
+    walking_recording(broken.parent, "avi", 30)
+    assert {p.key: p.plan for p in extraction.plan(project)} == {BROKEN: "new", KEY: "new"}
     assert step_status(project, "extract").text == "2 new."
 
 
@@ -314,14 +341,14 @@ def test_a_recording_whose_probe_failed_is_failing_while_a_run_elsewhere_extract
     import json
     from datetime import datetime
 
-    _empty_recording(project)
+    _broken_recording(project)
     extraction.measure_probes(project)
     lock = Path(project.folder) / ".moseq2" / "extract.running"
     lock.parent.mkdir(exist_ok=True)
     lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "where": "command line",
                                 "started": datetime.now().astimezone().isoformat()}))
 
-    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "failing", KEY: "in progress"}
+    assert {p.key: p.plan for p in extraction.plan(project)} == {BROKEN: "failing", KEY: "in progress"}
 
 
 def test_a_failed_probe_is_not_submitted(project, monkeypatch, fake_slurm):
@@ -329,13 +356,13 @@ def test_a_failed_probe_is_not_submitted(project, monkeypatch, fake_slurm):
     data = read_yaml(str(project.config_file))
     data["computing"]["extract"].update(cluster_type="slurm")
     write_config(data, str(project.config_file))
-    _empty_recording(project)
+    _broken_recording(project)
     extraction.measure_probes(project)
     monkeypatch.setattr(extraction, "recording_seconds", lambda recording: 60.0)
 
     run = extraction.extract(project, reporter=CollectingReporter())
 
-    assert list(run.failed) == [EMPTY] and list(run.jobs) == [KEY]
+    assert list(run.failed) == [BROKEN] and list(run.jobs) == [KEY]
     assert len(fake_slurm.calls("sbatch")) == 1
 
 

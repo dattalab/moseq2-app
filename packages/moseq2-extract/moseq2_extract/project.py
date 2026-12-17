@@ -39,8 +39,9 @@ two compute the same thing.
 On a cluster, each job reports through a ``ProgressFileReporter`` into its
 recording's ``PROGRESS_FILE``. ``cluster_runs`` reads the submission records,
 the progress files and one ``squeue`` (then one ``sacct``) into where each
-recording's job stands, how far it has got (whether its batches have begun,
-and when its latest batches were done), and why one failed; a recording whose
+recording's job stands, how far it has got (which of the extraction's two
+passes it is in, the frames that pass has done, and when it began and its
+latest frames were done), and why one failed; a recording whose
 job is queued or running is ``in progress`` in the plan, so a rerun neither
 submits it again nor redoes it. ``stop`` cancels the jobs, and ``follow``
 reports each job's changes until every one has ended. Nothing depends on the
@@ -117,7 +118,7 @@ from moseq2_common.options import check_top_level, read_config, read_settings, s
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, lock_holder, read_exclude, session_key, \
     settings_files, step_lock, where_started
 from moseq2_common.reading import once
-from moseq2_common.records import InputError, fingerprint, start_record
+from moseq2_common.records import InputError, check_inputs, fingerprint, start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, current, read_progress, reporting, \
     working_on
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
@@ -142,8 +143,8 @@ __all__ = ["CABLE_CAUTIOUS", "CABLE_HIGH", "CABLE_THRESHOLD", "FAILING_COUNT", "
            "SUBMITTED_FILE", "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun", "PlannedRecording",
            "ProbeFailedError", "RecordingInfo", "RecordingRun", "cable_suggestion", "cached_probe", "cluster_runs",
            "extract", "extract_recording", "follow", "generate_config", "included_recordings", "job_hours",
-           "measure_probes", "plan", "probe_failure", "probe_failures", "probe_file", "project_crop", "recording_keys",
-           "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
+           "measure_probes", "pass_label", "plan", "probe_failure", "probe_failures", "probe_file", "project_crop",
+           "recording_keys", "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
 
 #: The CPU cores each extraction job on a cluster asks for; its reading and compressing threads follow.
 JOB_CPUS = 4
@@ -215,10 +216,12 @@ def recording_probe(project: Project, recording: str | os.PathLike, *, threads: 
     (``moseq2_extract.depth.run.measure_probe``), written through a temporary name of its own renamed into place.
     One thread at a time measures a recording; another asking meanwhile waits and reads the cache.
 
-    A probe that fails on the recording itself (``moseq2_common.records.InputError``: wrong depth units, a camera
-    whose lens is unknown, an animal found in too few frames, a file that cannot be read) is kept beside the probes
-    with its error (``probe_failure``), and asking again raises that error, ``ProbeFailedError``, without measuring
-    the recording again."""
+    Before it is measured, a recording that is empty or cannot be read stops with Extract's input check
+    (``moseq2_common.records.check_inputs``), which says so in those words. A probe that fails on the recording
+    itself (``moseq2_common.records.InputError``: that check, wrong depth units, a camera whose lens is unknown, an
+    animal found in too few frames, a file that cannot be opened as a video) is kept beside the probes with its
+    error (``probe_failure``), and asking again raises that error, ``ProbeFailedError``, without measuring the
+    recording again."""
     from moseq2_extract.depth.probe import write_probe
     from moseq2_extract.depth.run import measure_probe
 
@@ -239,6 +242,7 @@ def recording_probe(project: Project, recording: str | os.PathLike, *, threads: 
         if failed is not None:
             raise failed
         try:
+            check_inputs("extract", {recording: steps.RECORDING_ADVICE})
             probe = measure_probe(recording, threads=threads)
         except InputError as error:
             _write_failure(project, recording, error)
@@ -1032,8 +1036,11 @@ def _options(project: Project, threads: int) -> ExtractOptions:
 
 
 class _OneRecording:
-    """The run's reporter while one recording is extracted: its batch bar is the recording's own, labelled
-    with its session key, so a GUI draws it in that recording's row."""
+    """The run's reporter while one recording is extracted: the bars of the extraction's two passes
+    (``moseq2_extract.depth.loop.PASSES``) are the recording's own. A reporter that draws a row per recording
+    (a notebook GUI's, through its ``stage_progress``) shows each pass in the recording's row, which reads done
+    only once the second pass ends; any other draws each as a bar labelled with the session key and the pass
+    (``pass_label``)."""
 
     def __init__(self, reporter: Reporter, key: str):
         self._reporter = reporter
@@ -1046,12 +1053,23 @@ class _OneRecording:
         self._reporter.warning(text)
 
     def progress(self, label: str, total: int | None = None, *, unit: str = ""):
-        from moseq2_extract.depth.loop import BAR
+        from moseq2_extract.depth.loop import PASSES
 
-        return self._reporter.progress(self._key if label == BAR else label, total, unit=unit)
+        if label not in PASSES:
+            return self._reporter.progress(label, total, unit=unit)
+        stage = getattr(self._reporter, "stage_progress", None)
+        if stage is not None:
+            return stage(self._key, label, total, unit=unit, last=label == PASSES[-1])
+        return self._reporter.progress(pass_label(self._key, label), total, unit=unit)
 
     def stop_requested(self) -> bool:
         return self._reporter.stop_requested()
+
+
+def pass_label(key: str, stage: str) -> str:
+    """The bar of one pass of extracting the recording ``key`` on a terminal: "saline_example_0/depth.avi, pass 1
+    of 2" (Claude's draft, for John)."""
+    return f"{key}, {stage[0].lower()}{stage[1:]}"
 
 
 def extract(project: Project, *, recordings: Sequence[str] | None = None, settings: Mapping | None = None,
@@ -1065,7 +1083,7 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
     recorded in the run's ``failed`` with that error. Locally, a recording that fails is recorded in the run's
     ``failed`` and the rest are extracted, and the last status line is the run's summary. Each failure's status
     lines say its fix in the command line's words with ``command_line`` (``failure_lines``), as
-    ``moseq2 extract`` asks. A stop the reporter asks for raises ``StepStopped`` at the next batch of frames,
+    ``moseq2 extract`` asks. A stop the reporter asks for raises ``StepStopped`` at the next frame or slab,
     leaving the recording being extracted as it was. On a cluster, each recording's job is submitted and
     recorded, and the run returns; a job ``sbatch`` refuses raises ``SubmitError`` (W16), the jobs submitted
     before it staying submitted.
@@ -1267,15 +1285,19 @@ class RecordingRun:
     job_id: str
     #: ``queued``, ``running``, ``done``, ``failed`` or ``cancelled``.
     state: str
-    #: Chunks extracted, and the recording's chunks, as its progress file last said; None before it says.
+    #: The frames the pass it is in has done, and the recording's frames, as its progress file last said; None
+    #: before it says.
     done: int | None = None
     total: int | None = None
-    #: Whether its progress file says the chunks have begun; False while the job sets up (the background, the
+    #: Whether its progress file says the first pass has begun; False while the job sets up (the background, the
     #: arena) or has written no progress file yet.
     counting: bool = False
-    #: When the chunks began and when the latest were done, as its progress file last said: ``(seconds, done)``
-    #: pairs (``moseq2_common.report.mark_step``).
+    #: When the pass it is in began and when its latest frames were done, as its progress file last said:
+    #: ``(seconds, done)`` pairs (``moseq2_common.report.mark_step``).
     step_times: tuple = ()
+    #: The pass it is in (``moseq2_extract.depth.loop.PASSES``), as its progress file last said; None before it
+    #: says.
+    stage: str | None = None
     #: Why it failed: what happened and what to do, as an expected error.
     problem: ExpectedError | None = None
     #: When the progress file behind ``done`` was written.
@@ -1392,22 +1414,25 @@ def _step_times(value) -> tuple:
 
 
 def _counts(progress: Mapping | None, before: RecordingRun | None, job_id: str) -> dict:
-    """How far the job has got (``done``, ``total``, ``counting``, ``step_times``) and when that was written
-    (``updated``), from ``progress``, unless the run seen before, of the same job, was read from a newer file: a
-    progress file read through a cache may be older than the last one seen, or missing. A progress file without
-    ``counting`` has begun counting once it has a total."""
+    """How far the job has got (``done``, ``total``, ``counting``, ``step_times``, the pass it is in as ``stage``)
+    and when that was written (``updated``), from ``progress``, unless the run seen before, of the same job, was
+    read from a newer file: a progress file read through a cache may be older than the last one seen, or missing.
+    A progress file without ``counting`` has begun counting once it has a total."""
+    from moseq2_extract.depth.loop import PASSES
+
     same = before is not None and before.job_id == job_id
     kept = dict(done=before.done, total=before.total, updated=before.updated, counting=before.counting,
-                step_times=before.step_times) if same else None
+                step_times=before.step_times, stage=before.stage) if same else None
     if progress is None:
-        return kept or dict(done=None, total=None, updated=None, counting=False, step_times=())
+        return kept or dict(done=None, total=None, updated=None, counting=False, step_times=(), stage=None)
     if same and before.updated:
         newer, older = _when(before.updated), _when(progress.get("updated"))
         if newer is not None and (older is None or older < newer):
             return kept
     return dict(done=progress.get("done"), total=progress.get("total"), updated=progress.get("updated"),
                 counting=bool(progress.get("counting", progress.get("total") is not None)),
-                step_times=_step_times(progress.get("step_times") or ()))
+                step_times=_step_times(progress.get("step_times") or ()),
+                stage=progress.get("stage") if progress.get("stage") in PASSES else None)
 
 
 def _has_ended(progress: Mapping | None) -> bool:
@@ -1484,7 +1509,8 @@ def _how_it_stands(run: RecordingRun) -> str:
     if run.state == "queued":
         return f"waiting in the queue as job {run.job_id}"
     if run.total:
-        return f"running as job {run.job_id} ({round(100 * (run.done or 0) / run.total)}% done)"
+        done = f"{round(100 * (run.done or 0) / run.total)}% done"
+        return f"running as job {run.job_id} ({f'{run.stage.lower()}, ' if run.stage else ''}{done})"
     return f"running as job {run.job_id}"
 
 
@@ -1569,15 +1595,15 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) ->
     and compressing use, and the project's crop. The recording's probe is the one the project cached. The
     outputs go into the recording's session folder with the uuid ``moseq2-project.yaml`` lists for it. What it
     does is reported to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
-    ``PROGRESS_FILE`` beside the settings file, its batches counted and how it ended said, an expected error's
-    message and fix included. A job SLURM ends (Stop, ``scancel``, its time limit) ends as Ctrl-C does
+    ``PROGRESS_FILE`` beside the settings file, the frames of each pass counted and how it ended said, an
+    expected error's message and fix included. A job SLURM ends (Stop, ``scancel``, its time limit) ends as Ctrl-C does
     (``moseq2_common.slurm.terminate_as_interrupt``): the pass-one cache and the outputs it had begun are deleted
     and the recording's previous outputs are left as they were.
     """
-    from moseq2_extract.depth.loop import BAR
+    from moseq2_extract.depth.loop import PASSES
 
     with reporting(reporter) as reporter:
-        progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=BAR, also=reporter)
+        progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=PASSES, also=reporter)
         with progress, reporting(progress), terminate_as_interrupt():
             return _run_job(job_file)
 

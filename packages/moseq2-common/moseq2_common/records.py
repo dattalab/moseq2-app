@@ -47,7 +47,8 @@ Outputs and their record are written together through a temporary name renamed
 into place (``atomic_output``, with ``partial_name`` for a writer that tells the
 format from the extension, or ``atomic_outputs`` for the files a writer names
 from one stem), so an interrupted step leaves the previous output and record as
-they were.
+they were; so does a step sent SIGTERM whose interrupt was lost
+(``moseq2_common.slurm.terminated``).
 
 Each step checks the files it reads before any work (``check_inputs``): one that
 does not exist, is empty or cannot be read stops it with a message naming the
@@ -74,6 +75,7 @@ import h5py
 import numpy as np
 
 from moseq2_common.errors import ExpectedError
+from moseq2_common.slurm import terminated
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 
 __all__ = ["RECORD_ATTRIBUTE", "InputError", "Record", "StepInputError", "atomic_output", "atomic_outputs",
@@ -387,15 +389,18 @@ def partial_name(path: str | os.PathLike) -> Path:
 def atomic_output(path: str | os.PathLike, temporary: str | os.PathLike | None = None) -> Iterator[Path]:
     """Yield a temporary name beside ``path`` to write to; rename it to ``path`` when the block completes.
 
-    If the block stops (an error, Ctrl-C), the temporary file is deleted and ``path`` is as it was; a block
-    that completes without writing the temporary file (an output switched off) leaves ``path`` alone.
-    ``temporary`` defaults to ``.<name>.partial`` in ``path``'s folder; a writer that tells the format
-    from the extension is given one that keeps it.
+    If the block stops (an error, Ctrl-C), or completes after SIGTERM reached the step and its interrupt was lost
+    (``moseq2_common.slurm.terminated``, raised again here as ``KeyboardInterrupt``), the temporary file is deleted
+    and ``path`` is as it was; a block that completes without writing the temporary file (an output switched off)
+    leaves ``path`` alone. ``temporary`` defaults to ``.<name>.partial`` in ``path``'s folder; a writer that tells
+    the format from the extension is given one that keeps it.
     """
     path = Path(path)
     temporary = Path(temporary) if temporary is not None else path.with_name(f".{path.name}.partial")
     try:
         yield temporary
+        if terminated():
+            raise KeyboardInterrupt
     except BaseException:
         with contextlib.suppress(OSError):
             temporary.unlink()

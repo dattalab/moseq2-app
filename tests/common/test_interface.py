@@ -1,12 +1,12 @@
 """A step that needs a person's decision raises it; the interface asks and calls again.
 
 Neither the file layer nor the project layer prompts. Where a step needs a
-person's decision (an output that already exists, a flip classifier to pick, an
-earlier step out of date), it raises a ``DecisionNeeded`` (``OverwriteNeeded``,
-``ChoiceNeeded``, ``EarlierOutOfDate``) before any work, and
-``moseq2_common.interface`` asks in the command line's words, then calls the
-step once more with the answer as a keyword argument. A script that meets the
-exception unanswered reads what it found and how to answer it.
+person's decision (an output that already exists, an earlier step out of date),
+it raises a ``DecisionNeeded`` (``OverwriteNeeded``, ``EarlierOutOfDate``)
+before any work, and ``moseq2_common.interface`` asks in the command line's
+words, then calls the step once more with the answer as a keyword argument. A
+script that meets the exception unanswered reads what it found and how to
+answer it.
 """
 
 from __future__ import annotations
@@ -16,17 +16,9 @@ from pathlib import Path
 import pytest
 
 from moseq2_common import report
-from moseq2_common.interface import answered, ask_choice, ask_go_ahead, ask_overwrite
-from moseq2_common.project import (ChoiceNeeded, DecisionNeeded, EarlierOutOfDate, OutOfDateEarlier, OverwriteNeeded,
-                                   going_ahead)
+from moseq2_common.interface import answered, ask_go_ahead, ask_overwrite
+from moseq2_common.project import DecisionNeeded, EarlierOutOfDate, OutOfDateEarlier, OverwriteNeeded, going_ahead
 from reporting import CollectingReporter
-
-FLIPS = {
-    "large mice with fibers (K2)": "https://example.org/k2_large.npz",
-    "adult male c57s (K2)": "https://example.org/k2_c57.npz",
-    "adult male c57s (Azure)": "https://example.org/azure.npz",
-}
-
 
 def answers(monkeypatch, *typed):
     """Stand in for ``input``, returning ``typed`` in turn."""
@@ -45,27 +37,6 @@ def test_ask_overwrite_asks_as_before(monkeypatch, capsys, tmp_path, typed, expe
                                        "Would you like to overwrite it? [y -> yes, n -> no]\n\n")
 
 
-def test_ask_choice_asks_until_a_listed_number(monkeypatch, capsys):
-    left = answers(monkeypatch, "-1", "9", "1")
-
-    assert ask_choice(ChoiceNeeded(FLIPS, what="flip classifier", step="download_flip_file")) == 1
-    assert left == []
-    assert capsys.readouterr().out == (
-        "[0] large mice with fibers (K2) ---> https://example.org/k2_large.npz\n"
-        "[1] adult male c57s (K2) ---> https://example.org/k2_c57.npz\n"
-        "[2] adult male c57s (Azure) ---> https://example.org/azure.npz\n"
-        "Please enter a valid number listed above\n"
-        "Please enter a valid number listed above\n"
-    )
-
-
-def test_ask_choice_asks_again_after_text_that_is_not_a_number(monkeypatch, capsys):
-    answers(monkeypatch, "x", "0")
-
-    assert ask_choice(ChoiceNeeded(FLIPS, what="flip classifier", step="download_flip_file")) == 0
-    assert capsys.readouterr().out.count("Please enter a valid number listed above") == 1
-
-
 def test_answered_passes_the_answer_back_by_keyword(monkeypatch, tmp_path):
     output = tmp_path / "pca.h5"
     calls = []
@@ -79,14 +50,6 @@ def test_answered_passes_the_answer_back_by_keyword(monkeypatch, tmp_path):
     answers(monkeypatch, "n")
     assert answered(step, "folder", "opts") == "kept"
     assert calls == [("folder", "opts", None), ("folder", "opts", False)]
-
-    def choose(output_dir, selection=None):
-        if selection is None:
-            raise ChoiceNeeded(FLIPS, what="flip classifier", step="download_flip_file")
-        return selection
-
-    answers(monkeypatch, "2")
-    assert answered(choose, "out", selection=None) == 2
 
 
 def test_answered_calls_once_when_nothing_is_asked(monkeypatch):
@@ -114,18 +77,7 @@ def test_decisions_say_what_to_do(tmp_path):
     )
     assert (overwrite.output, overwrite.step, overwrite.option) == (Path(output), "train_pca", "overwrite_pca_train")
     assert overwrite.keyword == "replace_existing"
-
-    choice = ChoiceNeeded(FLIPS, what="flip classifier", step="download_flip_file")
-    assert str(choice).splitlines() == [
-        "download_flip_file needs a choice of flip classifier: one of the 3 listed below. Call it again with "
-        "selection= the number of the one to use.",
-        "  0 large mice with fibers (K2)",
-        "  1 adult male c57s (K2)",
-        "  2 adult male c57s (Azure)",
-    ]
-    assert choice.choices == FLIPS
-    assert choice.keyword == "selection"
-    assert isinstance(overwrite, DecisionNeeded) and isinstance(choice, DecisionNeeded)
+    assert isinstance(overwrite, DecisionNeeded)
 
 
 #: Fit model's scores out of date: what the note names and what going ahead means.

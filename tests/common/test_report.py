@@ -9,8 +9,10 @@ its own: once a newer run of the step has replaced or removed it, the run
 writes nothing more there, how it ended included. The file says whether the
 bar it counts has begun (``counting``) and when the latest steps of that bar
 were done (``step_times``, when it began and its latest steps), which a time
-left is estimated from; ``working_on`` marks a run's work on one of its items
-for a reporter that draws a row per item.
+left is estimated from; a file told the bars of several stages counts the one
+begun last, from zero. ``working_on`` marks a run's work on one of its items
+for a reporter that draws a row per item. ``checkpoint`` also raises a SIGTERM
+whose interrupt was lost again (``tests/common/test_slurm.py``).
 """
 
 from __future__ import annotations
@@ -160,6 +162,34 @@ def test_a_progress_file_says_when_its_counted_bar_began_and_its_latest_steps_we
     assert counted["step_times"] == [[100.0, 0], [104.0, 4], [105.0, 5], [106.0, 6]]
     assert len(counted["step_times"]) == report.KEPT_STEP_TIMES
     assert json.loads(path.read_text())["state"] == "finished"
+
+
+def test_a_progress_file_told_several_stages_counts_the_one_begun_last_from_zero(tmp_path, monkeypatch):
+    """An extraction's two passes: the file counts the first pass's frames, then the second's from zero, with the
+    second's own step times, and ``stage`` names the pass counted."""
+    clock = iter(range(100, 200))
+    monkeypatch.setattr(report, "time", SimpleNamespace(time=lambda: float(next(clock))))
+    path = tmp_path / "extract-progress.json"
+    run = report.ProgressFileReporter(path, every=3600, bar=("Pass 1 of 2", "Pass 2 of 2"))
+
+    with run, report.reporting(run):
+        with report.progress("Pass 1 of 2", 4) as bar:
+            bar.advance(4)
+        run.write()
+        first = json.loads(path.read_text())
+        with report.progress("Loading the cable model", 1) as other:
+            other.advance()
+        with report.progress("Pass 2 of 2", 4) as bar:
+            run.write()
+            begun = json.loads(path.read_text())
+            bar.advance(2)
+            run.write()
+            second = json.loads(path.read_text())
+
+    assert (first["stage"], first["counting"], first["done"], first["total"]) == ("Pass 1 of 2", True, 4, 4)
+    assert (begun["stage"], begun["done"], begun["total"], begun["step_times"]) == ("Pass 2 of 2", 0, 4, [[102.0, 0]])
+    assert (second["done"], second["step_times"]) == (2, [[102.0, 0], [103.0, 2]])
+    assert json.loads(path.read_text())["done"] == 4
 
 
 def test_a_step_advanced_several_at_once_is_one_mark():
