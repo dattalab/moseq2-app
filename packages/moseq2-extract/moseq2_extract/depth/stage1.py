@@ -130,8 +130,8 @@ def _measured_against(background: Background, arena: Arena, roi3d: Roi3D, mode: 
     and the wall's curved foot."""
     effective = effective_background(background.depth_mm, arena, mode, burnt_in)
     height_bg, height_valid = height_background(effective, arena.mask, arena.floor_plane_mm)
-    crop_bg, fillet, ramp_start = wall_fillet(height_bg, arena.floor_plane_mm, arena.mask, arena.static_object_mask,
-                                              roi3d.static_wall, background.noise_sd_mm)
+    crop_bg, fillet, ramp_start = wall_fillet(height_bg, arena.floor_plane_mm, arena.mask, arena.dist_to_wall_mm,
+                                              arena.static_object_mask, roi3d.static_wall, background.noise_sd_mm)
     return {"background_mode": mode, "effective_background_mm": effective, "height_background_mm": height_bg,
             "height_background_valid": height_valid, "crop_background_mm": crop_bg, "fillet_mm": fillet,
             "fillet_ramp_start_mm": ramp_start}

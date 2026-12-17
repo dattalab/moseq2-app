@@ -6,11 +6,12 @@ it crossed the arena's outline (``heights``, "The wall's curved foot").
 
 ``heights.wall_fillet``, ``heights.restore_fillet`` and the temporal hole fill are checked on hand-made
 arrays. ``FilletScene`` is ``depth_scenes.Scene`` with its opaque wall curving into the floor over the
-arena's last 10 pixels, up to 24 mm; ``REAR`` is an animal rearing against it (``Scene.rearing_animal`` on
-the opaque side). Each track's crop is cut with Stage 1 as built and with the curve left out
-(``depth_scenes.without_fillet``) and compared with the animal's true heights: the step at the outline is
-gone, an empty curve gains nothing past the floor's noise, a static block keeps its heights, and, on a walk
-to the wall tracked by the segmenter, nothing but the crops' heights moves.
+arena's last 10 pixels (about 18 mm), up to 24 mm; ``REAR`` is an animal rearing against it
+(``Scene.rearing_animal`` on the opaque side). Each track's crop is cut with Stage 1 as built and with the
+curve left out (``depth_scenes.without_fillet``) and compared with the animal's true heights: the step at the
+outline is gone, an empty curve gains nothing past the floor's noise, the open floor and a static block on it
+keep their heights, and, on a walk to the wall tracked by the segmenter, nothing but the crops' heights moves,
+and only near the wall.
 """
 
 from __future__ import annotations
@@ -29,8 +30,8 @@ from moseq2_extract.depth.cable.frame import cabled_frame, decode_flags
 from moseq2_extract.depth.cable.refiner import WINDOW, Refined, window_origin
 from moseq2_extract.depth.cable.select import Selection
 from moseq2_extract.depth.grid import build_arena_grid
-from moseq2_extract.depth.heights import (FILLET_RAMP_MIN_MM, measured_heights, restore_fillet, wall_fillet,
-                                          working_heights)
+from moseq2_extract.depth.heights import (FILLET_RAMP_MIN_MM, FILLET_RIM_MM, measured_heights, restore_fillet,
+                                          wall_fillet, working_heights)
 from moseq2_extract.depth.holes import animal_patch, fill_holes, hole_kernels
 from moseq2_extract.depth.probe import apply_probe, probe_recording
 from moseq2_extract.depth.roi3d import exterior_pixels
@@ -95,30 +96,40 @@ def _window(patch):
 
 # -- the tables and the ramp, on hand-made arrays ---------------------------------------------------------------------
 
-def test_the_curve_is_measured_only_on_an_opaque_wall_inside_the_arena_and_outside_static_objects():
-    """Columns: flat floor; 0.4 mm and 0.6 mm above the plane; 12, 24 and 30 mm of curve; a 31 mm block against
-    the wall; a static object; a transparent wall inside the arena (taken as the floor plane), outside it, on a
-    static object, and over an unusable floor plane (all three kept)."""
-    floor = np.full((1, 12), 700.0, np.float32)
-    floor[0, 11] = 50.0
-    above = np.array([[0.0, 0.4, 0.6, 12.0, 24.0, 30.0, 31.0, 24.0, 24.0, 24.0, 24.0, 24.0]], np.float32)
+def test_the_curve_is_measured_only_on_an_opaque_wall_inside_the_arenas_rim_and_outside_static_objects():
+    """Columns, 10 mm from the wall unless given: flat floor; 0.4 mm and 0.6 mm above the plane; 12 mm of curve;
+    24 mm at 25 mm from the wall; 30 mm; a 31 mm block against the wall; a static object; 24 mm at 30, 35 and
+    40 mm from the wall (half, then none); a transparent wall inside the arena (taken as the floor plane),
+    outside it (kept), on a static object (taken as the floor plane), 40 mm from the wall (kept), and over an
+    unusable floor plane (kept)."""
+    n = 16
+    floor = np.full((1, n), 700.0, np.float32)
+    floor[0, 15] = 50.0
+    above = np.array([[0.0, 0.4, 0.6, 12.0, 24.0, 30.0, 31.0, 24.0, 24.0, 24.0, 24.0,
+                       24.0, 24.0, 24.0, 24.0, 24.0]], np.float32)
     background = floor - above
-    arena = np.ones((1, 12), bool)
-    arena[0, 9] = False
-    static = np.zeros((1, 12), bool)
-    static[0, [7, 10]] = True
-    wall = np.ones((1, 12), bool)
-    wall[0, 8:] = False
-    crop_background, fillet, ramp_start = wall_fillet(background, floor, arena, static, wall, 1.5)
-    curve = np.zeros((1, 12), bool)
-    curve[0, 2:6] = True
-    np.testing.assert_array_equal(fillet, np.where(curve, floor - background, 0.0).astype(np.float32))
-    expected = background.copy()
-    expected[0, 8] = floor[0, 8]
-    np.testing.assert_array_equal(crop_background, expected)
+    distance = np.full((1, n), 10.0, np.float32)
+    distance[0, [4, 8, 9, 10, 14]] = [25.0, 30.0, 35.0, 40.0, 40.0]
+    arena = np.ones((1, n), bool)
+    arena[0, 12] = False
+    distance[0, 12] = 0.0
+    static = np.zeros((1, n), bool)
+    static[0, [7, 13]] = True
+    wall = np.ones((1, n), bool)
+    wall[0, 11:] = False
+    crop_background, fillet, ramp_start = wall_fillet(background, floor, arena, distance, static, wall, 1.5)
+    curve = (floor - background)[0]
+    expected = np.zeros(n, np.float32)
+    expected[[2, 3, 4, 5]] = curve[[2, 3, 4, 5]]
+    expected[8] = 0.5 * curve[8]
+    np.testing.assert_allclose(fillet[0], expected, rtol=1e-6)
+    assert np.all(fillet[0][expected == 0] == 0.0)
+    kept = background.copy()
+    kept[0, [11, 13]] = floor[0, [11, 13]]
+    np.testing.assert_array_equal(crop_background, kept)
     assert crop_background.dtype == fillet.dtype == np.float32
     assert ramp_start == FILLET_RAMP_MIN_MM == 6.0
-    assert wall_fillet(background, floor, arena, static, wall, 5.0)[2] == 10.0
+    assert wall_fillet(background, floor, arena, distance, static, wall, 5.0)[2] == 10.0
 
 
 def test_the_curve_is_added_back_along_a_ramp_from_the_floors_noise():
@@ -170,13 +181,20 @@ def test_measured_heights_are_zero_where_the_depth_is_missing():
 
 # -- the curved-wall scene ---------------------------------------------------------------------------------------------
 
-def test_the_curve_is_found_where_the_wall_curves(curved):
+def test_the_curve_is_found_where_the_wall_curves_and_nowhere_past_the_rim(curved):
+    """The curve, about 18 mm deep, lies inside the rim, where it is found at its own height; past 35 mm from the
+    wall nothing is, though the background's whole-millimetre depths sit up to 1.5 mm off the fitted plane
+    there."""
     truth = CURVED.curve()
     band = (truth > 2.0) & curved.arena.mask & ~curved.arena.static_object_mask
     assert band.sum() > 200
+    assert float(curved.arena.dist_to_wall_mm[band].max()) < 25.0
     on = curved.fillet_mm > 0
     assert on[band].mean() > 0.95
     np.testing.assert_allclose(curved.fillet_mm[band & on], truth[band & on], atol=2.0)
+    open_floor = curved.arena.mask & (curved.arena.dist_to_wall_mm >= FILLET_RIM_MM)
+    assert float((curved.arena.floor_plane_mm - curved.height_background_mm)[open_floor].max()) > 0.5
+    assert not np.any(curved.fillet_mm[open_floor])
     np.testing.assert_array_equal(curved.crop_background_mm, curved.height_background_mm)
 
 
@@ -231,30 +249,22 @@ def test_an_empty_curve_gains_nothing_past_the_floors_noise():
     assert np.percentile(old[on] + curve, 95) > 15.0
 
 
-def test_a_static_block_keeps_its_heights(curved):
-    """The scene's 35 mm block is a static object: no curve on it, and an animal standing over it is measured
-    from the block as before. The dip repair smooths the block's pixels with their neighbours on the floor
-    beside it, so they move by no more than those neighbours' sub-millimetre curve."""
-    static = curved.arena.static_object_mask
+def test_a_static_block_on_the_open_floor_keeps_its_heights(curved):
+    """The scene's 35 mm block is a static object on the open floor, past the rim: no curve on it or around it,
+    and an animal standing over it is measured exactly as before."""
+    bx, by, br, _ = CURVED.block
+    static = curved.arena.static_object_mask & (np.hypot(CURVED.rows - by, CURVED.cols - bx) < br + 2.0)
     assert static.sum() > 50
+    assert float(curved.arena.dist_to_wall_mm[static].min()) > FILLET_RIM_MM
     assert not np.any(curved.fillet_mm[static])
-    np.testing.assert_array_equal(curved.crop_background_mm[static], curved.height_background_mm[static])
-    bx, by, _, _ = CURVED.block
     animal = Animal(bx + 6.0, by, half_length=18.0, half_width=10.0, height=55.0)
     raw = CURVED.frame([animal], rng=np.random.default_rng(5))
     candidate = _candidate(animal, CURVED)
     new = _patch(curved, raw, candidate)
     old = _patch(without_fillet(curved), raw, candidate)
-    window = _window(new)
-    on_block = static[window]
-    assert np.any(on_block & new.mask)
-    curve = curved.fillet_mm[window]
-    measured = [measured_heights(raw[window], curved.crop_background_mm[window],
-                                 curved.height_background_valid[window], 0.0, fillet, curved.fillet_ramp_start_mm)[0]
-                for fillet in (curve, None)]
-    np.testing.assert_array_equal(measured[0][on_block], measured[1][on_block])
-    assert float(curve[new.mask].max()) < 2.0
-    assert float(np.max(np.abs(new.heights - old.heights)[on_block])) <= float(curve[new.mask].max())
+    assert np.any(static[_window(new)] & new.mask)
+    np.testing.assert_array_equal(new.mask, old.mask)
+    np.testing.assert_array_equal(new.heights, old.heights)
 
 
 # -- the untethered track: only the crops' heights move ---------------------------------------------------------------
@@ -309,13 +319,10 @@ def _same(a, b, name):
 def test_on_a_walk_to_the_wall_only_the_crops_heights_move(walked):
     """Every frame's animal (the candidate and every one of its measurements), mask, centroid, axis, passes,
     drift, hole fill and probability are the same with the curve and without; the crop's heights move only on
-    the animal and only up. Against the wall they move by up to the curve's height. Away from it they move by
-    at most 2 mm: the background's whole-millimetre depths sit up to 1.5 mm above the fitted plane in places,
-    and the curve's rule takes those for curve too."""
+    the animal and only up. Against the wall they move by up to the curve's height; on the walk round the
+    centre, past the rim, not at all."""
     stage1, (new, old) = walked
     assert len(new) == len(old) == 40
-    open_floor = stage1.arena.mask & ~stage1.arena.static_object_mask & (stage1.arena.dist_to_wall_mm > 30.0)
-    assert float(stage1.fillet_mm[open_floor].max()) <= 2.0
     moved_by = []
     for a, b in zip(new, old):
         for f in fields(a):
@@ -333,7 +340,7 @@ def test_on_a_walk_to_the_wall_only_the_crops_heights_move(walked):
         assert np.all(a.crop_mm >= b.crop_mm)
         moved_by.append(float(np.max(a.crop_mm - b.crop_mm)))
     assert not any(r.lost for r in new)
-    assert max(moved_by[:24]) <= 2.0
+    assert max(moved_by[:24]) == 0.0
     assert max(moved_by[30:]) > 10.0 and max(moved_by) <= CURVED.curve_mm + 1.0
 
 

@@ -114,12 +114,12 @@ arena and it connects through small depth steps to the animal inside.
   during the recording (some sample frames show the floor there): an animal burnt into the
   background, as opposed to an object standing on the floor. Empty when there is none.
 - ``crop_background_mm``: float32 ``(H, W)``, what the animal's crop heights are measured against:
-  ``height_background_mm`` with the floor plane on the arena's transparent-wall pixels (inside the
-  arena, outside its static objects, where ``roi3d.static_wall`` is False). Usable wherever
+  ``height_background_mm`` with the floor plane on the transparent-wall pixels of the arena's rim
+  (within 35 mm of the wall, where ``roi3d.static_wall`` is False). Usable wherever
   ``height_background_valid`` is.
 - ``fillet_mm``: float32 ``(H, W)``, the height of the wall's curved foot inside the arena above the
-  floor plane, ``floor_plane - height_background``, where the crop's heights add it back in front of
-  it; 0 elsewhere (``heights.wall_fillet``).
+  floor plane, ``floor_plane - height_background``, fading out between 25 and 35 mm from the wall,
+  where the crop's heights add it back in front of it; 0 elsewhere (``heights.wall_fillet``).
 - ``fillet_ramp_start_mm``: the height measured in front of the curve from which it starts being
   added back, ``max(6, 2 * background.noise_sd_mm)``.
 

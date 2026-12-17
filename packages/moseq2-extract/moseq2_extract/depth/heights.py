@@ -19,16 +19,21 @@ plane, is inside the arena. Measured from the background there, an animal standi
 curve loses the curve's height, since the camera sees the animal and not the wall behind it; just
 outside the arena the 3D test measures the same animal from the floor plane, so a rearing animal
 showed a step the height of the curve where it crossed the arena's outline. ``wall_fillet`` builds,
-once per recording, what the animal's crop is measured against instead, and the curve's height:
+once per recording, what the animal's crop is measured against instead, and the curve's height. Both
+keep to the arena's rim, its pixels within ``FILLET_RIM_MM`` (35 mm) of the wall (``Arena.dist_to_wall_mm``):
 
 - ``crop_background``: the height background, with the floor plane in place of the background on
-  the arena's transparent-wall pixels: inside the arena, outside its static objects, where the 3D
-  test's ``static_wall`` is False (a depth in under 35% of the sampled frames) and the floor plane
-  is usable. No surface stands there, so the background holds whatever passed in front of the
-  camera in the few frames that returned a depth.
+  the rim's transparent-wall pixels: where the 3D test's ``static_wall`` is False (a depth in under
+  35% of the sampled frames) and the floor plane is usable. No surface stands there, so the
+  background holds whatever passed in front of the camera in the few frames that returned a depth;
+  on a clear-walled arena that can be an animal rearing against the wall, tall enough to be taken
+  for a static object, so static objects are not left out here.
 - ``fillet``: ``floor plane - height background``, the curve's height, on the arena's pixels outside
   static objects where ``static_wall`` holds and it is over ``FILLET_MIN_MM`` (0.5 mm) and at most
-  ``max(FLOOR_INLIER_MM + 5, 30)`` mm (a block standing against the wall rises higher); 0 elsewhere.
+  ``max(FLOOR_INLIER_MM + 5, 30)`` mm (a block standing against the wall rises higher); times
+  ``clip((FILLET_RIM_MM - distance to the wall) / FILLET_FADE_MM, 0, 1)``, which is 1 up to 25 mm
+  from the wall and falls to 0 at 35 mm, so the open floor's slight bow away from the fitted plane
+  (a few mm) and the skirt of an object standing on it are left alone; 0 elsewhere.
 - ``ramp_start``: ``max(FILLET_RAMP_MIN_MM, 2 * noise_sd)``, 6 mm unless the floor is noisier.
 
 ``restore_fillet`` adds the curve back where something stands in front of it: a height ``h``
@@ -63,7 +68,8 @@ from moseq2_extract.depth.geometry import FLOOR_INLIER_MM, disk
 from moseq2_extract.depth.roi3d import exterior_pixels
 from moseq2_extract.depth.types import Heights, Stage1
 
-__all__ = ["FILLET_MIN_MM", "FILLET_RAMP_MIN_MM", "FILLET_RAMP_MM", "fillet_max_mm", "height_background",
+__all__ = ["FILLET_FADE_MM", "FILLET_MIN_MM", "FILLET_RAMP_MIN_MM", "FILLET_RAMP_MM", "FILLET_RIM_MM",
+           "fillet_max_mm", "height_background",
            "measured_heights", "restore_fillet", "ring_kernel", "segmenter_heights", "wall_fillet",
            "working_heights"]
 
@@ -81,6 +87,10 @@ FILLET_RAMP_MIN_MM = 6.0
 FILLET_RAMP_NOISE_SDS = 2.0
 #: Over how many mm past its start the ramp adds the whole curve back.
 FILLET_RAMP_MM = 10.0
+#: How far from the wall the curve and the transparent wall are looked for, in mm.
+FILLET_RIM_MM = 35.0
+#: Over how many mm inside ``FILLET_RIM_MM`` the curve fades in from nothing to its whole height.
+FILLET_FADE_MM = 10.0
 _FLOOR_OK_MM = 100.0
 
 
@@ -100,26 +110,30 @@ def height_background(effective_mm: np.ndarray, arena_mask: np.ndarray,
 
 
 def wall_fillet(height_background_mm: np.ndarray, floor_plane_mm: np.ndarray, arena_mask: np.ndarray,
-                static_object_mask: np.ndarray, static_wall: np.ndarray,
+                dist_to_wall_mm: np.ndarray, static_object_mask: np.ndarray, static_wall: np.ndarray,
                 noise_sd_mm: float) -> tuple[np.ndarray, np.ndarray, float]:
     """``(crop_background, fillet, ramp_start)``: float32 ``(H, W)``, float32 ``(H, W)`` and mm; see the module
     docstring.
 
-    ``height_background_mm`` is ``height_background``'s; ``static_wall`` is ``Roi3D.static_wall``;
-    ``noise_sd_mm`` is ``Background.noise_sd_mm``. Every pixel the crop background moves to the floor plane
-    is already usable in the height background, so the two share ``height_background``'s ``usable``.
+    ``height_background_mm`` is ``height_background``'s; ``dist_to_wall_mm`` is ``Arena.dist_to_wall_mm``;
+    ``static_wall`` is ``Roi3D.static_wall``; ``noise_sd_mm`` is ``Background.noise_sd_mm``. Every pixel the
+    crop background moves to the floor plane is already usable in the height background (it is in the arena
+    and the floor plane is usable there), so the two share ``height_background``'s ``usable``.
     """
     floor = np.asarray(floor_plane_mm, dtype=np.float32)
     background = np.asarray(height_background_mm, dtype=np.float32)
-    open_floor = np.asarray(arena_mask, dtype=bool) & ~np.asarray(static_object_mask, dtype=bool)
+    arena = np.asarray(arena_mask, dtype=bool)
+    distance = np.asarray(dist_to_wall_mm, dtype=np.float32)
     wall = np.asarray(static_wall, dtype=bool)
     floor_ok = np.isfinite(floor) & (floor > np.float32(_FLOOR_OK_MM))
-    transparent = open_floor & ~wall & floor_ok
+    transparent = arena & ~wall & (distance <= np.float32(FILLET_RIM_MM)) & floor_ok
     crop_background = np.ascontiguousarray(np.where(transparent, floor, background), dtype=np.float32)
     curve = np.maximum(np.float32(0.0), floor - background)
-    on_curve = (open_floor & wall & (curve > np.float32(FILLET_MIN_MM))
+    on_curve = (arena & ~np.asarray(static_object_mask, dtype=bool) & wall & (curve > np.float32(FILLET_MIN_MM))
                 & (curve <= np.float32(fillet_max_mm())))
-    fillet = np.ascontiguousarray(np.where(on_curve, curve, np.float32(0.0)), dtype=np.float32)
+    fade = np.clip((np.float32(FILLET_RIM_MM) - distance) * np.float32(1.0 / FILLET_FADE_MM), np.float32(0.0),
+                   np.float32(1.0))
+    fillet = np.ascontiguousarray(np.where(on_curve, curve * fade, np.float32(0.0)), dtype=np.float32)
     ramp_start = max(FILLET_RAMP_MIN_MM, FILLET_RAMP_NOISE_SDS * float(noise_sd_mm))
     return crop_background, fillet, float(ramp_start)
 
