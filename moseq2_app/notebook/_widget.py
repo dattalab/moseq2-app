@@ -268,11 +268,17 @@ class _Row:
     def __init__(self, reporter: GuiReporter, key: str, total: int | None, *, stage: str | None = None,
                  last: bool = True):
         self._reporter, self._key, self._last = reporter, key, last
+        self._done = 0
         begun = {"stage": stage} if stage is not None else {}
         reporter.update(key, state="running", **begun, done=0, total=total, step_times=mark_step([], 0))
 
     def advance(self, n: int = 1) -> None:
+        self._done += n
         self._reporter.advance(self._key, n)
+
+    def start_clock(self) -> None:
+        """Time the row from now (``moseq2_common.report.start_clock``)."""
+        self._reporter.update(self._key, step_times=mark_step([], self._done))
 
     def __enter__(self) -> _Row:
         return self

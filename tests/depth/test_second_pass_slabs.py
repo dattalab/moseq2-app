@@ -159,3 +159,29 @@ def test_the_untethered_second_pass_writes_the_same_frames_whatever_the_slab_siz
 
     assert whole[1].any(axis=(1, 2)).sum() == 95 - len(LOST)
     _assert_same(got, whole)
+
+
+@pytest.mark.parametrize("cabled", [True, False], ids=["cabled", "untethered"])
+def test_the_second_pass_is_timed_from_its_first_slab(cabled, monkeypatch):
+    """The bar's clock starts (``moseq2_common.report.start_clock``) after the cable repair model is fitted and
+    before the first slab's frames are counted, so the fit's time is not counted as frames' time."""
+    cache, columns, path = _session(95, cabled=cabled)
+    events = []
+    fit = repair.fit_repair_model
+
+    def fit_and_note(*args, **kwargs):
+        events.append("fit")
+        return fit(*args, **kwargs)
+
+    class Bar:
+        def start_clock(self):
+            events.append("clock")
+
+        def advance(self, n=1):
+            events.append("advance")
+
+    monkeypatch.setattr(repair, "fit_repair_model", fit_and_note)
+    depth_run.second_pass(cache, columns, path, probe(), lambda *a: None, tethered=cabled, bar=Bar())
+
+    assert events[:2] == (["fit", "clock"] if cabled else ["clock", "advance"])
+    assert events.count("clock") == 1 and "advance" in events

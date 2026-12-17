@@ -9,7 +9,8 @@ extraction to a few seconds.
 synthetic recording of an animal walking a circle in an arena
 (``tests/depth/depth_scenes.py``), in any of the file kinds extraction reads.
 ``mouse_probe`` is a mouse's startup probe, and ``cache_probe`` caches one for a
-recording of a project, so the project's extraction measures nothing.
+recording of a project, so the project's extraction measures nothing;
+``cache_probes`` caches one for every recording the project includes.
 ``stand_in_cable_model`` puts a small file in the cable model's place, so a cabled
 cluster run, which fetches the model before it submits, reaches no network.
 """
@@ -80,6 +81,14 @@ def cache_probe(project: Project, key: str, **changes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_probe(mouse_probe(**changes), path)
     return path
+
+
+def cache_probes(project: Project, **changes) -> list[Path]:
+    """Cache a mouse's startup probe (``cache_probe``) for every recording ``project`` includes
+    (``moseq2_extract.project.included_recordings``, as its ``config.yaml`` says). Returns the cached files."""
+    from moseq2_extract.project import included_recordings
+
+    return [cache_probe(project, key, **changes) for key, _ in included_recordings(project)]
 
 
 def recorded_extraction(project: Project, key: str, *, record: bool = True, options: dict | None = None,

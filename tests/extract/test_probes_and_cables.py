@@ -256,7 +256,7 @@ def test_an_empty_recording_fails_with_the_input_check_without_being_measured(pr
         extraction.recording_probe(project, empty)
     failures = extraction.probe_failures(project)
 
-    assert raised.value.message == f"extract needs {empty}, which is empty. {RECORDING_ADVICE}"
+    assert raised.value.message == f"Extract needs {empty}, which is empty. {RECORDING_ADVICE}"
     assert measured == []
     assert list(failures) == ["empty/depth.avi"]
     assert failures["empty/depth.avi"].message == raised.value.message

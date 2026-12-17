@@ -350,7 +350,7 @@ def test_an_empty_recording_is_listed_as_empty_before_it_is_measured(tmp_path, r
 
     assert widget.failures == [{
         "title": "empty: measuring the animal failed",
-        "text": f"extract needs {empty}, which is empty. {RECORDING_ADVICE} {extraction.PROBE_FAILED_NOTE}",
+        "text": f"Extract needs {empty}, which is empty. {RECORDING_ADVICE} {extraction.PROBE_FAILED_NOTE}",
         "fix": "", "help": "", "items": []}]
     assert measured == []
 

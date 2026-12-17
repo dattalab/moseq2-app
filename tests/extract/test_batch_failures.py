@@ -29,7 +29,7 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract import project as extraction
 
-from extract_projects import recorded_extraction, small_project
+from extract_projects import cache_probe, recorded_extraction, small_project
 from reporting import CollectingReporter
 
 SESSIONS = ("session_a", "session_b", "session_c", "session_d")
@@ -43,14 +43,15 @@ def key(name):
 
 @pytest.fixture
 def project(tmp_path, raw_sessions):
-    """Four recordings in a project extracting locally; one of them is extracted already, with the record of an
-    extraction made with the project's settings."""
+    """Four recordings in a project extracting locally, each with a mouse's startup probe cached; one of them is
+    extracted already, with the record of an extraction made with the project's settings."""
     project = small_project(tmp_path / "project", raw_sessions, (), num_frames=None)
     for name in SESSIONS:
         session = Path(project.folder) / name
         session.mkdir()
         (session / "depth.avi").write_bytes(b"\0")  # a placeholder: the work functions are stubbed, and an empty input stops a step
         (session / "metadata.json").write_text("{}")
+        cache_probe(project, key(name))  # the placeholder can't be measured
     data = read_yaml(str(project.config_file))
     data["computing"]["extract"]["cluster_type"] = "local"
     write_config(data, str(project.config_file))

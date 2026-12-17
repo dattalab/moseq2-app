@@ -46,8 +46,10 @@ Then the 17 scalars (``heading.smooth.trajectory_scalars``), the per-frame confi
 **Progress and Stop.** The extraction's progress is two stages, each a bar counting the recording's frames
 (``loop.PASSES``): ``loop.FIRST_PASS`` counts each frame of the streaming pass as it is read, and
 ``loop.SECOND_PASS`` begins with the trajectory and counts each slab's frames as the second pass writes them,
-ending when the outputs are written, so a GUI's row reads done only then. A Stop is checked before each
-frame, before the trajectory, before each slab of the second pass and before the contact sheet.
+ending when the outputs are written, so a GUI's row reads done only then. The second pass's time left is
+timed from its first slab (``moseq2_common.report.start_clock``), after the trajectory's heading model and,
+on the cabled track, the cable repair fit, so their time is not counted as frames' time. A Stop is checked
+before each frame, before the trajectory, before each slab of the second pass and before the contact sheet.
 
 ``results.h5``, ``results.mp4`` and ``results_qc.png`` are written
 under temporary names and renamed when all three are complete, ``results.h5`` last
@@ -92,7 +94,7 @@ from pathlib import Path
 import numpy as np
 
 from moseq2_common.records import Record, StepInputError, atomic_outputs, start_record, write_h5_record
-from moseq2_common.report import checkpoint, current, progress
+from moseq2_common.report import checkpoint, current, progress, start_clock
 from moseq2_common.timestamps import rate_from_timestamps
 
 from moseq2_extract.depth import models
@@ -425,8 +427,9 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     """The second pass (module docstring, part 4) over the ``cache`` of the streaming pass's crops.
 
     ``write(start, frames, masks)`` takes each written stretch in order: uint8 frames and bool masks. A Stop is
-    checked before each slab (``moseq2_common.report.checkpoint``), and ``bar``, when given, advances by each
-    slab's frames once they are done, ``columns.n`` frames in all.
+    checked before each slab (``moseq2_common.report.checkpoint``), and ``bar``, when given, is timed from the first
+    slab (``moseq2_common.report.start_clock``) and advances by each slab's frames once they are done,
+    ``columns.n`` frames in all.
     """
     n = columns.n
     found = np.asarray(columns.found, dtype=bool)
@@ -444,6 +447,8 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     if not tethered:
         clip = min(float(output.height_clip_mm), float(output.ceiling_mm))
         zero = np.zeros(n, dtype=np.float64)
+        if bar is not None:
+            start_clock(bar)
         for s0 in range(0, n, SLAB_FRAMES):
             checkpoint()
             s1 = min(n, s0 + SLAB_FRAMES)
@@ -469,6 +474,8 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     held_masks = np.zeros((0, output.crop_size_px, output.crop_size_px), bool)
     held_from = 0  # the frame the held warped frames start at
     cleaned_to = 0  # the next frame to clean and write
+    if bar is not None:
+        start_clock(bar)
     for s0, s1, h0, h1 in slabs(n, CABLE_SLAB_FRAMES):
         checkpoint()
         heights, flags, priors = cache.slab(h0, h1)

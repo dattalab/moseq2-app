@@ -192,6 +192,28 @@ def test_a_progress_file_told_several_stages_counts_the_one_begun_last_from_zero
     assert json.loads(path.read_text())["done"] == 4
 
 
+def test_a_progress_file_bar_whose_clock_is_started_keeps_its_steps_from_then(tmp_path, monkeypatch):
+    """``start_clock``: the counted bar's step times begin again at the steps done when it is started, so time spent
+    before (an extraction's second pass fitting its models) is not counted as its steps' time. A bar that keeps
+    no clock is left as it is."""
+    clock = iter(range(100, 200))
+    monkeypatch.setattr(report, "time", SimpleNamespace(time=lambda: float(next(clock))))
+    path = tmp_path / "extract-progress.json"
+    run = report.ProgressFileReporter(path, every=3600, bar="Pass 2 of 2")
+
+    with run, report.reporting(run):
+        with report.progress("Pass 2 of 2", 6) as bar:
+            bar.advance()
+            report.start_clock(bar)
+            bar.advance(2)
+            run.write()
+            counted = json.loads(path.read_text())
+        report.start_clock(report.progress("Not drawn", 2, show=False))
+
+    assert counted["step_times"] == [[102.0, 1], [103.0, 3]]
+    assert counted["done"] == 3
+
+
 def test_a_step_advanced_several_at_once_is_one_mark():
     marks = report.mark_step([], 0, when=10.0)
     marks = report.mark_step(marks, 5, when=20.0)

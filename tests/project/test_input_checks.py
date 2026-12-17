@@ -125,7 +125,7 @@ def test_an_empty_input_file_stops_before_work(tmp_path, raw_sessions):
     result = moseq2_extract_in(root, raw_sessions)
     assert result.exit_code == 1, result.output
     assert (
-        f"extract needs {session / 'depth.avi'}, which is empty. Check that it is the recording you meant "
+        f"Extract needs {session / 'depth.avi'}, which is empty. Check that it is the recording you meant "
         "and that it was copied completely, or copy it again from where it was recorded.\n"
     ) in result.stderr, result.stderr
     assert not (root / "aggregate_results").exists()

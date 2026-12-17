@@ -6,7 +6,8 @@ step's reporter (``moseq2_common.report.current``): each long loop is a bar, and
 dask's own progress through a computation is drawn as one (``_ReportedProgress``).
 Each long loop is also a checkpoint (``moseq2_common.report.checkpoint``): a
 step asked to stop stops there, at the next recording, and while dask computes,
-at the bar's next redraw. Training, the scores and the changepoints all read
+at the bar's next redraw, which also ends a computation whose SIGTERM's interrupt
+was lost (``moseq2_common.slurm.terminated``). Training, the scores and the changepoints all read
 each frame as extraction saved it, as float32: nothing here filters the frames,
 cuts them to a height range, trims the tail, or masks or fills in parts of the
 animal.
@@ -21,6 +22,7 @@ from dask.distributed import as_completed
 from distributed.diagnostics.progressbar import TextProgressBar
 from moseq2_common import report
 from moseq2_common.errors import StepStopped
+from moseq2_common.slurm import terminated
 from moseq2_common.timestamps import frame_rate, read_timestamps, timestamp_unit, timestamps_path
 from moseq2_pca.util import insert_nans, get_changepoints, get_rps, frame_rate_from_timestamps
 
@@ -32,6 +34,12 @@ SCORES_BAR = 'Computing scores in batches'
 CHANGEPOINTS_BAR = 'Computing changepoints in batches'
 
 
+class _Terminated(Exception):
+    """SIGTERM reached the step while dask computed: raised out of dask's event loop as an ordinary exception, since
+    asyncio lets a ``KeyboardInterrupt`` raised there end the loop's thread instead of reaching the wait, and raised
+    again as ``KeyboardInterrupt`` once the wait has returned (``_ReportedProgress``)."""
+
+
 class _ReportedProgress(TextProgressBar):
     """
     dask's progress through a computation, drawn as a bar of ``reporter``: the
@@ -39,9 +47,11 @@ class _ReportedProgress(TextProgressBar):
     blocks until the computation ends. dask draws from its own event loop's
     thread, so the reporter is the one current where the bar was made.
 
-    It is also the computation's checkpoint: once the person asks the step to
-    stop (``Reporter.stop_requested``), the next redraw (dask's every 100 ms)
-    raises ``StepStopped`` out of the wait, and the caller closes dask.
+    It is also the computation's checkpoint, as ``moseq2_common.report.checkpoint``
+    is for a loop: once the person asks the step to stop (``Reporter.stop_requested``),
+    the next redraw (dask's every 100 ms) raises ``StepStopped`` out of the wait,
+    and once SIGTERM has reached the step (``moseq2_common.slurm.terminated``),
+    ``KeyboardInterrupt``; the caller closes dask.
     """
 
     def __init__(self, futures, label, reporter=None):
@@ -49,11 +59,16 @@ class _ReportedProgress(TextProgressBar):
         self._reporter = reporter if reporter is not None else report.current()
         self._bar = None
         self._done = 0
-        super().__init__(futures, complete=True)
+        try:
+            super().__init__(futures, complete=True)
+        except _Terminated:
+            raise KeyboardInterrupt from None
 
     def _draw_bar(self, remaining, all, **kwargs):
+        if terminated():
+            self._stopped(_Terminated())
         if self._reporter.stop_requested():
-            self._stopped()
+            self._stopped(StepStopped("Stopped."))
         if not all:
             return
         if self._bar is None:
@@ -68,11 +83,10 @@ class _ReportedProgress(TextProgressBar):
             self._bar.__exit__(None, None, None)
             self._bar = None
 
-    def _stopped(self):
-        """Stop following the computation and raise ``StepStopped`` out of the wait."""
-        stopped = StepStopped("Stopped.")
+    def _stopped(self, stopped):
+        """Stop following the computation and raise ``stopped`` out of the wait."""
         if self._bar is not None:
-            self._bar.__exit__(StepStopped, stopped, None)
+            self._bar.__exit__(type(stopped), stopped, None)
             self._bar = None
         comm = getattr(self, 'comm', None)
         if comm is not None:
