@@ -17,6 +17,9 @@ Azure-Kinect-like ``.mkv`` (a ``COLOR`` track before a titled ``DEPTH`` track, `
 calibration attachment; the depth FFV1, or the raw 16-bit samples an Azure Kinect stores), a ``.tar.gz``
 holding a ``depth.dat``, and a timestamp file. ``log_depth_reads`` records how far into a video the
 depth reader reads.
+
+``without_fillet`` gives a ``Stage1`` whose crops are measured as the research extraction the saved
+references come from measured them: from the height background, with no curved wall foot added back.
 """
 
 from __future__ import annotations
@@ -247,6 +250,13 @@ def intrinsics():
     from moseq2_extract.depth.types import Intrinsics
 
     return Intrinsics(WIDTH, HEIGHT, FX, FX, CX, CY, "nominal:kinect_v2")
+
+
+def without_fillet(stage1):
+    """``stage1`` with its crops measured from the height background and no curved wall foot added back."""
+    from dataclasses import replace
+
+    return replace(stage1, crop_background_mm=stage1.height_background_mm, fillet_mm=np.zeros_like(stage1.fillet_mm))
 
 
 def write_dat(path, frames, metadata=True, big_endian=False):

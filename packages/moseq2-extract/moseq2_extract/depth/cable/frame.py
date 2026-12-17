@@ -22,8 +22,10 @@ pixels has no animal (``CabledFrame.found`` False). Otherwise:
    frame's packing ran it, or over the patch) are measured from the floor plane; the body loses the
    ones it rejects.
 4. **Heights over the patch.** ``h = (background + drift) - depth`` where the depth and the
-   background are both valid, clipped to ``[0, HEIGHT_CAP_MM]``, and 0 elsewhere. A body pixel is
-   *covered* when it is cable or has no valid depth. The crop's two height images: ``heights``, the
+   background are both valid, measured from the crop background (``Stage1.crop_background_mm``) with
+   the wall's curved foot added back in front of it (``heights.measured_heights``), clipped to
+   ``[0, HEIGHT_CAP_MM]``, and 0 elsewhere. A body pixel is *covered* when it is cable or has no valid
+   depth. The crop's two height images: ``heights``, the
    body's ``h``; and ``prior_heights``, the body's ``h`` with covered pixels taking the height prior,
    brought from the window to the patch (bilinear) whenever any body pixel is covered, whether by the
    cable or by a hole in the depth.
@@ -54,6 +56,7 @@ import numpy as np
 from moseq2_extract.depth.cable.refiner import Refined
 from moseq2_extract.depth.cable.select import Selection, silhouette_moments
 from moseq2_extract.depth.heading.flip import crop_matrix, grid_mask_to_window
+from moseq2_extract.depth.heights import measured_heights
 from moseq2_extract.depth.roi3d import exterior_pixels
 from moseq2_extract.depth.types import ArenaGrid, Probe, Stage1
 
@@ -213,7 +216,7 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
         cable_p = np.zeros((patch[1], patch[0]), dtype=bool)
 
     depth = raw[py0:py1, px0:px1]
-    background = stage1.height_background_mm[py0:py1, px0:px1]
+    background = stage1.crop_background_mm[py0:py1, px0:px1]
     usable = stage1.height_background_valid[py0:py1, px0:px1]
     outside = ~arena.mask[py0:py1, px0:px1]
     ey, ex = exterior if exterior is not None else exterior_pixels(raw, drift_mm, stage1.roi3d, py0, px0, py1, px1)
@@ -230,8 +233,8 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
     if np.any(body_p & rejected):
         body_p = body_p & ~rejected
 
-    valid = (depth > 0) & usable
-    h = np.where(valid, (background + np.float32(drift_mm)) - depth.astype(np.float32), 0.0)
+    h, valid = measured_heights(depth, background, usable, drift_mm, stage1.fillet_mm[py0:py1, px0:px1],
+                                stage1.fillet_ramp_start_mm)
     np.clip(h, 0.0, HEIGHT_CAP_MM, out=h)
     covered = (cable_p | ~valid) & body_p
     seed = cable_p & body_p

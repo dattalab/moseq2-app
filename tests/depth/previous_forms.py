@@ -6,7 +6,8 @@ return the same values as these, to the bit, on synthetic input.
 
 - ``raw_channels(cropper, ...)``: ``heading.flip.FlipCropper.raw_channels`` over the whole window, with
   every channel built at every pixel and the dip fill run on the whole window.
-- ``animal_patch(...)``: ``holes.animal_patch`` with the hole fill run on every patch.
+- ``animal_patch(...)``: ``holes.animal_patch`` with the hole fill run, and the wall's curved foot handed on, on
+  every patch.
 - ``slab(emissions, s0)`` and ``forward_backward(...)``: ``heading.hmm._Emissions.slab`` and
   ``heading.hmm._forward_backward`` with a temporary array per step and every per-frame scalar a numpy one.
 """
@@ -134,7 +135,7 @@ def _fill_dips(heights, mask):
 # -- the animal's patch ------------------------------------------------------------------------------------------------
 
 def animal_patch(raw, previous, following, stage1, drift_mm, candidate, exterior, *, clip_mm, ceiling_mm, kernels):
-    """``holes.animal_patch`` with the hole fill run on every patch."""
+    """``holes.animal_patch`` with the hole fill run, and the wall's curved foot handed on, on every patch."""
     arena = stage1.arena
     height, width = raw.shape
     bx0, by0, bx1, by1 = candidate.bbox_px
@@ -148,8 +149,9 @@ def animal_patch(raw, previous, following, stage1, drift_mm, candidate, exterior
                           borderMode=cv2.BORDER_CONSTANT, borderValue=0) >= 128
 
     raw_p = raw[py0:py1, px0:px1]
-    background = stage1.height_background_mm[py0:py1, px0:px1]
+    background = stage1.crop_background_mm[py0:py1, px0:px1]
     background_valid = stage1.height_background_valid[py0:py1, px0:px1]
+    fillet = stage1.fillet_mm[py0:py1, px0:px1]
     region = arena.segmentation_mask[py0:py1, px0:px1]
     inside = arena.mask[py0:py1, px0:px1]
     accepted = np.zeros((ph, pw), dtype=bool)
@@ -169,13 +171,15 @@ def animal_patch(raw, previous, following, stage1, drift_mm, candidate, exterior
 
     work, valid, rejected = working_heights(
         raw_p, background, background_valid, region, arena.dist_to_wall_mm[py0:py1, px0:px1], drift_mm,
-        clip_mm=clip_mm, ceiling_mm=ceiling_mm, mm_per_px=arena.mm_per_px, exterior=accepted, kernel=kernels.ring)
+        clip_mm=clip_mm, ceiling_mm=ceiling_mm, mm_per_px=arena.mm_per_px, exterior=accepted, kernel=kernels.ring,
+        fillet_mm=fillet, fillet_ramp_start_mm=stage1.fillet_ramp_start_mm)
     effective_clip = min(float(clip_mm), float(ceiling_mm))
     work, _, filled = fill_holes(
         work, valid, rejected, region, background_valid, background, drift_mm,
         None if previous is None else previous[py0:py1, px0:px1],
         None if following is None else following[py0:py1, px0:px1],
-        clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels)
+        clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels, fillet_mm=fillet,
+        fillet_ramp_start_mm=stage1.fillet_ramp_start_mm)
     n_mask = int(np.count_nonzero(mask))
     if n_mask:
         work = repair_dips(work, mask)

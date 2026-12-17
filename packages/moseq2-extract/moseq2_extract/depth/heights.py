@@ -13,13 +13,45 @@ pixel is in the arena; pixels outside the arena that the 3D test accepts (``roi3
 are measured from the floor plane instead, ``(floor + drift) - depth``, since the background there
 is the wall. The segmenter clips these to its own range (``model_contract``).
 
+**The wall's curved foot.** The arena is the floor plane's pixels within ``geometry.FLOOR_INLIER_MM``
+(25 mm) of it, so where a wall curves into the floor, its lowest part, up to about 25 mm above the
+plane, is inside the arena. Measured from the background there, an animal standing in front of the
+curve loses the curve's height, since the camera sees the animal and not the wall behind it; just
+outside the arena the 3D test measures the same animal from the floor plane, so a rearing animal
+showed a step the height of the curve where it crossed the arena's outline. ``wall_fillet`` builds,
+once per recording, what the animal's crop is measured against instead, and the curve's height:
+
+- ``crop_background``: the height background, with the floor plane in place of the background on
+  the arena's transparent-wall pixels: inside the arena, outside its static objects, where the 3D
+  test's ``static_wall`` is False (a depth in under 35% of the sampled frames) and the floor plane
+  is usable. No surface stands there, so the background holds whatever passed in front of the
+  camera in the few frames that returned a depth.
+- ``fillet``: ``floor plane - height background``, the curve's height, on the arena's pixels outside
+  static objects where ``static_wall`` holds and it is over ``FILLET_MIN_MM`` (0.5 mm) and at most
+  ``max(FLOOR_INLIER_MM + 5, 30)`` mm (a block standing against the wall rises higher); 0 elsewhere.
+- ``ramp_start``: ``max(FILLET_RAMP_MIN_MM, 2 * noise_sd)``, 6 mm unless the floor is noisier.
+
+``restore_fillet`` adds the curve back where something stands in front of it: a height ``h``
+measured from the crop background becomes ``h + w * fillet``, with ``w = clip((h - ramp_start) /
+FILLET_RAMP_MM, 0, 1)`` and ``FILLET_RAMP_MM`` 10 mm. Flat floor (``fillet`` 0) keeps its height to
+the bit; an empty curve (``h`` at most ``ramp_start``, the floor's noise) stays at its own height, so
+a mask that spills onto the bare curve gains nothing; anything 10 mm past the ramp's start is
+measured from the floor plane, as the 3D test's pixels outside the arena are.
+
+``measured_heights`` gives one frame's heights over a patch for the animal's crop: ``(background +
+drift) - depth``, with ``restore_fillet`` applied where the patch has a fillet, and 0 where the
+depth or the background is missing.
+
 ``working_heights`` gives the heights the crop is cut from, with the height clip and the ceiling
-the probe derived from the animal's size. Over a patch around the animal: ``(background + drift) -
-depth`` where both hold a depth, 0 elsewhere; pixels above the ceiling are dropped (a cable or a
-reflection, not animal) unless their blob is a rearing animal's head: under 2,200 mm², and either
-accepted by the 3D test or at least 10 mm from the wall, with at least 70% of the ring around it (4
-mm wide) at animal heights (50 mm up to the ceiling). What is left is clipped to
-``[0, min(clip, ceiling)]``.
+the probe derived from the animal's size. Over a patch around the animal: ``measured_heights``;
+pixels above the ceiling are dropped (a cable or a reflection, not animal) unless their blob is a
+rearing animal's head: under 2,200 mm², and either accepted by the 3D test or at least 10 mm from the
+wall, with at least 70% of the ring around it (4 mm wide) at animal heights (50 mm up to the
+ceiling). What is left is clipped to ``[0, min(clip, ceiling)]``.
+
+The segmenter's, the cable model's and the head and tail network's inputs are measured from the
+height background, never the crop background, and with no fillet restored: the networks were trained
+on those inputs, and the masks, centroids, cable and headings they give do not move.
 """
 
 from __future__ import annotations
@@ -27,11 +59,13 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from moseq2_extract.depth.geometry import disk
+from moseq2_extract.depth.geometry import FLOOR_INLIER_MM, disk
 from moseq2_extract.depth.roi3d import exterior_pixels
 from moseq2_extract.depth.types import Heights, Stage1
 
-__all__ = ["height_background", "ring_kernel", "segmenter_heights", "working_heights"]
+__all__ = ["FILLET_MIN_MM", "FILLET_RAMP_MIN_MM", "FILLET_RAMP_MM", "fillet_max_mm", "height_background",
+           "measured_heights", "restore_fillet", "ring_kernel", "segmenter_heights", "wall_fillet",
+           "working_heights"]
 
 #: A blob above the ceiling larger than this is never a head, in mm².
 _HEAD_MAX_AREA_MM2 = 2200.0
@@ -39,6 +73,20 @@ _HEAD_MIN_WALL_DIST_MM = 10.0
 _HEAD_RING_MM = 4.0
 _HEAD_RING_MIN_HEIGHT_MM = 50.0
 _HEAD_RING_FRACTION = 0.70
+#: The background must stand more than this above the floor plane to be the wall's curved foot, in mm.
+FILLET_MIN_MM = 0.5
+#: The lowest a height measured in front of the curve can start being treated as occluding it, in mm.
+FILLET_RAMP_MIN_MM = 6.0
+#: How many of the floor's noise standard deviations the ramp starts at, when that is higher.
+FILLET_RAMP_NOISE_SDS = 2.0
+#: Over how many mm past its start the ramp adds the whole curve back.
+FILLET_RAMP_MM = 10.0
+_FLOOR_OK_MM = 100.0
+
+
+def fillet_max_mm() -> float:
+    """The highest the wall's curved foot can stand inside the arena, in mm: ``max(FLOOR_INLIER_MM + 5, 30)``."""
+    return max(FLOOR_INLIER_MM + 5.0, 30.0)
 
 
 def height_background(effective_mm: np.ndarray, arena_mask: np.ndarray,
@@ -49,6 +97,59 @@ def height_background(effective_mm: np.ndarray, arena_mask: np.ndarray,
     seam = np.asarray(arena_mask, dtype=bool) & ~usable & floor_ok
     background = np.ascontiguousarray(np.where(seam, floor_plane_mm, effective_mm), dtype=np.float32)
     return background, np.ascontiguousarray(usable | seam)
+
+
+def wall_fillet(height_background_mm: np.ndarray, floor_plane_mm: np.ndarray, arena_mask: np.ndarray,
+                static_object_mask: np.ndarray, static_wall: np.ndarray,
+                noise_sd_mm: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """``(crop_background, fillet, ramp_start)``: float32 ``(H, W)``, float32 ``(H, W)`` and mm; see the module
+    docstring.
+
+    ``height_background_mm`` is ``height_background``'s; ``static_wall`` is ``Roi3D.static_wall``;
+    ``noise_sd_mm`` is ``Background.noise_sd_mm``. Every pixel the crop background moves to the floor plane
+    is already usable in the height background, so the two share ``height_background``'s ``usable``.
+    """
+    floor = np.asarray(floor_plane_mm, dtype=np.float32)
+    background = np.asarray(height_background_mm, dtype=np.float32)
+    open_floor = np.asarray(arena_mask, dtype=bool) & ~np.asarray(static_object_mask, dtype=bool)
+    wall = np.asarray(static_wall, dtype=bool)
+    floor_ok = np.isfinite(floor) & (floor > np.float32(_FLOOR_OK_MM))
+    transparent = open_floor & ~wall & floor_ok
+    crop_background = np.ascontiguousarray(np.where(transparent, floor, background), dtype=np.float32)
+    curve = np.maximum(np.float32(0.0), floor - background)
+    on_curve = (open_floor & wall & (curve > np.float32(FILLET_MIN_MM))
+                & (curve <= np.float32(fillet_max_mm())))
+    fillet = np.ascontiguousarray(np.where(on_curve, curve, np.float32(0.0)), dtype=np.float32)
+    ramp_start = max(FILLET_RAMP_MIN_MM, FILLET_RAMP_NOISE_SDS * float(noise_sd_mm))
+    return crop_background, fillet, float(ramp_start)
+
+
+def restore_fillet(heights: np.ndarray, fillet_mm: np.ndarray, ramp_start_mm: float) -> np.ndarray:
+    """``heights``, float32 and measured from the crop background, with the wall's curved foot added back where
+    something stands in front of it (module docstring), in place; ``fillet_mm`` is the curve's height at the same
+    pixels. Returns ``heights``."""
+    weight = (heights - np.float32(ramp_start_mm)) * np.float32(1.0 / FILLET_RAMP_MM)
+    np.clip(weight, np.float32(0.0), np.float32(1.0), out=weight)
+    weight *= fillet_mm
+    heights += weight
+    return heights
+
+
+def measured_heights(raw: np.ndarray, background_mm: np.ndarray, background_valid: np.ndarray, drift_mm: float,
+                     fillet_mm: np.ndarray | None = None,
+                     ramp_start_mm: float = FILLET_RAMP_MIN_MM) -> tuple[np.ndarray, np.ndarray]:
+    """``(heights, valid)``: float32 and bool over a patch, for the animal's crop; see the module docstring.
+
+    Every array is the patch: the raw uint16 depths, the crop background and where it is usable, and the
+    wall's curved foot (``Stage1.fillet_mm``; None or all 0 where the patch has none). ``ramp_start_mm`` is
+    ``Stage1.fillet_ramp_start_mm``.
+    """
+    valid = (raw > 0) & background_valid
+    heights = (background_mm + np.float32(drift_mm)) - raw.astype(np.float32)
+    if fillet_mm is not None and np.any(fillet_mm):
+        restore_fillet(heights, fillet_mm, ramp_start_mm)
+    heights[~valid] = 0.0
+    return heights, valid
 
 
 def segmenter_heights(raw: np.ndarray, stage1: Stage1, drift_mm: float, y0: int = 0, x0: int = 0,
@@ -93,19 +194,20 @@ def ring_kernel(mm_per_px: float) -> np.ndarray:
 
 def working_heights(raw: np.ndarray, background_mm: np.ndarray, background_valid: np.ndarray, region: np.ndarray,
                     dist_to_wall_mm: np.ndarray, drift_mm: float, *, clip_mm: float, ceiling_mm: float,
-                    mm_per_px: float, exterior: np.ndarray | None = None,
-                    kernel: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    mm_per_px: float, exterior: np.ndarray | None = None, kernel: np.ndarray | None = None,
+                    fillet_mm: np.ndarray | None = None,
+                    fillet_ramp_start_mm: float = FILLET_RAMP_MIN_MM) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(heights, valid, rejected)`` over a patch; see the module docstring.
 
-    Every array argument is the patch: the raw uint16 depths, the background and where it is usable,
+    Every array argument is the patch: the raw uint16 depths, the crop background and where it is usable,
     the region the animal may occupy (the segmentation mask, with any accepted exterior pixels), the
-    distance to the wall, and ``exterior``, the pixels the 3D test accepted (None when it was not run).
-    ``mm_per_px`` is ``Arena.mm_per_px``; ``kernel`` is ``ring_kernel(mm_per_px)`` when precomputed.
-    ``rejected`` marks the pixels dropped for standing above the ceiling.
+    distance to the wall, ``exterior``, the pixels the 3D test accepted (None when it was not run), and
+    ``fillet_mm``, the wall's curved foot (None where the patch has none). ``mm_per_px`` is
+    ``Arena.mm_per_px``; ``kernel`` is ``ring_kernel(mm_per_px)`` when precomputed;
+    ``fillet_ramp_start_mm`` is ``Stage1.fillet_ramp_start_mm``. ``rejected`` marks the pixels dropped for
+    standing above the ceiling.
     """
-    valid = (raw > 0) & background_valid
-    heights = (background_mm + np.float32(drift_mm)) - raw.astype(np.float32)
-    heights[~valid] = 0.0
+    heights, valid = measured_heights(raw, background_mm, background_valid, drift_mm, fillet_mm, fillet_ramp_start_mm)
     rejected = region & valid & (heights > ceiling_mm)
     if np.any(rejected):
         rejected = rejected.copy()

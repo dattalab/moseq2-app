@@ -7,7 +7,7 @@ versions return the same values as these, to the bit, on synthetic input.
 - ``select_on_probability(probability, ...)``: ``select.select_component`` reading the body probability over the
   whole window, every blob measured through a mask of the whole window.
 - ``cabled_frame_wide(...)``: ``frame.cabled_frame`` with the height prior and the cable brought to the patch on
-  every frame and each crop channel warped on its own, over the package's patch (``bounds="tight"``) or over a
+  every frame, the wall's curved foot restored over the whole patch, and each crop channel warped on its own, over the package's patch (``bounds="tight"``) or over a
   patch reaching ``ceil(span / pixel * 0.80) + 12`` pixels from the centroid's pixel, ``span = max(crop side,
   3.2 * max(L_med, 45))`` mm (``bounds="wide"``). The crop's matrix is float32 and its translation is measured
   from the patch's corner, so a patch with another corner rounds it differently: the two patches give the same
@@ -155,7 +155,7 @@ def cabled_frame_wide(refined, selection, raw, drift_mm, stage1, grid, probe, ex
     prior_p = cv2.warpAffine(prior.astype(np.float32), to_patch, patch, flags=cv2.INTER_LINEAR)
 
     depth = raw[py0:py1, px0:px1]
-    background = stage1.height_background_mm[py0:py1, px0:px1]
+    background = stage1.crop_background_mm[py0:py1, px0:px1]
     usable = stage1.height_background_valid[py0:py1, px0:px1]
     outside = ~arena.mask[py0:py1, px0:px1]
     ey, ex = exterior if exterior is not None else exterior_pixels(raw, drift_mm, stage1.roi3d, py0, px0, py1, px1)
@@ -173,7 +173,10 @@ def cabled_frame_wide(refined, selection, raw, drift_mm, stage1, grid, probe, ex
         body_p = body_p & ~rejected
 
     valid = (depth > 0) & usable
-    h = np.where(valid, (background + np.float32(drift_mm)) - depth.astype(np.float32), 0.0)
+    dyn = (background + np.float32(drift_mm)) - depth.astype(np.float32)
+    weight = np.clip((dyn - np.float32(stage1.fillet_ramp_start_mm)) * np.float32(0.1), np.float32(0.0),
+                     np.float32(1.0))
+    h = np.where(valid, dyn + weight * stage1.fillet_mm[py0:py1, px0:px1], 0.0)
     np.clip(h, 0.0, HEIGHT_CAP_MM, out=h)
     covered = (cable_p | ~valid) & body_p
     seed = cable_p & body_p
