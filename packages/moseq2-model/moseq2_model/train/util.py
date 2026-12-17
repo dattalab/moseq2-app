@@ -11,9 +11,16 @@ import numpy as np
 from functools import partial
 from cytoolz import valmap, itemmap
 from collections import OrderedDict, defaultdict
-from jax_moseq.utils import check_for_nans
 from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.report import checkpoint, current, progress
+
+# Importing jax, as jax_moseq does, draws from numpy's global random generator. The project layer imports this
+# module on a fit's first use rather than when it is imported, so the generator's state is put back: a fit seeded
+# with ``np.random.seed`` draws the same sampler seed whether or not jax was imported before (``ARHMM``'s ``seed``).
+_before_jax = np.random.get_state()
+from jax_moseq.utils import check_for_nans  # noqa: E402 -- between taking and putting back the state
+np.random.set_state(_before_jax)
+del _before_jax
 
 #: The progress bar of a fit's rounds, as the command line shows it (W31).
 FIT_BAR = "Fitting the model"
