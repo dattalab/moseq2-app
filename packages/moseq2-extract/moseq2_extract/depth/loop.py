@@ -10,9 +10,13 @@ One loop serves both tracks. Three threads share the work:
   and its picture to the movie (``output.Movie``).
 
 ``stream`` drives them: it counts the frames on the ``"Processing batches"`` bar and asks
-``moseq2_common.report.checkpoint`` before each one, so a Stop lands within a frame. When any thread
-fails, the others stop and the first error is raised from ``stream``; on any exit the reader and the
-writer are stopped and joined before ``stream`` returns or raises.
+``moseq2_common.report.checkpoint`` before each one, and every half second while it waits for the
+reader, so a Stop lands within a frame even while the reader is still on its way to the first frame
+(a ``.tar.gz`` read from its start, a video decoded forward from a keyframe). When any thread fails,
+the others stop and the first error is raised from ``stream``; on any exit the reader and the writer
+are stopped and joined before ``stream`` returns or raises. The reader stops through the
+``threading.Event`` its loops check (``reader.Recording.frames``); after a Stop or a failure the
+writer drops the calls still queued, since the outputs they would write are discarded.
 
 A track is the hook the loop calls: ``run(frames)`` with the frames as ``(k, raw)`` in order (``k``
 counts from the first frame extracted). It hands each frame back once, in order, through
@@ -74,6 +78,8 @@ __all__ = ["BAR", "COARSE_BATCH", "COARSE_GATE_PX", "PREFETCH_FRAMES", "CabledTr
 BAR = "Processing batches"
 #: Frames the reader decodes ahead of the loop.
 PREFETCH_FRAMES = 32
+#: How long, in seconds, the loop waits for the reader before asking again whether to stop.
+_POLL_S = 0.5
 #: Blocks the writer holds before the loop waits for it.
 _WRITER_DEPTH = 64
 #: Frames the cabled track's coarse locator runs on at once.
@@ -102,13 +108,16 @@ class _Failed:
 class Prefetch:
     """``(index, frame)`` of ``recording``'s frames ``[start, stop)``, decoded ahead on a thread.
 
-    Iterating raises what the reader raised. ``close`` stops the reader and waits for it.
+    Iterating raises what the reader raised; while it waits for a frame it calls ``waiting`` (when given)
+    every ``_POLL_S`` seconds, which may raise to end the wait. ``close`` stops the reader and waits for it.
     """
 
-    def __init__(self, recording, start: int, stop: int, *, threads: int = 2, depth: int = PREFETCH_FRAMES):
+    def __init__(self, recording, start: int, stop: int, *, threads: int = 2, depth: int = PREFETCH_FRAMES,
+                 waiting: Callable[[], None] | None = None):
         self._items: queue.Queue = queue.Queue(maxsize=max(1, int(depth)))
         self._stopping = threading.Event()
-        self._source = recording.frames(start, stop, threads=threads)
+        self._waiting = waiting
+        self._source = recording.frames(start, stop, threads=threads, stop_event=self._stopping)
         self._thread = threading.Thread(target=self._read, name="moseq2-extract-reader", daemon=True)
         self._thread.start()
 
@@ -132,7 +141,12 @@ class Prefetch:
 
     def __iter__(self) -> Iterator[tuple[int, np.ndarray]]:
         while True:
-            item = self._items.get()
+            try:
+                item = self._items.get(timeout=_POLL_S)
+            except queue.Empty:
+                if self._waiting is not None:
+                    self._waiting()
+                continue
             if isinstance(item, _End):
                 return
             if isinstance(item, _Failed):
@@ -157,7 +171,8 @@ class Prefetch:
 
 class Writer:
     """Runs the calls ``submit`` is given, in order, on a thread. A call that raises stops the writer: the next
-    ``submit`` and ``close`` raise its error."""
+    ``submit`` and ``close`` raise its error. ``close(raise_error=False)``, after a Stop or a failure, drops the
+    calls still queued."""
 
     def __init__(self, depth: int = _WRITER_DEPTH):
         self._jobs: queue.Queue = queue.Queue(maxsize=max(1, int(depth)))
@@ -183,7 +198,14 @@ class Writer:
         self._jobs.put((call, args))
 
     def close(self, *, raise_error: bool = True) -> None:
-        """Wait for every call submitted; raise the first error unless ``raise_error`` is False."""
+        """Wait for every call submitted and raise the first error; with ``raise_error`` False, drop the calls
+        not yet started, wait for the one running, and raise nothing."""
+        if not raise_error:
+            while True:
+                try:
+                    self._jobs.get_nowait()
+                except queue.Empty:
+                    break
         self._jobs.put(None)
         self._thread.join()
         if raise_error and self._error is not None:
@@ -484,7 +506,7 @@ def stream(recording, first: int, last: int, track, out: Pass1, *, threads: int 
     Raises ``moseq2_common.errors.StepStopped`` when the person asks the step to stop, and whatever a thread
     raised. The bar ends with whatever ended the pass, so a GUI's row reads stopped or failed rather than done.
     """
-    reader = Prefetch(recording, first, last, threads=threads)
+    reader = Prefetch(recording, first, last, threads=threads, waiting=checkpoint)
     finished = False
 
     def frames(bar):
