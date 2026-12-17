@@ -12,7 +12,9 @@ as initializing in the GUI) and when its latest batches were done. The Extract
 GUI polls while it shows a cluster run, saying when it last heard from the
 jobs, Stop cancels the jobs (``stop``), ``moseq2 extract --wait``
 follows them (``follow``), a GUI opened later picks them up again, and a rerun
-submits nothing for a recording whose job is queued or running.
+submits nothing for a recording whose job is queued or running. A cabled project
+fetches the cable model before it submits a job, and submits none when it can't;
+a job SLURM ends deletes what it had begun.
 
 Every test runs against the stand-ins in ``tests/fake_slurm`` (``slurm_fakes``);
 no SLURM command runs. A project's recordings have their startup probes cached
@@ -35,7 +37,7 @@ import pytest
 from click.testing import CliRunner
 
 from moseq2_common.yaml import read_yaml, write_config
-from extract_projects import cache_probe, small_project
+from extract_projects import cache_probe, small_project, stand_in_cable_model
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -134,6 +136,55 @@ def test_submitting_records_each_recordings_job_id_beside_its_record(tmp_path, r
         assert (folder / "extract-job.yaml").is_file()
     assert not (Path(project.folder) / "extract_out.sh").exists()
     assert not list(Path(project.folder).rglob("results.h5"))
+
+
+def _cabled(project):
+    data = read_yaml(str(project.config_file))
+    data["tethered"] = True
+    write_config(data, str(project.config_file))
+
+
+def test_a_cabled_project_fetches_the_cable_model_before_it_submits(tmp_path, raw_sessions, fake_slurm,
+                                                                   monkeypatch):
+    from moseq2_extract.depth import models
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions)
+    _cabled(project)
+    cached, model = stand_in_cable_model(monkeypatch, tmp_path / "models", cached=False)
+    jobs_before = []
+
+    def download(url, destination):
+        jobs_before.append(len(fake_slurm.calls("sbatch")))
+        Path(destination).write_bytes(model)
+
+    monkeypatch.setattr(models, "_download", download)
+
+    run = _extract(project)
+
+    assert jobs_before == [0] and cached.read_bytes() == model
+    assert sorted(run.jobs) == list(KEYS) and len(fake_slurm.calls("sbatch")) == 2
+
+
+def test_a_cable_model_that_cannot_be_fetched_submits_no_job(tmp_path, raw_sessions, fake_slurm, monkeypatch):
+    from moseq2_extract.depth import models
+    from moseq2_extract.depth.models import ModelDownloadError
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions)
+    _cabled(project)
+    stand_in_cable_model(monkeypatch, tmp_path / "models", cached=False)
+
+    def offline(url, destination):
+        raise OSError("Network is unreachable")
+
+    monkeypatch.setattr(models, "_download", offline)
+
+    with pytest.raises(ModelDownloadError, match="Network is unreachable"):
+        _extract(project)
+
+    assert fake_slurm.calls("sbatch") == []
+    assert not any((_folder(project, name) / "extract-submitted.yaml").exists() for name in TWO)
 
 
 def test_moseq2_extract_submits_and_says_how_to_follow(tmp_path, raw_sessions, fake_slurm):
@@ -293,6 +344,7 @@ def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, r
                                                                      monkeypatch):
     from moseq2_common.report import KEPT_STEP_TIMES, read_progress
     from moseq2_extract import project as extraction
+    from moseq2_extract.depth.run import second_pass_steps
 
     fake_slurm.hold()
     project = _project(tmp_path, raw_sessions, TWO[:1], probes=False, num_frames=20)
@@ -302,8 +354,10 @@ def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, r
     extraction.run_job(_folder(project, TWO[0]) / "extract-job.yaml", reporter=CollectingReporter())
 
     progress = read_progress(_folder(project, TWO[0]) / "extract-progress.json")
-    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, 20, 20)
-    assert [done for _, done in progress["step_times"]] == [17, 18, 19, 20][-KEPT_STEP_TIMES:]
+    steps = 20 + second_pass_steps(20, tethered=False)  # each frame, then each slab of the second pass
+    assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, steps,
+                                                                                              steps)
+    assert [done for _, done in progress["step_times"]] == list(range(steps - 3, steps + 1))[-KEPT_STEP_TIMES:]
     stamps = [when for when, _ in progress["step_times"]]
     assert stamps == sorted(stamps)
 
@@ -338,6 +392,39 @@ def test_the_job_reports_through_the_same_reporter_interface(tmp_path, raw_sessi
     assert progress["state"] == "failed"
     assert progress["message"] == str(raised.value)
     assert progress["job"] == "1002"
+
+
+def test_a_job_slurm_ends_deletes_its_cache_and_the_outputs_it_had_begun(tmp_path, raw_sessions, fake_slurm,
+                                                                         monkeypatch):
+    """SLURM ends a job it cancels (Stop, ``scancel``) or that reaches its time limit with SIGTERM."""
+    import signal
+
+    from moseq2_common.report import read_progress
+    from moseq2_extract import project as extraction
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, probes=False)
+    _extract(project)
+    monkeypatch.setenv("SLURM_JOB_ID", "1001")
+    frames = []
+
+    def scancel_at_the_tenth_frame():
+        frames.append(1)
+        if len(frames) == 10:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr("moseq2_extract.depth.loop.checkpoint", scancel_at_the_tenth_frame)
+    handler = signal.getsignal(signal.SIGTERM)
+
+    with pytest.raises(KeyboardInterrupt):
+        extraction.run_job(_folder(project, TWO[0]) / "extract-job.yaml", reporter=CollectingReporter())
+
+    folder = _folder(project, TWO[0])
+    left = sorted(p.name for p in folder.iterdir())
+    assert len(frames) == 10
+    assert [name for name in left if name.startswith(".results") or name.startswith("results")] == [], left
+    assert read_progress(folder / "extract-progress.json")["state"] == "failed"
+    assert signal.getsignal(signal.SIGTERM) == handler
 
 
 def test_wait_follows_the_jobs_until_they_finish(tmp_path, raw_sessions, fake_slurm):

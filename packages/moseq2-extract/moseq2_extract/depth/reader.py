@@ -3,7 +3,8 @@
 ``open_recording`` reads what the recording says about itself (frame size, frame rate, length, an
 Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
 order, from any start frame, in one pass, and nothing past the last frame asked for;
-``Recording.sample`` reads frames spread across the whole recording for the background.
+``Recording.sample`` reads frames spread across the whole recording for the background: the same
+frames whatever the container, when it counts its frames (``Recording.sample``).
 
 Every frame comes back as a ``(H, W)`` uint16 array of depths in mm, in the machine's byte order.
 For speed a frame is not copied out of the buffer it was read into, so it is read-only for a
@@ -19,6 +20,17 @@ For speed a frame is not copied out of the buffer it was read into, so it is rea
 - ``.tar.gz``: the ``depth.dat`` inside, with the archive's ``metadata.json``. A gzip stream can only
   be read forwards, so every read is one pass from the start of the archive.
 
+A video is checked for a copy that did not finish. Opening an ``.avi`` whose header counts its frames
+walks the file's top-level RIFF chunks, and opening an ``.mkv`` reads the size of its Matroska Segment,
+which the writer records when it closes the file; when either ends past the end of the file, its whole
+frames are counted without decoding them, and fewer than the header states (for an ``.mkv``, a shorter
+span than the header's duration) raises ``IncompleteRecordingError``. Reading an ``.avi`` raises the same
+when the frames run out before the header's count, and any video raises it when its decoder fails partway
+(a file cut in the middle of a frame).
+
+A ``metadata.json`` (beside a ``.dat``, or inside a ``.tar.gz``) that is not a JSON object raises
+``MetadataError`` naming the file and where the problem is (``read_metadata``).
+
 Reaching a start frame in a video seeks to the keyframe before it and decodes forward. An ``.avi``
 stamps frames at a constant rate, so a frame's time follows from its index. An ``.mkv`` stamps each
 frame when it was captured and its header does not count its frames, so its frames are counted, and
@@ -33,6 +45,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -43,7 +56,8 @@ import numpy as np
 
 from moseq2_common.records import InputError
 
-__all__ = ["KNOWN_SIZES", "Recording", "RecordingError", "open_recording"]
+__all__ = ["KNOWN_SIZES", "IncompleteRecordingError", "MetadataError", "Recording", "RecordingError",
+           "open_recording", "read_metadata"]
 
 #: The depth image sizes of the cameras MoSeq2 knows, ``(width, height)``.
 KNOWN_SIZES = ((512, 424), (640, 576), (640, 480), (320, 288), (1024, 1024))
@@ -53,11 +67,39 @@ _DAT_BATCH = 16
 TEXT_MEMBERS = ("depth_ts.txt", "timestamps.csv", "metadata.json")
 #: Fewer sampled frames than this, out of the number asked for, and sampling reads the recording in order.
 _MIN_SEEK_SAMPLES = 10
+#: Frames at indices spread over no more than this many frames apiece are read in order rather than sought.
+_DENSE_SAMPLES = 3
 _SAMPLE_SEED = 31
 
 
 class RecordingError(InputError):
     """A depth recording that cannot be read."""
+
+
+class IncompleteRecordingError(RecordingError):
+    """A recording that holds fewer frames than its header states, or whose decoder fails partway."""
+
+
+class MetadataError(RecordingError):
+    """A recording's ``metadata.json`` that is not a JSON object."""
+
+
+#: What to do about a recording that is incomplete or damaged.
+COPY_AGAIN = ("copy the recording again from the acquisition computer or wherever it is kept, check that the "
+              "copy finished, and extract it again.")
+
+
+def _incomplete(path, decoded: int, stated: int | None, error: Exception | None = None) -> IncompleteRecordingError:
+    """``IncompleteRecordingError`` for ``path``, which holds ``decoded`` frames where its header states ``stated``
+    (None when it states none), or whose decoder failed with ``error`` after ``decoded`` frames."""
+    if error is not None:
+        said = f"; its header says it holds {stated:,}" if stated else ""
+        return IncompleteRecordingError(
+            f"{path} could not be decoded past frame {decoded:,} ({error}){said}. The file is incomplete or damaged, "
+            "most often because a copy did not finish.", fix=COPY_AGAIN)
+    return IncompleteRecordingError(
+        f"{path} ends after {decoded:,} frames, and its header says it holds {stated:,}. The file is incomplete, most "
+        "often because a copy did not finish.", fix=COPY_AGAIN)
 
 
 @dataclass
@@ -245,7 +287,14 @@ class Recording:
             codec.thread_type = "AUTO"
             codec.thread_count = max(1, int(threads))
             index = start
-            for frame in container.decode(stream):
+            decoded = container.decode(stream)
+            while True:
+                try:
+                    frame = next(decoded)
+                except StopIteration:
+                    break
+                except av.FFmpegError as error:
+                    raise _incomplete(self.path, index, self._stated(), error) from error
                 if first_pts is not None and frame.pts is not None and frame.pts < first_pts:
                     continue
                 if stop is not None and index >= stop:
@@ -254,6 +303,24 @@ class Recording:
                 index += 1
                 if stop is not None and index >= stop:  # read nothing past the last frame asked for
                     return
+            self._check_ended(index, stop)
+
+    def _stated(self) -> int | None:
+        """The frame count the header states, or None when it states none."""
+        return int(self.n_frames_hint) if self.exact_count else None
+
+    def _check_ended(self, index: int, stop: int | None) -> None:
+        """Raise ``IncompleteRecordingError`` when a read meant to reach frame ``stop`` (the header's count when
+        None) of a recording whose header counts its frames ended at frame ``index``. The frames the file holds
+        are counted then, since a read that started past them ends at its start."""
+        stated = self._stated()
+        if stated is None:
+            return
+        expected = stated if stop is None else min(int(stop), stated)
+        if index < expected:
+            with _open(self.path) as container:
+                held, _ = _held(container, container.streams[self.stream_index])
+            raise _incomplete(self.path, min(held, index), stated)
 
     def _start_pts(self, stream, start: int) -> int | None:
         """The presentation time of frame ``start``, or None past the end. An ``.avi`` stamps its frames at
@@ -289,28 +356,38 @@ class Recording:
                 yield index, frame if frame.dtype == np.uint16 else frame.astype(np.uint16)
                 index += 1
             else:
-                for decoded in packet.decode():
+                try:
+                    frames = packet.decode()
+                except av.FFmpegError as error:
+                    raise _incomplete(self.path, index, self._stated(), error) from error
+                for decoded in frames:
                     if stop is not None and index >= stop:
                         return
                     yield index, _as_depth(decoded.to_ndarray())
                     index += 1
             if stop is not None and index >= stop:  # read nothing past the last frame asked for
                 return
+        self._check_ended(index, stop)
 
     def sample(self, n: int = 200) -> tuple[np.ndarray, np.ndarray]:
         """``(indices, frames)``: up to ``n`` frames spread evenly across the recording, as a ``(K, H, W)``
         uint16 array, with each one's frame index.
 
-        A ``.dat`` reads the frames at evenly spaced indices. A video seeks to evenly spaced times
-        over its first 99% and keeps the first keyframe at or after each, so a codec that stores a
-        keyframe every few frames is never decoded from the middle of a group; a time that lands on
-        a keyframe already kept adds nothing, and a keyframe's index comes from its time and the
-        declared rate. When the video is too short for that, or seeking finds fewer than 10 frames,
-        the recording is read in order, keeping every ``total // n``-th frame (a seeded reservoir
-        when the length was unknown).
+        A recording that counts its frames (a ``.dat``, a ``.tar.gz``, an ``.avi`` whose header counts them:
+        ``exact_count``) gives the frames at the same evenly spaced indices, ``min(n, count)`` of them from the
+        first frame to the last, each read exactly as ``frames`` reads it, so the same frames in another of
+        these containers sample the same. A video that is long against ``n`` reaches each one by seeking to
+        the keyframe before it and decoding forward; a shorter one is read in order.
+
+        A video whose header does not count its frames (every ``.mkv``) would have to be read to its end to
+        count them, so it seeks to evenly spaced times over its first 99% instead and keeps the first
+        keyframe at or after each; a time that lands on a keyframe already kept adds nothing, and a
+        keyframe's index comes from its time and the declared rate. When the video is too short for that, or
+        seeking finds fewer than 10 frames, it is read in order, keeping every ``total // n``-th frame (a
+        seeded reservoir when the length was unknown).
         """
         n = max(1, int(n))
-        if self.kind in ("dat", "tar"):
+        if self.exact_count:
             total = int(self.n_frames_hint)
             indices = np.unique(np.linspace(0, max(0, total - 1), min(n, total), dtype=np.int64))
             return indices, self._read_indices(indices)
@@ -320,6 +397,9 @@ class Recording:
         return np.asarray(indices, dtype=np.int64), np.stack(frames)
 
     def _read_indices(self, indices: np.ndarray) -> np.ndarray:
+        """The frames at ``indices`` (ascending), each as ``frames`` reads it: a ``.dat`` by its offset, a
+        ``.tar.gz`` (which can only be read forwards) or a video the indices cover densely in one pass in
+        order, and a video sparsely by seeking to each (``frames(i, i + 1)``)."""
         out = np.empty((len(indices), self.height, self.width), dtype=np.uint16)
         frame_bytes = self._frame_bytes()
         if self.kind == "dat":
@@ -328,11 +408,16 @@ class Recording:
                     f.seek(int(i) * frame_bytes)
                     out[k] = self._from_buffer(f.read(frame_bytes), 1)[0]
             return out
-        wanted = {int(i): k for k, i in enumerate(indices)}
         stop = int(indices[-1]) + 1 if len(indices) else 0
-        for i, frame in self.frames(0, stop):
-            if i in wanted:
-                out[wanted[i]] = frame
+        if self.kind == "tar" or stop <= _DENSE_SAMPLES * len(indices):
+            wanted = {int(i): k for k, i in enumerate(indices)}
+            for i, frame in self.frames(0, stop):
+                if i in wanted:
+                    out[wanted[i]] = frame
+            return out
+        for k, i in enumerate(indices):
+            for _, frame in self.frames(int(i), int(i) + 1, threads=1):
+                out[k] = frame
         return out
 
     def _seek_samples(self, n: int) -> tuple[list, list]:
@@ -452,6 +537,78 @@ def _calibration(container) -> bytes | None:
     return None
 
 
+def _riff_cut_short(path: Path) -> bool:
+    """Whether the top-level RIFF chunks of the ``.avi`` at ``path`` end past the end of the file: its header was
+    written for more than the file holds."""
+    size = os.path.getsize(path)
+    offset = 0
+    with open(path, "rb") as f:
+        while offset + 12 <= size:
+            f.seek(offset)
+            tag, length = struct.unpack("<4sI", f.read(8))
+            if tag != b"RIFF":
+                return False
+            offset += 8 + length + (length & 1)
+    return offset > size
+
+
+def _ebml_number(f, *, keep_marker: bool) -> tuple[int | None, int]:
+    """One EBML variable-length number read from ``f``: ``(value, bytes read)``. An element ID keeps its length
+    marker (``keep_marker``); a size drops it, and a size of all ones (unknown) is None."""
+    first = f.read(1)
+    if not first:
+        return None, 0
+    length = 1
+    while length <= 8 and not first[0] & (0x80 >> (length - 1)):
+        length += 1
+    if length > 8:
+        return None, 1
+    value = first[0] if keep_marker else first[0] & ((0x80 >> (length - 1)) - 1)
+    for byte in f.read(length - 1):
+        value = (value << 8) | byte
+    if not keep_marker and value == (1 << (7 * length)) - 1:
+        return None, length
+    return value, length
+
+
+#: The EBML IDs of a Matroska file's header and of its Segment, which holds everything else.
+_EBML_HEADER, _MATROSKA_SEGMENT = 0x1A45DFA3, 0x18538067
+
+
+def _matroska_cut_short(path: Path) -> bool:
+    """Whether the Segment of the ``.mkv`` at ``path`` ends past the end of the file: the size its writer recorded
+    when it closed the file is more than the file holds. A Segment of unknown size (a writer that never closed
+    the file) is taken as complete."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        element, n_id = _ebml_number(f, keep_marker=True)
+        length, n_length = _ebml_number(f, keep_marker=False)
+        if element != _EBML_HEADER or length is None:
+            return False
+        f.seek(n_id + n_length + length)
+        element, n_id = _ebml_number(f, keep_marker=True)
+        length, n_length = _ebml_number(f, keep_marker=False)
+        if element != _MATROSKA_SEGMENT or length is None:
+            return False
+        return f.tell() + length > size
+
+
+def _held(container, stream) -> tuple[int, float]:
+    """The whole frames ``stream`` holds, counted from its packets without decoding them (a packet the file
+    ends inside is not one), and the seconds from the first frame's time to the end of the last one's."""
+    held, first, last = 0, None, None
+    for packet in container.demux(stream):
+        if not packet.size or packet.is_corrupt:
+            continue
+        held += 1
+        if packet.pts is not None:
+            first = packet.pts if first is None else first
+            last = packet.pts
+    rate = float(stream.average_rate) if stream.average_rate else 30.0
+    span = float((last - first) * stream.time_base) + 1.0 / rate if first is not None else 0.0
+    return held, span
+
+
 def _open_video(path: Path, kind: str) -> Recording:
     with _open(path) as container:
         stream = _depth_stream(container, path)
@@ -459,6 +616,17 @@ def _open_video(path: Path, kind: str) -> Recording:
         duration = float(container.duration) / av.time_base if container.duration else None
         exact = kind == "avi" and bool(stream.frames and stream.frames > 0)
         hint = int(stream.frames) if exact else None
+        if exact and _riff_cut_short(path):
+            held, _ = _held(container, stream)
+            if held < hint:
+                raise _incomplete(path, held, hint)
+        if kind == "mkv" and duration and _matroska_cut_short(path):
+            held, span = _held(container, stream)
+            if span < duration - 0.5 / (fps or 30.0):
+                raise IncompleteRecordingError(
+                    f"{path} ends after {held:,} frames, {span:,.1f} s into the recording, and its header says the "
+                    f"recording lasts {duration:,.1f} s. The file is incomplete, most often because a copy did not "
+                    "finish.", fix=COPY_AGAIN)
         if hint is None and duration:
             hint = max(1, int(round(duration * (fps or 30.0))))
         return Recording(path=path, kind=kind, width=int(stream.codec_context.width),
@@ -468,14 +636,32 @@ def _open_video(path: Path, kind: str) -> Recording:
                          depth_mode=stream.metadata.get("K4A_DEPTH_MODE", ""), stream_index=stream.index)
 
 
-def _read_metadata(text) -> dict:
+#: What a JSON value other than an object is, as ``MetadataError`` names it.
+_JSON_KINDS = {list: "a list", str: "a string", int: "a number", float: "a number", bool: "true or false",
+               type(None): "null"}
+
+
+def read_metadata(text: bytes | str | None, source: str | os.PathLike, *, in_archive: bool = False) -> dict:
+    """The acquisition's ``metadata.json`` from its ``text`` (``{}`` for None). Raises ``MetadataError`` naming
+    ``source`` (the file, as a message names it; ``in_archive`` when it is inside a ``.tar.gz``) when the text is
+    not a JSON object."""
     if text is None:
         return {}
+    fix = ("unpack the archive, correct its metadata.json (a comma after the last value or a missing quote is the "
+           "usual cause) and extract the unpacked depth.dat instead." if in_archive else
+           "correct the file (a comma after the last value or a missing quote is the usual cause), or move it out of "
+           "the recording's folder, then extract the recording again.")
     try:
         found = json.loads(text)
-    except (ValueError, UnicodeDecodeError):
-        return {}
-    return found if isinstance(found, dict) else {}
+    except UnicodeDecodeError as error:
+        raise MetadataError(f"{source} could not be read: it is not text ({error}).", fix=fix) from None
+    except json.JSONDecodeError as error:
+        raise MetadataError(f"{source} could not be read as JSON: {error.msg} at line {error.lineno}, column "
+                            f"{error.colno}.", fix=fix) from None
+    if not isinstance(found, dict):
+        raise MetadataError(f"{source} could not be read: it holds {_JSON_KINDS.get(type(found), 'a value')} "
+                            "where the acquisition's metadata, an object between braces, was expected.", fix=fix)
+    return found
 
 
 def _frame_size(path, size_bytes, metadata, first_bytes, dtype, frame_size):
@@ -519,7 +705,7 @@ def _raw(path, kind, size_bytes, metadata, first_bytes, frame_size, member="dept
 
 def _open_dat(path: Path, frame_size) -> Recording:
     beside = path.parent / "metadata.json"
-    metadata = _read_metadata(beside.read_bytes()) if beside.is_file() else {}
+    metadata = read_metadata(beside.read_bytes(), beside) if beside.is_file() else {}
     size_bytes = os.path.getsize(path)
     with open(path, "rb") as f:
         first = f.read(max(w * h * 2 for w, h in KNOWN_SIZES))
@@ -545,8 +731,8 @@ def _open_tar(path: Path, frame_size) -> Recording:
         raise RecordingError(f"{path} holds no depth.dat.",
                              fix="check that the archive is the recording's own, holding the depth.dat the "
                                  "acquisition software wrote.")
-    return _raw(path, "tar", depth.size, _read_metadata(texts.get("metadata.json")), first, frame_size,
-                member=depth.name, text_files=texts)
+    metadata = read_metadata(texts.get("metadata.json"), f"The metadata.json inside {path}", in_archive=True)
+    return _raw(path, "tar", depth.size, metadata, first, frame_size, member=depth.name, text_files=texts)
 
 
 def open_recording(path, frame_size: tuple[int, int] | None = None) -> Recording:

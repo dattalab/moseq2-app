@@ -114,7 +114,6 @@ import contextlib
 import io
 import json
 import os
-import signal
 import socket
 import threading
 import time
@@ -141,7 +140,7 @@ from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_o
 from moseq2_common.records import Record, read_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
-    submit
+    submit, terminate_as_interrupt
 from moseq2_common.up_to_date import Input, Judged, Output, Setting, Step, Walk, waiting_for_extractions
 from moseq2_common.yaml import dump_block_yaml, read_yaml, write_config
 from moseq2_pca import steps
@@ -881,25 +880,6 @@ class PercentReporter:
             bar.__exit__(kind, error, traceback)
 
 
-@contextlib.contextmanager
-def _terminate_as_interrupt():
-    """For the block, end on SIGTERM (Stop, ``scancel``) as on Ctrl-C, so the lock, the outputs and the progress
-    file are left as a stopped run leaves them. Only the main thread can catch a signal; elsewhere nothing
-    changes."""
-    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
-        yield
-        return
-
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    previous = signal.signal(signal.SIGTERM, interrupt)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-
-
 def run_job(job_file: str | os.PathLike, *,
             reporter: Reporter | None = None) -> steps.TrainPCAResult | ScoresResult:
     """Run the PCA step a job file names, as its cluster job does (``moseq2 run-job``): the file's ``pca`` section
@@ -923,7 +903,7 @@ def run_job(job_file: str | os.PathLike, *,
     computing = cls.resolve(explicit={**(job.get("computing") or {}), "cores": None})
     with reporting(reporter) as reporter:
         progress = ProgressFileReporter(job_path(project, step, PROGRESS_FILE), bar=PROGRESS_BAR, also=reporter)
-        with progress, PercentReporter(step, progress) as percent, reporting(percent), _terminate_as_interrupt():
+        with progress, PercentReporter(step, progress) as percent, reporting(percent), terminate_as_interrupt():
             with step_lock(project, step, where=job.get("where")):
                 if step == TRAIN_STEP:
                     opts = TrainPCAOptions.resolve(config=read_settings(job_file, TrainPCAOptions,

@@ -222,6 +222,23 @@ def test_a_probe_file_from_elsewhere_says_what_is_wrong_and_to_delete_it(probe, 
     assert caught.value.fix == "delete it; the next extraction of the recording probes it again."
 
 
+@pytest.mark.parametrize("recorded", ["0" * 64, None], ids=["another-segmenter", "none-recorded"])
+def test_a_probe_measured_by_another_segmenter_is_refused(probe, tmp_path, recorded):
+    path = tmp_path / "probe.yaml"
+    data = asdict(probe)
+    if recorded is not None:
+        data["segmenter_sha256"] = recorded
+    write_yaml(data, str(path))
+    with pytest.raises(ProbeFileError) as caught:
+        read_probe(path)
+    installed = models.MODELS["segmenter"].sha256
+    assert f"The saved probe {path} was measured by another segmenter than the one installed: it records " \
+           f"{recorded or 'none'}, and the installed segmenter's SHA-256 is {installed}." == caught.value.message
+    assert caught.value.fix == "delete it; the next extraction of the recording probes it again."
+    write_probe(probe, tmp_path / "written.yaml")
+    assert read_yaml(str(tmp_path / "written.yaml"))["segmenter_sha256"] == installed
+
+
 def test_an_unreadable_probe_file_says_so(tmp_path):
     path = tmp_path / "probe.yaml"
     path.write_text("area_mm2: [1, 2\n")

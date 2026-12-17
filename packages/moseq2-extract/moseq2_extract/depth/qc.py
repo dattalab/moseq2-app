@@ -127,9 +127,6 @@ def contact_sheet(path: str | os.PathLike, crops: np.ndarray, indices: np.ndarra
                   title: str) -> None:
     """Write the contact sheet (module docstring) to ``path`` as a PNG: ``crops`` are the uint8 final crops of the
     frames ``indices``; ``qc`` the per-frame confidence."""
-    import matplotlib
-
-    matplotlib.use("Agg", force=False)
     from matplotlib.figure import Figure
 
     n_crops = len(indices)

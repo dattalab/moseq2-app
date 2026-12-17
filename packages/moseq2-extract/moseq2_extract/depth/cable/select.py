@@ -162,19 +162,6 @@ class ReferenceArea:
             if self._added >= _REFERENCE_FIRST and self._added % _REFERENCE_EVERY == 0:
                 self.value = float(np.median(np.asarray(self._areas)))
 
-    def state(self) -> dict:
-        """What a resumed run needs to continue the reference exactly."""
-        return {"areas": list(self._areas), "added": self._added, "value": self.value}
-
-    @classmethod
-    def from_state(cls, state: dict) -> ReferenceArea:
-        """The reference ``state()`` saved."""
-        reference = cls()
-        reference._areas.extend(float(a) for a in state["areas"])
-        reference._added = int(state["added"])
-        reference.value = None if state["value"] is None else float(state["value"])
-        return reference
-
 
 def silhouette_moments(mask: np.ndarray) -> tuple[float, float, float, float, float, float]:
     """``(x, y, length_px, width_px, axis_rad, elongation)`` of ``mask`` (module docstring)."""

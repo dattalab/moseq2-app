@@ -210,3 +210,16 @@ def test_a_rat_on_the_cabled_track_is_refused_with_what_to_do():
     assert error.fix.startswith("in Setup, set Animals to No cable and press Extract again.")
     assert error.command_line_fix.startswith("run `moseq2 setup --no-cable` in the project folder, then "
                                              "`moseq2 extract` again")
+    assert "standalone" not in error.command_line_fix
+
+
+def test_a_rat_extracted_outside_a_project_is_refused_naming_the_flag():
+    rat = probe(grid_scale=mc.GRID_SCALE_RAT, area_mm2=9123.4, length_mm=150.0)
+    with pytest.raises(CableTrackScaleError) as caught:
+        require_mouse_scale(rat, "/data/rats/session_4/depth.avi", in_project=False)
+    error = caught.value
+    assert error.title == "The cable repair is for mice only"
+    assert "`--cable` (or `tethered: true` in the `--config-file`) says it wears a cable" in error.message
+    assert "Animals" not in error.message and "Setup" not in error.fix
+    assert error.fix == error.command_line_fix
+    assert error.fix.startswith("extract it again with `moseq2 standalone extract --no-cable`.")

@@ -10,6 +10,8 @@ synthetic recording of an animal walking a circle in an arena
 (``tests/depth/depth_scenes.py``), in any of the file kinds extraction reads.
 ``mouse_probe`` is a mouse's startup probe, and ``cache_probe`` caches one for a
 recording of a project, so the project's extraction measures nothing.
+``stand_in_cable_model`` puts a small file in the cable model's place, so a cabled
+cluster run, which fetches the model before it submits, reaches no network.
 """
 
 from __future__ import annotations
@@ -180,3 +182,27 @@ def walking_recording(folder: Path, kind: str = "avi", n_frames: int = 60, *, ti
     if not (folder / "metadata.json").exists():
         (folder / "metadata.json").write_text(json.dumps({"SessionName": folder.name, "SubjectName": "mouse"}))
     return path
+
+
+def stand_in_cable_model(monkeypatch, folder: Path, *, cached: bool = True) -> tuple[Path, bytes]:
+    """Stand a small file in for the cable model, in a model cache of its own in ``folder``, with the model list
+    given the file's SHA-256 and size. With ``cached`` the file is in the cache already, as after a download;
+    without, the cache is empty. A download fails the test unless the test replaces
+    ``moseq2_extract.depth.models._download``. Returns where the model is cached, and the file's bytes."""
+    import hashlib
+    from dataclasses import replace
+
+    import pytest
+
+    from moseq2_extract.depth import models
+
+    cache = Path(folder) / "model-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    data = b"a stand-in for the cable network " * 32
+    entry = replace(models.MODELS["cable_refiner"], sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+    monkeypatch.setitem(models.MODELS, "cable_refiner", entry)
+    monkeypatch.setattr(models, "cache_dir", lambda: cache)
+    monkeypatch.setattr(models, "_download", lambda *args: pytest.fail("reached the network"))
+    if cached:
+        (cache / entry.filename).write_bytes(data)
+    return cache / entry.filename, data

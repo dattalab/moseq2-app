@@ -133,14 +133,17 @@ def write_misc_metadata(h5: h5py.File, folder: str | os.PathLike) -> None:
 def acquisition_metadata(recording) -> tuple[dict, Path | None]:
     """``(metadata, source)`` for an open ``reader.Recording``: its ``metadata.json`` (beside the recording, or
     inside its ``.tar.gz``) as written, and the file read; without one, the stand-in (``SessionName`` the
-    recording's folder name, ``SubjectName`` and ``StartTime`` empty) and None."""
+    recording's folder name, ``SubjectName`` and ``StartTime`` empty) and None. A ``metadata.json`` that is not a
+    JSON object raises ``reader.MetadataError`` (``reader.read_metadata``)."""
+    from moseq2_extract.depth.reader import read_metadata
+
     path = Path(recording.path)
     if recording.kind == "tar" and "metadata.json" in recording.text_files:
-        return json.loads(recording.text_files["metadata.json"]), None
+        return read_metadata(recording.text_files["metadata.json"], f"The metadata.json inside {path}",
+                             in_archive=True), None
     beside = path.parent / "metadata.json"
     if beside.is_file():
-        with open(beside, encoding="utf-8") as handle:
-            return json.load(handle), beside
+        return read_metadata(beside.read_bytes(), beside), beside
     name = path.name.replace(".tar.gz", "").replace(".tgz", "") if recording.kind == "tar" else path.parent.name
     return {"SubjectName": "", "SessionName": name, "StartTime": ""}, None
 

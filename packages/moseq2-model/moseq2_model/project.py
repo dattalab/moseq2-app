@@ -166,7 +166,7 @@ from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_o
 from moseq2_common.records import atomic_outputs, read_record, sidecar_path, unchanged, write_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
-    submit
+    submit, terminate_as_interrupt
 from moseq2_common.syllables import AFTER_FIT, occurrences
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.up_to_date import Input, Judged, Output, Setting, Step, Walk, input_entry
@@ -1158,24 +1158,6 @@ def _cores(cores):
         os.sched_setaffinity(0, allowed)
 
 
-@contextlib.contextmanager
-def _terminate_as_interrupt():
-    """For the block, end on SIGTERM (Stop, ``scancel``) as on Ctrl-C, so the lock and the progress file are left
-    as a stopped fit leaves them. Only the main thread can catch a signal; elsewhere nothing changes."""
-    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
-        yield
-        return
-
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    previous = signal.signal(signal.SIGTERM, interrupt)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-
-
 class _Stages:
     """The reporter the syllables' results are computed under: their bars and warnings go to the progress file
     (and on to the log), their status lines to the log alone, so the file's ``stage`` names the stage running
@@ -1223,7 +1205,7 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
     with reporting(reporter) as reporter:
         progress = ProgressFileReporter(_path(project, PROGRESS_FILE), bar=steps.APPLY_BAR if labelling else None,
                                         also=reporter)
-        with progress, reporting(progress), _terminate_as_interrupt():
+        with progress, reporting(progress), terminate_as_interrupt():
             with step_lock(project, "fit-model", where=job.get("where")):
                 with _cores(job.get("cores")):
                     if labelling:

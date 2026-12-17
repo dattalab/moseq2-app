@@ -1,7 +1,9 @@
 """The camera's lens comes from an Azure Kinect's calibration or the known cameras, and nothing else.
 
 A recording of a camera nobody knows, with no calibration, stops at the top of extraction naming the
-recording and its frame size, as does a recording whose depths are not millimeters.
+recording and its frame size, as do a 640x480 recording (a size several cameras with different lenses
+record), an ``.mkv`` whose calibration is missing or unreadable, and a recording whose depths are not
+millimeters.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ def test_a_calibration_with_no_depth_camera_or_unreadable_gives_nothing():
 
 
 @pytest.mark.parametrize("size, focal", [((512, 424), 365.5), ((640, 576), 504.5), ((320, 288), 252.25),
-                                         ((1024, 1024), 504.5), ((512, 512), 252.25), ((640, 480), 575.0)])
+                                         ((1024, 1024), 504.5), ((512, 512), 252.25)])
 def test_a_known_camera_without_calibration_takes_its_nominal_lens(size, focal, tmp_path):
     recording = Recording(path=tmp_path / "depth.dat", kind="dat", width=size[0], height=size[1])
     found = intrinsics.resolve(recording)
@@ -65,6 +67,30 @@ def test_an_unknown_camera_without_calibration_stops_with_its_size(tmp_path):
     message = raised.value.message
     assert str(tmp_path / "odd.dat") in message and "600x400" in message and "512x424" in message
     assert "github.com/dattalab/moseq2-app/issues" in raised.value.fix
+
+
+def test_a_size_several_cameras_record_stops_naming_them(tmp_path):
+    recording = Recording(path=tmp_path / "depth.avi", kind="avi", width=640, height=480)
+    with pytest.raises(CameraCalibrationError) as raised:
+        intrinsics.resolve(recording)
+    message = raised.value.message
+    assert str(tmp_path / "depth.avi") in message and "640x480" in message
+    assert intrinsics.SHARED_SIZES[(640, 480)] in message and "no calibration" in message
+    assert "github.com/dattalab/moseq2-app/issues" in raised.value.fix
+
+
+@pytest.mark.parametrize("calibration, said", [(None, "holds no calibration"),
+                                               (b"not json", "holds a calibration that could not be read for its "
+                                                             "640x576 depth frames (NFOV_UNBINNED)")],
+                         ids=["none", "unreadable"])
+def test_an_mkv_without_a_calibration_it_can_read_stops(tmp_path, calibration, said):
+    """640x576 is a known camera's size, but an ``.mkv`` is read only by its own calibration."""
+    frames = np.full((3, 576, 640), 600, np.uint16)
+    path = write_mkv(tmp_path / "rec.mkv", frames, calibration=calibration)
+    with pytest.raises(CameraCalibrationError) as raised:
+        intrinsics.resolve(open_recording(path))
+    assert f"The Azure Kinect recording {path} {said}" in raised.value.message
+    assert raised.value.fix.startswith("use the .mkv exactly as the Azure Kinect recorder wrote it")
 
 
 def test_millimeters_pass_the_depth_units_check():

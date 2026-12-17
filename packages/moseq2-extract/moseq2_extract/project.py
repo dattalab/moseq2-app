@@ -25,8 +25,10 @@ two compute the same thing.
 5. extracts what the plan says on this computer, one recording at a time with
    ``threads`` and ``compress_threads`` set to the cores it may use, each with
    its cached probe and the project's crop, a failure recorded and the rest
-   extracted; or, on a SLURM cluster, writes each recording's job settings file
-   in its session folder and submits one job per recording
+   extracted; or, on a SLURM cluster, fetches the cable model first when the
+   project is cabled (``moseq2_extract.depth.models.model_path``), so no job
+   downloads it, then writes each recording's job settings file in its session
+   folder and submits one job per recording
    (``moseq2_common.slurm.submit``), each asking for ``JOB_CPUS`` cores and
    running ``moseq2 run-job`` (``run_job``) through the Python that submitted
    it, and records the submission beside the recording's outputs
@@ -49,7 +51,9 @@ process that submitted the jobs staying alive: a notebook opened later, or
 animal: its size, the segmenter's scale, whether it is a pup, and whether a
 cable shows. It runs once per recording and is cached under ``PROBES_FOLDER``
 in a file named by the recording's fingerprint (``probe_file``), so a moved or
-renamed recording keeps its probe and a changed one is measured again. Setup
+renamed recording keeps its probe and a changed one is measured again. The file
+records the SHA-256 of the segmenter that measured it, so a probe from another
+segmenter (a release that ships a retrained one) is measured again too. Setup
 and Extract read the cache (``cached_probe``).
 
 **The project's output crop** (``project_crop``) is the largest pixel size any
@@ -108,7 +112,7 @@ from moseq2_common.reading import once
 from moseq2_common.records import fingerprint, start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting, working_on
 from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_settings_file, job_states, \
-    sbatch_command, submit
+    sbatch_command, submit, terminate_as_interrupt
 from moseq2_common.up_to_date import CHANGES_BELOW, Judged, Output, Reason, Setting, Step, Walk, named, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
@@ -175,7 +179,8 @@ def probe_file(project: Project, recording: str | os.PathLike) -> Path:
 
 def cached_probe(project: Project, recording: str | os.PathLike):
     """The startup probe ``project`` cached for ``recording``; None when there is none, the recording is gone, or
-    the cached file cannot be read (it is then measured again)."""
+    the cached file cannot be read or was measured by another segmenter than the one installed
+    (``moseq2_extract.depth.probe.read_probe``); it is then measured again."""
     from moseq2_extract.depth.probe import ProbeFileError, read_probe
 
     try:
@@ -956,8 +961,14 @@ def _refused(key: str, partition: str, answer: str) -> SubmitError:
 
 
 def _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter) -> ExtractRun:
-    """Submit one job per target and record it beside the recording's outputs (module docstring, step 5)."""
+    """Submit one job per target and record it beside the recording's outputs (module docstring, step 5). A cabled
+    project's cable model is fetched here first, so the jobs find it cached; one that can't be fetched raises
+    ``moseq2_extract.depth.models.ModelDownloadError`` before any job is submitted."""
     opts = _options(project, JOB_CPUS)
+    if opts.tethered:
+        from moseq2_extract.depth import models
+
+        models.model_path("cable_refiner")
     folder = str(Path(project.folder).absolute())
     jobs = {}
     everything = {p.key for p in targets} | set(load(project).sessions)
@@ -1307,11 +1318,13 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) ->
     outputs go into the recording's session folder with the uuid ``moseq2-project.yaml`` lists for it. What it
     does is reported to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
     ``PROGRESS_FILE`` beside the settings file, its batches counted and how it ended said, an expected error's
-    message and fix included.
+    message and fix included. A job SLURM ends (Stop, ``scancel``, its time limit) ends as Ctrl-C does
+    (``moseq2_common.slurm.terminate_as_interrupt``): the pass-one cache and the outputs it had begun are deleted
+    and the recording's previous outputs are left as they were.
     """
     with reporting(reporter) as reporter:
         progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=EXTRACTION_BAR, also=reporter)
-        with progress, reporting(progress):
+        with progress, reporting(progress), terminate_as_interrupt():
             return _run_job(job_file)
 
 

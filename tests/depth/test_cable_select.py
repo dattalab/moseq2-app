@@ -146,7 +146,10 @@ def test_only_confident_blobs_of_a_mouses_size_count():
     for _ in range(30):
         reference.update(500, 0.72)
         reference.update(1800, 0.95)
-    assert reference.value is None and reference.state()["added"] == 0
+    assert reference.value is None
+    for k in range(20):
+        reference.update(600 + k, 0.9)
+    assert reference.value == float(np.median(np.arange(600, 620)))
 
 
 def test_the_reference_is_the_median_of_the_last_400_and_holds_between_updates():
@@ -158,20 +161,6 @@ def test_the_reference_is_the_median_of_the_last_400_and_holds_between_updates()
     for k in range(420, 429):
         reference.update(1700, 0.9)
         assert reference.value == held
-
-
-def test_a_resumed_reference_continues_exactly():
-    rng = np.random.default_rng(3)
-    areas = rng.integers(300, 900, 80)
-    first = ReferenceArea()
-    for a in areas[:37]:
-        first.update(int(a), 0.9)
-    resumed = ReferenceArea.from_state(first.state())
-    for a in areas[37:]:
-        first.update(int(a), 0.9)
-        resumed.update(int(a), 0.9)
-        assert resumed.value == first.value
-    assert resumed.state() == first.state()
 
 
 # -- the silhouette -------------------------------------------------------------------------------------------------

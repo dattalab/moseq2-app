@@ -26,22 +26,30 @@ job neither knows (a cluster that keeps no accounting, or no ``sacct``) is
 ``unknown``, and the caller judges it from what the job wrote. ``cancel`` runs
 one ``scancel``. Each command runs with its output piped, never on this
 process's own streams.
+
+A job's step runs inside ``terminate_as_interrupt``: SLURM ends a job it
+cancels (Stop, ``scancel``) or that reaches its time limit with SIGTERM, which
+then ends the step as Ctrl-C does, so it cleans up and leaves its lock, outputs
+and progress file as a stopped run leaves them.
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import shlex
+import signal
 import subprocess
 import sys
-from collections.abc import Collection, Sequence
+import threading
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 
 from moseq2_common.errors import ExpectedError
 
 __all__ = ["JobState", "SubmitError", "cancel", "command_line", "job_command", "job_settings_file", "job_states",
-           "sbatch_command", "submit"]
+           "sbatch_command", "submit", "terminate_as_interrupt"]
 
 
 def job_settings_file(folder: str | os.PathLike, name: str) -> Path:
@@ -206,3 +214,22 @@ def cancel(job_ids: Sequence[str]) -> None:
         _run(["scancel", *ids])
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SubmitError(f"scancel did not run: {error}", answer=str(error)) from error
+
+
+@contextlib.contextmanager
+def terminate_as_interrupt() -> Iterator[None]:
+    """For the block, end on SIGTERM (Stop, ``scancel``, a job's time limit) as on Ctrl-C, by raising
+    ``KeyboardInterrupt``, so the step's cleanup runs. Only the main thread can catch a signal; elsewhere nothing
+    changes."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)

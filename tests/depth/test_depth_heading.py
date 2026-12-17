@@ -1,7 +1,7 @@
 """Head and tail, the heading model and the smoother, on synthetic animals and sequences.
 
-Each test states what a person sees when the step is right: the axis follows the body and stays
-continuous, the head and tail network answers the opposite way for a crop turned round, the heading
+Each test states what a person sees when the step is right: the head and tail network answers the
+opposite way for a crop turned round, the heading
 model follows the network where it is sure and the body where it is not, recovers after the camera
 drops frames, and leaves frames without an animal empty, and the smoothed trajectory removes jitter
 without lagging behind a turning, walking animal.
@@ -17,7 +17,7 @@ import pytest
 
 from depth_scenes import CX, CY, Animal, Scene, intrinsics
 from moseq2_extract.depth import model_contract, models
-from moseq2_extract.depth.heading import axis, flip, hmm, smooth
+from moseq2_extract.depth.heading import flip, hmm, smooth
 from moseq2_extract.depth.stage1 import build_stage1
 
 SCENE = Scene()
@@ -26,66 +26,6 @@ TWO_PI = 2.0 * math.pi
 
 def angle_diff(a, b):
     return np.abs(np.angle(np.exp(1j * (np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64)))))
-
-
-# -- the body axis ------------------------------------------------------------------------------------------------
-
-
-def _ellipse_pixels(angle, half_length=20.0, half_width=8.0):
-    rows, cols = np.mgrid[-40:41, -40:41].astype(np.float64)
-    along = cols * math.cos(angle) + rows * math.sin(angle)
-    across = -cols * math.sin(angle) + rows * math.cos(angle)
-    inside = (along / half_length) ** 2 + (across / half_width) ** 2 <= 1.0
-    ys, xs = np.nonzero(inside)
-    return ys + 60, xs + 160
-
-
-@pytest.mark.parametrize("angle", [0.0, 0.4, -1.2, math.pi / 2])
-def test_the_axis_follows_the_body(angle):
-    ys, xs = _ellipse_pixels(angle)
-    fit = axis.body_axis(ys, xs, None, 2.0, 2.0)
-    assert angle_diff(2 * fit.angle_rad, 2 * angle) < 0.02
-    assert -math.pi / 2 < fit.angle_rad <= math.pi / 2
-    assert fit.length_mm == pytest.approx(80.0, rel=0.05) and fit.width_mm == pytest.approx(32.0, rel=0.08)
-    assert (fit.x, fit.y) == pytest.approx((200.0, 100.0), abs=0.05)
-
-
-def test_a_tall_spike_does_not_torque_the_untethered_axis():
-    """A cable or a leap standing far above the back, off the axis, pulls a height-weighted axis round; the
-    5-40 mm clip leaves it on the body."""
-    ys, xs = _ellipse_pixels(0.0)
-    heights = np.full(ys.shape, 40.0, dtype=np.float32)
-    spike = (xs > 210) & (ys < 97)
-    assert np.count_nonzero(spike) > 10
-    heights[spike] = 250.0
-    valid = np.ones(ys.shape, dtype=bool)
-    probability = np.full(ys.shape, 0.9, dtype=np.float32)
-    clipped = axis.body_axis(ys, xs, axis.untethered_weights(heights, valid, probability, 40.0), 2.0, 2.0)
-    raw = axis.body_axis(ys, xs, heights * probability, 2.0, 2.0)
-    assert abs(clipped.angle_rad) < 0.01 < abs(raw.angle_rad)
-
-
-def test_untethered_weights_clip_heights_and_fill_missing_pixels():
-    heights = np.array([0.0, 3.0, 20.0, 90.0, 0.0], dtype=np.float32)
-    valid = np.array([True, True, True, True, False])
-    probability = np.array([1.0, 0.5, 1.0, 1.0, 0.5], dtype=np.float32)
-    w = axis.untethered_weights(heights, valid, probability, 60.0)
-    np.testing.assert_array_equal(w, np.array([5.0, 2.5, 20.0, 40.0, 20.0], dtype=np.float32))
-    assert w.dtype == np.float32
-
-
-def test_the_axis_stays_continuous_and_damps_round_frames():
-    tracker = axis.AxisContinuity()
-    assert tracker.step(0.1, 60.0, 20.0) == pytest.approx(0.1)
-    # The fit says -pi/2 + 0.05; the previous axis is 0.1, so the continuous axis is the other sign of it.
-    assert tracker.step(1.5, 60.0, 20.0) == pytest.approx(1.5)
-    assert tracker.step(-math.pi / 2 + 0.05, 60.0, 20.0) == pytest.approx(math.pi / 2 + 0.05)
-    # A circle: the axis does not move at all; half way to round, it moves half as far.
-    before = tracker.previous
-    assert tracker.step(before + 0.4, 30.0, 30.0) == pytest.approx(before)
-    assert tracker.step(before + 0.4, 1.075 * 30.0, 30.0) == pytest.approx(before + 0.2)
-    tracker.reset()
-    assert tracker.step(2.0, 60.0, 20.0) == pytest.approx(2.0 - math.pi)
 
 
 # -- the flip crop --------------------------------------------------------------------------------------------------

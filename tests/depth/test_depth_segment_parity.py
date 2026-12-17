@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 
 import depth_scenes
+from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth import models
 from moseq2_extract.depth.grid import build_arena_grid
@@ -83,7 +84,7 @@ def real(request):
     if not path.is_file():
         pytest.skip(f"the recording {path} is not on this machine")
     recording = open_recording(path)
-    indices, samples = recording.sample(200)
+    indices, samples = research_samples(recording, 200)
     stage1 = build_stage1(samples, camera.resolve(recording), str(path))
     return ref, recording, samples, stage1
 
@@ -99,7 +100,7 @@ def _recording_frames(name):
     if not path.is_file():
         pytest.skip(f"the recording {path} is not on this machine")
     recording = open_recording(path)
-    _, samples = recording.sample(200)
+    _, samples = research_samples(recording, 200)
     stage1 = build_stage1(samples, camera.resolve(recording), str(path))
     start, n = int(ref["track_start"]), int(ref["track_n_frames"])
     return ref, stage1, ((k, raw) for k, (_, raw) in enumerate(recording.frames(start, start + n)))

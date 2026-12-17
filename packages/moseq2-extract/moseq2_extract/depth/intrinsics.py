@@ -3,10 +3,12 @@
 ``resolve`` gives a recording's ``Intrinsics``. An Azure Kinect ``.mkv`` stores its factory
 calibration, which is read for the depth camera and the depth mode recorded: the narrow field of
 view unbinned crops the 1024 by 1024 sensor at (192, 180), the binned modes halve it, and the wide
-field of view unbinned is the whole sensor. Any other recording takes the nominal lens of the camera
-its frame size belongs to (``KNOWN_CAMERAS``). A frame size that belongs to no known camera, with no
-calibration in the file, raises ``CameraCalibrationError``: without the focal length no size or
-distance can be put in millimeters.
+field of view unbinned is the whole sensor. An ``.mkv`` whose calibration is missing, cannot be read
+or holds no depth camera for its frames raises ``CameraCalibrationError``. Any other recording takes
+the nominal lens of the one camera that records its frame size (``KNOWN_CAMERAS``: the Kinect v2 and
+the Azure Kinect's modes). Every other frame size raises ``CameraCalibrationError``, among them
+those several cameras record with different lenses (``SHARED_SIZES``), whose lens the frame size
+cannot tell: without the focal length no size or distance can be put in millimeters.
 
 ``check_depth_units`` raises ``DepthUnitsError`` when the median depth of the background samples is
 outside ``DEPTH_RANGE_MM``, the range of a camera mounted over an arena: the recording is not in
@@ -23,18 +25,22 @@ from moseq2_common.records import InputError
 
 from moseq2_extract.depth.types import Intrinsics
 
-__all__ = ["DEPTH_RANGE_MM", "KNOWN_CAMERAS", "CameraCalibrationError", "DepthUnitsError", "check_depth_units",
-           "from_calibration", "resolve"]
+__all__ = ["DEPTH_RANGE_MM", "KNOWN_CAMERAS", "SHARED_SIZES", "CameraCalibrationError", "DepthUnitsError",
+           "check_depth_units", "from_calibration", "resolve"]
 
-#: Nominal focal length in pixels (fx = fy) of each known depth camera, by frame size ``(width, height)``,
-#: with the camera's name as ``Intrinsics.source`` records it. The principal point is the image centre.
+#: Nominal focal length in pixels (fx = fy) of each frame size ``(width, height)`` that one depth camera alone
+#: records, with the camera's name as ``Intrinsics.source`` records it. The principal point is the image centre.
 KNOWN_CAMERAS = {
     (512, 424): (365.5, "kinect_v2"),
     (640, 576): (504.5, "azure_nfov_unbinned"),
     (320, 288): (252.25, "azure_nfov_binned"),
     (1024, 1024): (504.5, "azure_wfov_unbinned"),
     (512, 512): (252.25, "azure_wfov_binned"),
-    (640, 480): (575.0, "depth_640x480"),
+}
+#: Frame sizes several depth cameras record with lenses that differ, so the size does not tell the lens: the
+#: cameras, as the calibration error names them.
+SHARED_SIZES = {
+    (640, 480): "the Kinect v1, the Orbbec Astra and Intel RealSense cameras",
 }
 #: A camera over an arena sees its floor between these depths, in mm.
 DEPTH_RANGE_MM = (300.0, 2500.0)
@@ -83,13 +89,30 @@ def from_calibration(calibration: bytes, width: int, height: int, depth_mode: st
 def resolve(recording) -> Intrinsics:
     """The lens of an open ``reader.Recording``; see the module docstring."""
     width, height = recording.width, recording.height
-    if recording.calibration:
-        found = from_calibration(recording.calibration, width, height, recording.depth_mode)
+    if recording.kind == "mkv":
+        found = (from_calibration(recording.calibration, width, height, recording.depth_mode)
+                 if recording.calibration else None)
         if found is not None:
             return found
+        what = ("holds no calibration" if not recording.calibration else
+                f"holds a calibration that could not be read for its {width}x{height} depth frames"
+                + (f" ({recording.depth_mode})" if recording.depth_mode else ""))
+        raise CameraCalibrationError(
+            f"The Azure Kinect recording {recording.path} {what}, so the depth camera's lens cannot be known. Without "
+            "the lens's focal length, sizes and distances cannot be measured in millimeters.",
+            fix="use the .mkv exactly as the Azure Kinect recorder wrote it, which stores the camera's calibration "
+                "inside. If this file was converted or edited by another program, extract the original instead.")
     if (width, height) in KNOWN_CAMERAS:
         focal, camera = KNOWN_CAMERAS[(width, height)]
         return Intrinsics(width, height, focal, focal, width / 2.0, height / 2.0, f"nominal:{camera}")
+    if (width, height) in SHARED_SIZES:
+        raise CameraCalibrationError(
+            f"The depth frames of {recording.path} are {width}x{height} pixels, a size that "
+            f"{SHARED_SIZES[(width, height)]} all record with lenses that differ by about 1.5 times, and the "
+            "recording carries no calibration to tell which. A lens assumed wrongly would measure every area up to "
+            "2.2 times too large or too small.",
+            fix=f"open an issue at {ISSUES} naming the camera that recorded it, so MoSeq2 can learn to read its "
+                "lens.")
     known = ", ".join(f"{w}x{h}" for w, h in KNOWN_CAMERAS)
     raise CameraCalibrationError(
         f"The depth frames of {recording.path} are {width}x{height} pixels, which matches no camera MoSeq2 knows "

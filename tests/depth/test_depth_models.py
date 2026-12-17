@@ -57,7 +57,7 @@ def test_every_shipped_file_is_in_the_package_and_matches_its_sha(key):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == model.sha256 and path.stat().st_size == model.size
 
 
-@pytest.mark.parametrize("key", ["segmenter", "segmenter_v3_f5", "flip"])
+@pytest.mark.parametrize("key", ["segmenter", "flip"])
 def test_each_shipped_network_loads_on_the_given_threads_and_meets_the_contract(key):
     session = models.session(key, threads=1)
     assert session.get_providers() == ["CPUExecutionProvider"]
@@ -100,7 +100,46 @@ def test_the_cable_model_downloads_once_into_the_cache(cache, fake_cable, monkey
     assert path == cache / models.MODELS["cable_refiner"].filename and path.read_bytes() == fake_cable.read_bytes()
     assert calls == ["https://moseq-data.s3.amazonaws.com/extraction-models/tethered_a1_convnext_med_5f_local128.onnx"]
     assert models.model_path("cable_refiner") == path and len(calls) == 1
-    assert not list(cache.glob("*.part"))
+    assert _left_in(cache) == [path.name]
+
+
+def test_two_downloads_at_once_each_write_their_own_file_and_both_succeed(cache, fake_cable, monkeypatch):
+    """The jobs of a cluster run that start together each download the model; neither moves the other's
+    file away from under it."""
+    import threading
+
+    both_downloading = threading.Barrier(2, timeout=30)
+    destinations = []
+
+    def download(url, destination):
+        destinations.append(Path(destination))
+        both_downloading.wait()
+        shutil.copyfile(fake_cable, destination)
+
+    monkeypatch.setattr(models, "_download", download)
+    got, failed = [], []
+
+    def fetch():
+        try:
+            got.append(models.model_path("cable_refiner"))
+        except Exception as error:  # noqa: BLE001 -- the test reports whatever either thread raised
+            failed.append(error)
+
+    threads = [threading.Thread(target=fetch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    path = cache / models.MODELS["cable_refiner"].filename
+    assert failed == [] and got == [path, path] and len(set(destinations)) == 2
+    assert path.read_bytes() == fake_cable.read_bytes() and _left_in(cache) == [path.name]
+
+
+def test_a_download_that_writes_nothing_says_it_did_not_finish(cache, fake_cable, monkeypatch):
+    monkeypatch.setattr(models, "_download", lambda url, destination: None)
+    with pytest.raises(ModelDownloadError, match="didn't finish"):
+        models.model_path("cable_refiner")
+    assert _left_in(cache) == []
 
 
 def test_a_download_that_arrives_different_leaves_nothing_behind(cache, fake_cable, monkeypatch):

@@ -53,7 +53,9 @@ memory. Steps:
    (confidence high from 0.5, moderate from 0.25; under it low from 0.10, else moderate). A rat-scale
    animal is never flagged: the cabled track is mouse-only.
 
-The probe writes to and reads from a small YAML file (``write_probe``, ``read_probe``).
+The probe writes to and reads from a small YAML file (``write_probe``, ``read_probe``), which also records
+the SHA-256 of the segmenter that measured it (``SEGMENTER_KEY``); a file measured by another segmenter
+does not read back.
 """
 
 from __future__ import annotations
@@ -75,8 +77,8 @@ from moseq2_extract.depth.stage1 import use_floor_plane_over_burn_in
 from moseq2_extract.depth.types import Probe, Stage1
 
 __all__ = ["CABLE_SPIKE_MM", "MIN_FOUND_FRACTION", "PROBE_FRAMES", "AnimalNotFoundError", "AnimalSizeError",
-           "ProbeFileError", "ScaleSummary", "apply_probe", "bounds", "decide", "probe_recording", "probe_scale",
-           "read_probe", "write_probe"]
+           "SEGMENTER_KEY", "ProbeFileError", "ScaleSummary", "apply_probe", "bounds", "decide", "probe_recording",
+           "probe_scale", "read_probe", "write_probe"]
 
 PROBE_FRAMES = 24
 #: The probe raises an error when no scale finds the animal in at least this fraction of its frames.
@@ -399,18 +401,27 @@ def apply_probe(stage1: Stage1, probe: Probe) -> Stage1:
 
 _FIELDS = {f.name: f for f in fields(Probe)}
 _CASTS = {"float": float, "int": int, "bool": bool, "str": str}
+#: The key under which a probe's file records the SHA-256 of the segmenter that measured it.
+SEGMENTER_KEY = "segmenter_sha256"
+
+
+def _segmenter_sha256() -> str:
+    from moseq2_extract.depth import models
+
+    return models.MODELS["segmenter"].sha256
 
 
 def write_probe(probe: Probe, path) -> None:
-    """Write ``probe`` to the YAML file ``path``."""
+    """Write ``probe`` to the YAML file ``path``, with the SHA-256 of the installed segmenter, which measured it."""
     from moseq2_common.yaml import write_yaml
 
-    write_yaml(asdict(probe), str(path))
+    write_yaml({**asdict(probe), SEGMENTER_KEY: _segmenter_sha256()}, str(path))
 
 
 def read_probe(path) -> Probe:
-    """The probe in the YAML file ``path``. Raises ``ProbeFileError`` when it is unreadable or does not hold
-    exactly the fields of a ``Probe`` of this version."""
+    """The probe in the YAML file ``path``. Raises ``ProbeFileError`` when it is unreadable, was measured by another
+    segmenter than the one installed (or records none), or does not hold exactly the fields of a ``Probe`` of this
+    version."""
     from moseq2_common.yaml import read_yaml
 
     fix = "delete it; the next extraction of the recording probes it again."
@@ -420,6 +431,8 @@ def read_probe(path) -> Probe:
         raise ProbeFileError(f"The saved probe {path} cannot be read: {error}.", fix=fix) from None
     if not isinstance(data, dict):
         raise ProbeFileError(f"The saved probe {path} does not hold a probe's values.", fix=fix)
+    data = dict(data)
+    measured_by = data.pop(SEGMENTER_KEY, None)
     missing = sorted(set(_FIELDS) - set(data))
     extra = sorted(set(data) - set(_FIELDS))
     if missing or extra:
@@ -439,4 +452,8 @@ def read_probe(path) -> Probe:
         except (TypeError, ValueError):
             raise ProbeFileError(f"The saved probe {path} holds {value!r} for {name}, which is not a {kind}.",
                                  fix=fix) from None
+    if measured_by != _segmenter_sha256():
+        raise ProbeFileError(f"The saved probe {path} was measured by another segmenter than the one installed: it "
+                             f"records {measured_by or 'none'}, and the installed segmenter's SHA-256 is "
+                             f"{_segmenter_sha256()}.", fix=fix)
     return Probe(**values)
