@@ -58,7 +58,8 @@ def test_the_fingerprints_numbers(analyzed, saved):
     assert all(row["recording"] == names[row["uuid"]] for row in rows)
     assert [panel["key"] for panel in data["panels"]] == [key for key, _, _ in FINGERPRINT_PANELS]
     _, ranges = create_fingerprint_dataframe(moseq_df, stats_df, n_bins=FINGERPRINT["n_bins"],
-                                             range_type=FINGERPRINT["range_type"])
+                                             range_type=FINGERPRINT["range_type"],
+                                             scalars=[key for key, _, _ in FINGERPRINT_PANELS if key != "MoSeq"])
     for panel in data["panels"]:
         values = np.array(panel["values"])
         assert values.shape[0] == 20 and values.min() >= 0 and values.max() <= 1, panel["key"]
