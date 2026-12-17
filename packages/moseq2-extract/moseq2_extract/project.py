@@ -95,6 +95,7 @@ from __future__ import annotations
 import math
 import os
 import shlex
+import socket
 import statistics
 import threading
 import time
@@ -108,12 +109,13 @@ from uuid import uuid4
 import h5py
 
 from moseq2_common.bookkeeping import Session, load, relative_path, resolve_path, session_labels, update
+from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores, gigabytes, hours
 from moseq2_common.errors import INLINE_UP_TO, ExpectedError, StepStopped, in_sentence, listed_last, with_list
 from moseq2_common.options import check_top_level, read_config, read_settings, save_settings, setting_fields, \
     setting_named, unknown_names
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, lock_holder, read_exclude, session_key, \
-    settings_files, step_lock
+    settings_files, step_lock, where_started
 from moseq2_common.reading import once
 from moseq2_common.records import InputError, fingerprint, start_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, current, read_progress, reporting, \
@@ -123,7 +125,6 @@ from moseq2_common.slurm import JobState, SubmitError, cancel, job_command, job_
 from moseq2_common.up_to_date import CHANGES_BELOW, Judged, Output, Reason, Setting, Step, Walk, named, walk_for
 from moseq2_common.yaml import dump_block_yaml, read_yaml
 from moseq2_extract import steps
-from moseq2_extract.depth.loop import BAR as EXTRACTION_BAR
 from moseq2_extract.options import (
     EXTRACT_STAGE,
     DiagnosticsOptions,
@@ -692,7 +693,7 @@ def _recorded_input(record: Mapping, path: Path) -> Mapping | None:
 def _networks_changed(record: Mapping) -> bool:
     """Whether the networks the extraction ran on (their SHA-256s, in its record's options) differ from those its
     track runs on now. The track is the record's own ``tethered``: a change of track is a change of setting."""
-    from moseq2_extract.depth.run import model_fingerprints
+    from moseq2_extract.depth.models import model_fingerprints
 
     options = record.get("options") or {}
     return options.get("models") != model_fingerprints(bool(options.get("tethered", False)))
@@ -848,6 +849,18 @@ DECLARED_STEPS = (Step("extract", (), _outputs, per_recording=True, running=_run
 
 #: What a row of "What this run will do" says, by the state the judgement gives the recording.
 _PLANS = {"none": "new", "stale": "redo", "current": "done", "running": "in progress"}
+#: The reason of a recording in progress in a run of Extract another process started, on this computer or another
+#: (Claude's draft, for John).
+LOCAL_RUN_REASON = "in the run started {when} {where}"
+
+
+def run_elsewhere(project: Project) -> dict | None:
+    """The run of Extract another process holds its lock for in ``project`` (``lock_holder``): a run on the command
+    line, in a script or in another kernel; None when no other process does."""
+    holder = lock_holder(project, "extract")
+    if not holder or (holder.get("pid") == os.getpid() and holder.get("host") == socket.gethostname()):
+        return None
+    return holder
 
 
 def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[PlannedRecording]:
@@ -855,18 +868,24 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
     of each one's extraction (``moseq2_common.up_to_date``).
 
     ``in progress`` (its reason says how the job stands): its cluster job is queued or running
-    (``cluster_runs``). ``new``: it has no ``results.h5``. ``done`` with ``RECORDING_GONE``: its extraction is
-    kept after its recording's file was moved away, which nothing can redo. ``redo`` (with its reason): its
-    extraction carries no readable record (``NO_RECORD``); the recording changed since it was extracted; the
-    networks the track runs on differ from those it ran on; or its settings as resolved now (``config.yaml``),
-    or the project's crop (``project_crop``), differ from the record's. ``failing`` (with its ``failure``) in
-    place of ``new`` or ``redo``: its startup probe failed and the failure is kept (``probe_failure``), so
-    extracting it stops with that error until the recording is fixed. ``done`` otherwise. ``recordings``
-    (paths or session keys) are listed too when they are not included, as recordings to extract. Nothing is
-    written or measured.
+    (``cluster_runs``); or, not extracted yet or to redo and with no failure kept, a run of Extract another
+    process started holds the step (``run_elsewhere``; its reason says when and where; the lock doesn't say which
+    recordings that run extracts, so every one still to do is counted in it). ``new``: it has no ``results.h5``.
+    ``done`` with ``RECORDING_GONE``: its extraction is kept after its recording's file was moved away, which
+    nothing can redo. ``redo`` (with its reason): its extraction carries no readable record (``NO_RECORD``); the
+    recording changed since it was extracted; the networks the track runs on differ from those it ran on; or its
+    settings as resolved now (``config.yaml``), or the project's crop (``project_crop``), differ from the record's.
+    ``failing`` (with its ``failure``) in place of ``new``, ``redo`` or a run elsewhere: its startup probe failed
+    and the failure is kept (``probe_failure``), so extracting it stops with that error until the recording is
+    fixed. ``done`` otherwise. ``recordings`` (paths or session keys) are listed too when they are not included, as
+    recordings to extract. Nothing is written or measured.
     """
     walk = walk_for(project)
     runs, outputs = _recording_outputs(project, walk, recordings)
+    holder = run_elsewhere(project)
+    elsewhere = None if holder is None else LOCAL_RUN_REASON.format(
+        when=time_of_day(holder.get("started"), at=True) or "earlier",
+        where=where_started(holder))
     out = []
     for recording, output in outputs:
         state = walk.output(output, "extract")
@@ -879,6 +898,9 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
         failure = _kept_failure(project, recording) if state.state in ("none", "stale") else None
         if failure is not None:
             out.append(PlannedRecording(output.name, recording, "failing", failure.headline, failure=failure))
+            continue
+        if elsewhere is not None and state.state in ("none", "stale"):
+            out.append(PlannedRecording(output.name, recording, "in progress", elsewhere))
             continue
         if state.state != "stale":
             out.append(PlannedRecording(output.name, recording, _PLANS[state.state]))
@@ -1024,7 +1046,9 @@ class _OneRecording:
         self._reporter.warning(text)
 
     def progress(self, label: str, total: int | None = None, *, unit: str = ""):
-        return self._reporter.progress(self._key if label == EXTRACTION_BAR else label, total, unit=unit)
+        from moseq2_extract.depth.loop import BAR
+
+        return self._reporter.progress(self._key if label == BAR else label, total, unit=unit)
 
     def stop_requested(self) -> bool:
         return self._reporter.stop_requested()
@@ -1550,8 +1574,10 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) ->
     (``moseq2_common.slurm.terminate_as_interrupt``): the pass-one cache and the outputs it had begun are deleted
     and the recording's previous outputs are left as they were.
     """
+    from moseq2_extract.depth.loop import BAR
+
     with reporting(reporter) as reporter:
-        progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=EXTRACTION_BAR, also=reporter)
+        progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=BAR, also=reporter)
         with progress, reporting(progress), terminate_as_interrupt():
             return _run_job(job_file)
 

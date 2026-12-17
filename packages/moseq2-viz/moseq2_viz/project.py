@@ -73,11 +73,12 @@ has no model (W47), when it leaves out every recording, or when the model labels
 none of those it includes; and holds the step's lock (``step_lock``). The
 recordings ``config.yaml``'s ``exclude`` lists are left out of every part. With
 every recording in one group it warns that there are no groups to compare (W48);
-it names the recordings whose group changed since the model was fitted, and
-leaves syllable names given for another fit of the model out of the figures,
-saying so (W50): the names fit the model when the judgement finds them up to
-date with it by their record (``moseq2_viz.labels.save_record``), and names with
-no record are used as they are. It ends with W49.
+when the model gave each group its own transitions, it names the recordings
+whose group changed since it was fitted; and it leaves syllable names given for
+another fit of the model out of the figures, saying so (W50): the names fit the
+model when the judgement finds them up to date with it by their record
+(``moseq2_viz.labels.save_record``), and names with no record are used as they
+are. It ends with W49.
 
 Whether the analysis is up to date is the judgement's, which reads the step as
 ``DECLARED_STEPS`` declares it: each part an output, the views included, and,
@@ -238,7 +239,8 @@ EARLIER_NAMES = ("The syllable names were given for the model fitted {date} and 
                  "this model's syllables in the notebook's Name syllables step.")
 OTHER_NAMES = ("The syllable names were given for another model and are left out of the figures. Name this model's "
                "syllables in the notebook's Name syllables step.")
-#: The recordings whose group changed since the fit (said before the analysis).
+#: The recordings whose group changed since a fit that gave each group its own transitions (said before the
+#: analysis).
 GROUPS_CHANGED = ("{listed} {are} in a different group now than when {model} was fit. The analysis uses the groups "
                   "in config.yaml.")
 #: Each part as it is written or skipped (Claude's drafts).
@@ -345,12 +347,14 @@ class _Context:
     groups: dict[str, str]
     extractions: list[Path]
     #: The model: its labels in its own numbering (by the uuid each labels), the number the fit first gave each
-    #: syllable, its fps, the groups it was fitted in, how it was fitted (``run_parameters``).
+    #: syllable, its fps, the groups it was fitted in, how it was fitted (``run_parameters``), whether the fit gave
+    #: each group its own transitions (``model.util.is_separate_trans``).
     labels: dict[str, np.ndarray]
     ordering: list[int]
     fps: float
     fitted_groups: dict[str, str]
     run: dict
+    separate: bool
     #: How many syllables every part and view covers (``shown_syllables`` over the labels it was fitted to).
     syllables: int
     #: The syllable names to draw, and the names file when they are drawn.
@@ -393,6 +397,7 @@ class _Model:
     fps: float
     fitted_groups: dict[str, str]
     run: dict
+    separate: bool
     #: How many syllables every view shows: ``shown_syllables`` over the labels of the recordings the model was
     #: fitted to, those Apply model added after (``syllable_results``'s ``applied`` note) left out.
     shown: int
@@ -400,9 +405,10 @@ class _Model:
 
 def _load_model(path: Path) -> _Model:
     """The model's labels in its own numbering, by uuid; the number the fit first gave each syllable; the model's
-    fps; the group each recording was fitted in; its run parameters; how many syllables every view shows."""
+    fps; the group each recording was fitted in; its run parameters; whether it gave each group its own
+    transitions; how many syllables every view shows."""
     from moseq2_viz import syllable_results
-    from moseq2_viz.model.util import model_numbering, parse_model_results
+    from moseq2_viz.model.util import is_separate_trans, model_numbering, parse_model_results
 
     model = parse_model_results(str(path))
     uuids = [str(uuid) for uuid in model.get("train_list", model["keys"])]
@@ -413,7 +419,7 @@ def _load_model(path: Path) -> _Model:
     by_uuid = dict(zip(uuids, labels))
     added = syllable_results._added_uuids(path)
     shown = syllables.shown_syllables([item for uuid, item in by_uuid.items() if uuid not in added])
-    return _Model(by_uuid, [int(s) for s in ordering], fps, fitted, run, shown)
+    return _Model(by_uuid, [int(s) for s in ordering], fps, fitted, run, is_separate_trans(model), shown)
 
 
 def _named(path: Path) -> dict[int, str]:
@@ -481,8 +487,8 @@ def _context(project: Project, *, quiet: bool) -> _Context:
         groups={entry["key"]: str(entry["group"]) for entry in files},
         extractions=[Path(entry["path"][0]) for entry in files],
         labels=loaded.labels, ordering=loaded.ordering, fps=loaded.fps, fitted_groups=loaded.fitted_groups,
-        run=loaded.run, syllables=loaded.shown, names=names, names_file=names_file, names_problem=problem,
-        earlier_names=earlier)
+        run=loaded.run, separate=loaded.separate, syllables=loaded.shown, names=names, names_file=names_file,
+        names_problem=problem, earlier_names=earlier)
 
 
 def view_settings(project: Project, typed: Mapping | None = None) -> AnalysisOptions:
@@ -814,13 +820,17 @@ def _duration(seconds: float) -> str:
 
 
 def _group_changes_line(ctx: _Context) -> str | None:
-    """Today's line naming the recordings whose group changed since the model was fitted; None when none did."""
-    moved = [(key, ctx.fitted_groups[ctx.uuids[key]], ctx.groups[key]) for key in ctx.keys
-             if ctx.uuids[key] in ctx.fitted_groups and ctx.fitted_groups[ctx.uuids[key]] != ctx.groups[key]]
+    """The line naming the recordings whose group changed since the model was fitted, in order; None when none did,
+    or when the fit gave the groups no transitions of their own, so that the groups it was fitted in made no
+    difference to it (assigning groups after the fit is the notebook's order)."""
+    if not ctx.separate:
+        return None
+    moved = sorted((key, ctx.fitted_groups[ctx.uuids[key]], ctx.groups[key]) for key in ctx.keys
+                   if ctx.uuids[key] in ctx.fitted_groups and ctx.fitted_groups[ctx.uuids[key]] != ctx.groups[key])
     if not moved:
         return None
     listed = [f"{key} ({then} then, {now} now)" for key, then, now in moved]
-    said = in_sentence(listed, below="The {n} sessions listed below")
+    said = in_sentence(listed, below="The {n} recordings listed below")
     return with_list(GROUPS_CHANGED.format(listed=said, are="is" if len(moved) == 1 else "are", model=ctx.model),
                      listed)
 

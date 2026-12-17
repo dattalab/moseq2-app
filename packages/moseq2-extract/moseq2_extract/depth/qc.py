@@ -154,6 +154,7 @@ def contact_sheet(path: str | os.PathLike, crops: np.ndarray, indices: np.ndarra
     traces.set_ylim(-0.02, 1.02)
     traces.set_xlim(0, max(time_s[-1] if n else 1.0, 1e-3))
     traces.set_xlabel("time (s)")
-    traces.legend(loc="lower left", fontsize=7, ncol=4, frameon=False)
+    # above the traces, so it never hides a dip
+    traces.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), borderaxespad=0.2, fontsize=7, ncol=4, frameon=False)
     figure.suptitle(title, fontsize=9)
     figure.savefig(os.fspath(path), format="png")

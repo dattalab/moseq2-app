@@ -112,7 +112,7 @@ FINGERPRINT = {"n_bins": 100, "range_type": "robust", "preprocessor": "MinMaxSca
 #: The fingerprints' panels, in order: each measure's column in ``moseq_df`` (``MoSeq``: each syllable's usage, from
 #: ``stats_df``), its title and its axis's label (Claude's drafts).
 FINGERPRINT_PANELS = (
-    ("dist_to_center_px", "Position", "Distance from center (px)"),
+    ("dist_to_center_mm", "Position", "Distance from center (mm)"),
     ("velocity_2d_mm", "Speed", "Speed (mm/s)"),
     ("height_ave_mm", "Height", "Height (mm)"),
     ("length_mm", "Length", "Length (mm)"),
@@ -430,8 +430,10 @@ def fingerprint_data(dataframe_file: str | os.PathLike, stats_file: str | os.Pat
     from moseq2_viz.model.fingerprint_classifier import create_fingerprint_dataframe
 
     moseq_df = pd.read_parquet(dataframe_file)
+    measures = [column for column, _, _ in FINGERPRINT_PANELS if column != "MoSeq"]
     summary, ranges = create_fingerprint_dataframe(moseq_df, pd.read_parquet(stats_file),
-                                                   n_bins=FINGERPRINT["n_bins"], range_type=FINGERPRINT["range_type"])
+                                                   n_bins=FINGERPRINT["n_bins"], range_type=FINGERPRINT["range_type"],
+                                                   scalars=measures)
     summary = summary.fillna(0.0)
     if max_syllable is not None:
         kept = [column for column in summary.columns

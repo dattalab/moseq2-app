@@ -433,6 +433,38 @@ def test_a_scores_job_that_fails_stops_labelling_before_it_starts(added, fake_sl
     assert model_file(added).read_bytes() == model
 
 
+def test_while_scores_and_changepoints_runs_the_status_says_so(added):
+    """Scores and changepoints running for labelling (its lock names Apply model as ``part_of``) is labelling
+    under way; run on its own, labelling waits for it. Each says since when and where it was started."""
+    import json
+    from datetime import datetime
+
+    from moseq2_app import apply
+    from moseq2_common.clock import time_of_day
+
+    started = datetime.now().astimezone()
+    when = time_of_day(started.isoformat())
+    lock = Path(added.folder) / ".moseq2" / "scores-and-changepoints.running"
+    lock.parent.mkdir(exist_ok=True)
+    holder = {"pid": 1, "host": "another-computer", "started": started.isoformat(), "where": "command line"}
+
+    lock.write_text(json.dumps({**holder, "part_of": "apply-model"}))
+    found = apply.status(added)
+    assert (found.state, found.text) == (
+        "running", f"Labelling new recordings: computing the PC scores and changepoints first, started {when} on "
+                   "the command line.")
+
+    lock.write_text(json.dumps(holder))
+    found = apply.status(added)
+    assert (found.state, found.text) == (
+        "running", f"Waiting for Scores and changepoints, which is running now (started {when} on the command "
+                   "line). New recordings can be labelled once it finishes.")
+
+    lock.unlink()
+    found = apply.status(added)
+    assert (found.state, found.text) == ("none", "2 included recordings have no labels from the model yet.")
+
+
 # ------------------------------------------------------------------------------- the notebook's step
 
 

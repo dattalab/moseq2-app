@@ -62,7 +62,7 @@ every included recording, so every session of a project shares one scale.
 **The record.** The recording (its frame count, or ``frame_count_at_least`` for an ``.mkv`` read only as
 far as ``num_frames``; its frame size, frame rate and lens), the timestamp file and
 ``metadata.json`` are the run's inputs; what the run found goes in its options (``Record.ran_with``): the
-SHA-256 of each model file it ran on (``model_fingerprints``), the probe as measured, the background mode,
+SHA-256 of each model file it ran on (``models.model_fingerprints``), the probe as measured, the background mode,
 the lens's source, the output crop, the heights the movie colours from first colour to last
 (``movie_heights_mm``), the frames extracted, and the frames past the last timestamp and timestamps past the last
 frame that were left out.
@@ -125,7 +125,7 @@ from moseq2_extract.depth.types import Intrinsics, Probe, Stage1
 __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS",
            "PREVIEW_TIMED_FRAMES", "SAMPLE_FRAMES", "SLAB_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES",
            "TIMELINE_POINTS", "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract",
-           "frame_range", "measure_probe", "model_fingerprints", "model_keys", "prepare", "preview_clip",
+           "frame_range", "measure_probe", "prepare", "preview_clip",
            "second_pass", "second_pass_steps", "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
@@ -317,12 +317,6 @@ def frame_range(n_total: int, frame_trim: Sequence[int] = (0, 0), num_frames: in
     first = trim[0] if 0 < trim[0] < n else 0
     last = n - trim[1] if trim[1] > 0 and first < n - trim[1] else n
     return first, last
-
-
-def model_keys(tethered: bool) -> tuple[str, ...]:
-    """The model files an extraction runs on (``models.MODELS``): the segmenter, the head and tail network and its
-    calibration, and on the cabled track the cable model."""
-    return ("segmenter", "flip", "flip_calibration", *(("cable_refiner",) if tethered else ()))
 
 
 # -- the passes -------------------------------------------------------------------------------------------------------
@@ -548,14 +542,8 @@ def _describe(record: Record, prepared: Prepared, acquisition_source, tethered: 
     record.add_inputs(inputs)
 
 
-def model_fingerprints(tethered: bool) -> dict:
-    """The SHA-256 of each model file an extraction runs on (``model_keys``), by key: the files ``models`` checks
-    before loading them."""
-    return {key: models.MODELS[key].sha256 for key in model_keys(tethered)}
-
-
 def _ran_with(prepared: Prepared, first: int, last: int, tethered: bool) -> dict:
-    return {"models": model_fingerprints(tethered), "probe": asdict(prepared.probe),
+    return {"models": models.model_fingerprints(tethered), "probe": asdict(prepared.probe),
             "background_mode": prepared.stage1.background_mode,
             "intrinsics_source": prepared.intrinsics.source, "pixel_size_mm": float(prepared.output.pixel_size_mm),
             "crop_size_px": int(prepared.output.crop_size_px), "movie_heights_mm": list(MOVIE_HEIGHTS_MM),

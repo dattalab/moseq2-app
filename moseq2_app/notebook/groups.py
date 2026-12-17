@@ -144,7 +144,8 @@ class GroupsWidget(StepWidget):
         self._set_draft(self.groups)
 
     def _on_save(self, _content: Mapping) -> None:
-        """Save the groups that differ from the saved ones; then every GUI open on the project reads it again."""
+        """Save the groups that differ from the saved ones, and show them saved; then every other GUI open on the
+        project reads it again."""
         from moseq2_app.notebook import _state
 
         changed = {key: group for key, group in self.draft.items()
@@ -155,7 +156,8 @@ class GroupsWidget(StepWidget):
         save_groups(self.project, changed)
         self._before_box = None
         self.saved_at = time_of_day(datetime.now(), at=True)
-        _state.changed(self.project)
+        self.refresh()
+        _state.changed(self.project, skip=self)
 
 
 def assign_groups() -> GroupsWidget:

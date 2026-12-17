@@ -25,6 +25,8 @@
 .m2-bracket { fill: none; stroke: var(--m2-soft); stroke-width: 1; }
 .m2-stars { font-size: 12px; font-weight: 700; fill: var(--m2-ink); font-family: inherit; }
 .m2-cut { stroke: var(--m2-ink); stroke-width: 1.5; stroke-dasharray: 5 4; }
+/* Text over lines: a band of the page's colour around each letter, so the lines it crosses stop at it. */
+.m2-halo { paint-order: stroke; stroke: var(--m2-surface); stroke-width: 4px; stroke-linejoin: round; }
 .m2-outline { fill: none; stroke: var(--m2-ink); stroke-width: 1.25; }
 .m2-hit { fill: transparent; }
 .m2-hit-row:hover { fill: var(--m2-navy-tint); }

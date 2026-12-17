@@ -4,8 +4,10 @@
 // it has left and when the page last heard from it), the new
 // recordings one per line, where it runs (saying labelling runs apart from the notebook), the help page, and
 // the button. Labelling runs outside the notebook's kernel, as a fit does; while it runs, the page asks Python
-// every few seconds how far it has got, and Stop ends it. State from Python: `status`, `results`, `sections`,
-// `saved`, `run`, `lines` and `problem`.
+// every few seconds how far it has got, and Stop ends it. While labelling started elsewhere computes the scores
+// and changepoints first, the status says so, the button is held and the page asks after it until it ends
+// (`status.elsewhere`). State from Python: `status`, `results`, `sections`, `saved`, `run`, `lines` and
+// `problem`.
 
 // How often, in milliseconds, the page asks where running labelling stands.
 const POLL_EVERY = 3000;
@@ -128,7 +130,7 @@ function render({ model, el }) {
   paint();
   // Ask where running labelling stands while this page shows it.
   const poll = setInterval(() => {
-    if (model.get("run").state === "running") model.send({ action: "poll" });
+    if (model.get("run").state === "running" || model.get("status").elsewhere) model.send({ action: "poll" });
   }, POLL_EVERY);
   return () => { clearInterval(poll); root.remove(); };
 }

@@ -2,9 +2,10 @@
 
 A session's group is a setting, in ``config.yaml``'s ``groups``, and the
 analysis uses the groups as they are now. A model keeps the groups it was fit
-with, so the analysis names each session whose group has changed since the fit;
-a model fit with a separate transition matrix per group keeps using its
-fit-time groups for its transition analysis, and says so. Applying a model
+with; a model fit with a separate transition matrix per group keeps using its
+fit-time groups for its transition analysis, and says so, and the analysis
+names each session whose group has changed since such a fit. A fit without
+one didn't use the groups, so groups assigned after it go unremarked. Applying a model
 labels each session with the group it is given (1.5.0's notebook applied
 without the groups, numbering the sessions instead). A session listed under
 ``exclude`` is left out of every step after extraction, with one line naming
@@ -144,8 +145,9 @@ def test_apply_model_gives_each_session_its_group(project):
     assert joblib.load(applied)["metadata"]["groups"] == groups
 
 
-def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, transition_groups, monkeypatch):
-    model = fit(project)
+def test_analysis_names_recordings_whose_group_changed_since_a_fit_with_transitions_by_group(
+        project, transition_groups, monkeypatch):
+    model = fit(project, separate_trans=True)
     moved = SESSIONS[1][0]
     change_group(project, moved, "amphetamine")
 
@@ -153,6 +155,19 @@ def test_analysis_names_sessions_whose_group_changed_since_the_fit(project, tran
 
     assert statuses.count(f"{moved} (saline then, amphetamine now) is in a different group now than when {model} "
                           "was fit. The analysis uses the groups in config.yaml.") == 1
+
+
+def test_groups_assigned_after_a_fit_without_transitions_by_group_go_unremarked(project, transition_groups,
+                                                                                 monkeypatch):
+    """The notebook assigns groups after Fit model; a fit that gave the groups no transitions of their own didn't
+    use them, so nothing is said about the groups having changed since."""
+    fit(project)
+    moved = SESSIONS[1][0]
+    change_group(project, moved, "amphetamine")
+
+    statuses, _ = analyze_transitions(project, monkeypatch)
+
+    assert not [line for line in statuses if "in a different group now" in line], statuses
     # the transition graph groups the sessions as config.yaml does now
     assert sorted(transition_groups[0]) == ["amphetamine", "amphetamine", "amphetamine", "saline"]
 
@@ -174,7 +189,7 @@ def test_an_excluded_session_is_left_out_and_named(project):
 
     left_out = SESSIONS[3][0]
     write_config(project, groups=dict(GROUPS), exclude=[left_out])
-    note = f"Leaving out {left_out}, unticked in Setup's recording list."
+    note = f"Leaving out {left_out}, left out of the project (take it back with `moseq2 setup --include {left_out}`)."
 
     reporter = CollectingReporter()
     fit(project, reporter)

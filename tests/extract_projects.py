@@ -97,7 +97,7 @@ def recorded_extraction(project: Project, key: str, *, record: bool = True, opti
     from moseq2_common.bookkeeping import Session, relative_path, update
     from moseq2_common.project import settings_files
     from moseq2_common.records import record_text, start_record
-    from moseq2_extract.depth.run import model_fingerprints
+    from moseq2_extract.depth.models import model_fingerprints
     from moseq2_extract.options import ExtractOptions
     from moseq2_extract.project import _extract_options, project_crop
     from moseq2_extract.recordings import session_outputs

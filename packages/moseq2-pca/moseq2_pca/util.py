@@ -1000,7 +1000,11 @@ def initialize_dask(nworkers=50, cores=1, local_processes=False, cluster_type='l
     return client, cluster, workers
 
 
-def close_dask(client, cluster, timeout=CLOSE_TIMEOUT):
+#: The folder dask makes in its cache folder (``initialize_dask``'s ``cache_path``) for what the workers spill.
+SCRATCH_FOLDER = 'dask-scratch-space'
+
+
+def close_dask(client, cluster, timeout=CLOSE_TIMEOUT, cache_path=None):
     """
     Shut down the Dask client and cluster, and dump all cache data.
 
@@ -1008,6 +1012,8 @@ def close_dask(client, cluster, timeout=CLOSE_TIMEOUT):
     client (Dask Client): Client object
     cluster (dask Cluster): initialized Cluster
     timeout (float): seconds to wait for client and cluster to close gracefully
+    cache_path (str or Pathlike): the cache folder the cluster was started with; the folder dask made in it is
+        deleted once it holds nothing but dask's empty lock files (``remove_empty_scratch``)
 
     Returns:
     """
@@ -1019,6 +1025,27 @@ def close_dask(client, cluster, timeout=CLOSE_TIMEOUT):
         except Exception as e:
             report.current().status(f'Error: {e}')
             report.current().status('Could not shutdown dask client')
+    if cache_path is not None:
+        remove_empty_scratch(cache_path)
+
+
+def remove_empty_scratch(cache_path):
+    """
+    Delete the folder dask made in ``cache_path`` (``SCRATCH_FOLDER``) when all it holds is dask's empty lock
+    files, as it does once every worker has closed. A folder holding anything else, such as the workers of
+    another step's cluster still running there, is kept.
+
+    Args:
+    cache_path (str or Pathlike): the cache folder a cluster was started with
+    """
+    folder = os.path.join(str(cache_path), SCRATCH_FOLDER)
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    if all(entry.is_file(follow_symlinks=False) and entry.name.endswith('.lock') and entry.stat().st_size == 0
+           for entry in entries):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def get_rps(frames, rps=600, normalize=True):

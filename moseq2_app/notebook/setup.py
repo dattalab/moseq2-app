@@ -47,14 +47,12 @@ import traitlets
 from moseq2_app.notebook._widget import StepWidget, session_labels, static_text
 from moseq2_common.clock import time_of_day
 from moseq2_common.options import from_gui, gui_fields, to_gui
+from moseq2_extract.options import CAMERA_NAMES
 
 __all__ = ["SetupWidget", "setup"]
 
 #: The settings Setup shows, in order.
 SETTINGS = ("tethered", "exclude")
-
-#: What each camera a recording shows is called.
-CAMERA_NAMES = {"kinect": "Kinect v2", "azure": "Azure Kinect or Orbbec Femto", "realsense": "RealSense"}
 
 
 def _meta(info) -> str:
@@ -253,7 +251,8 @@ class SetupWidget(StepWidget):
         self.problem = {}
         extraction.set_up(self.project.folder, settings=from_gui(ProjectOptions, changed))
         self.saved_at = time_of_day(datetime.now(), at=True)
-        _state.changed(self.project)
+        self.refresh()
+        _state.changed(self.project, skip=self)
 
     def _on_recheck(self, _content: Mapping) -> None:
         self.checks = self._checks()

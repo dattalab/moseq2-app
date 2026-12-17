@@ -339,13 +339,43 @@ function render({ model, el }) {
   }
 
   // ---- How every recording compares: a dot per recording on each measure; clicking a dot picks it
+  // The width of a recording's name as the strip draws it (bold 11px in the page's font), in the strip's units.
+  let nameMeasure;
+  const nameWidth = (text) => {
+    if (nameMeasure === undefined) {
+      nameMeasure = document.createElement("canvas").getContext("2d");
+      if (nameMeasure) nameMeasure.font = `700 11px ${getComputedStyle(el).fontFamily || "sans-serif"}`;
+    }
+    return nameMeasure ? nameMeasure.measureText(text).width : 7 * text.length;
+  };
+
+  // Where each name goes above the dots: the row nearest them on which it clears every name already there by
+  // NAME_GAP, with a new row once none has room; names go in order of their dots.
+  const NAME_GAP = 12, NAME_ROW = 14;
+  function nameRows(named, value, x, W) {
+    const rows = [], placed = [];
+    for (const r of [...named].sort((a, b) => value(a) - value(b))) {
+      const cx = x(value(r)), half = nameWidth(r.label) / 2;
+      const tx = Math.min(Math.max(cx, half), W - half);
+      let row = rows.findIndex((spans) => spans.every(([a, b]) => tx + half + NAME_GAP <= a || tx - half - NAME_GAP >= b));
+      if (row < 0) { rows.push([]); row = rows.length - 1; }
+      rows[row].push([tx - half, tx + half]);
+      placed.push({ r, cx, tx, row });
+    }
+    return { placed, rows: Math.max(rows.length, 2) };
+  }
+
   function dotStrip(measure, flagged) {
-    const W = 640, H = 74, padL = 10, padR = 10, y = 48;
+    const W = 640, padL = 10, padR = 10;
     const picked = model.get("picked");
     const placed = recordings().filter((r) => typeof r.values[measure.key] === "number");
     const vals = placed.map((r) => r.values[measure.key]);
     const lo = vals.length ? Math.min(...vals) : 0, hi = vals.length ? Math.max(...vals) : 0;
     const x = (v) => padL + ((v - lo) / (hi - lo || 1)) * (W - padL - padR);
+    // The names of the flagged and picked recordings above their dots, on as many rows as keep them apart.
+    const names = nameRows(placed.filter((r) => flagged.has(r.id) || picked.includes(r.id)),
+      (r) => r.values[measure.key], x, W);
+    const extra = (names.rows - 2) * NAME_ROW, H = 74 + extra, y = 48 + extra;
     const s = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "m2-strip", role: "img",
       "aria-label": `${measure.label} for every recording` });
     s.append(svgEl("line", { x1: padL, x2: W - padR, y1: y, y2: y, class: "m2-strip-axis" }));
@@ -362,16 +392,8 @@ function render({ model, el }) {
         s.append(svgEl("circle", { cx, cy: y, r: flagged.has(r.id) ? 6 : 4.5, class: flagged.has(r.id) ? "m2-dot-flag" : "m2-dot" }));
       }
     }
-    // The names of the flagged and picked recordings above their dots, on two rows so neighbours don't overlap.
-    const taken = [];
-    const named = placed.filter((r) => flagged.has(r.id) || picked.includes(r.id))
-      .sort((a, b) => a.values[measure.key] - b.values[measure.key]);
-    for (const r of named) {
-      const cx = x(r.values[measure.key]);
-      const tx = Math.min(Math.max(cx, 70), W - 70);
-      const row = taken.some((p) => p.row === 0 && Math.abs(p.x - tx) < 150) ? 1 : 0;
-      taken.push({ x: tx, row });
-      const ty = row ? 12 : 26;
+    for (const { r, cx, tx, row } of names.placed) {
+      const ty = y - 22 - NAME_ROW * row;
       s.append(svgEl("line", { x1: cx, x2: cx, y1: ty + 3, y2: y - 8, class: "m2-strip-leader",
         style: picked.includes(r.id) ? `stroke: ${PICK_COLORS[slots[r.id] % PICK_COLORS.length]}` : null }));
       s.append(svgEl("text", { x: tx, y: ty, class: "m2-strip-name", "text-anchor": "middle" }, r.label));

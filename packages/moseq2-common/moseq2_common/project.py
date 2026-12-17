@@ -66,6 +66,7 @@ import os
 import socket
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -73,6 +74,7 @@ from typing import ClassVar
 
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import INLINE_UP_TO, LIST_INDENT, ExpectedError, StepRunning, in_sentence, with_list
+from moseq2_common.reading import forget
 from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = ["CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
@@ -80,7 +82,8 @@ __all__ = ["CONFIG_NAME", "ChoiceNeeded", "DecisionNeeded", "EarlierOutOfDate",
            "check_not_old", "earlier_out_of_date", "find_project", "going_ahead", "is_job_file",
            "old_project_message", "outdated_names", "outdated_notebook_message", "check_session_names",
            "exclude_note", "read_exclude", "read_groups", "session_key", "settings_files", "standalone_note",
-           "lock_holder", "step_lock", "StepStatus", "process_running", "started_from", "write_groups"]
+           "check_not_running", "lock_holder", "part_of", "step_lock", "where_started", "StepStatus",
+           "process_running", "started_from", "write_groups"]
 
 CONFIG_NAME = "config.yaml"
 
@@ -117,10 +120,10 @@ def _has_no_sections(config_file: Path) -> bool:
 
     A file that cannot be read is not judged here; reading its settings names the problem.
     """
-    from moseq2_common.options import SECTIONS, TOP_LEVEL_KEYS
+    from moseq2_common.options import SECTIONS, TOP_LEVEL_KEYS, read_config
 
     try:
-        data = read_yaml(config_file)
+        data = read_config(config_file)
     except Exception:  # noqa: BLE001 -- read_settings reports an unreadable file, with what to do
         return False
     return (isinstance(data, Mapping) and not any(name in data for name in SECTIONS)
@@ -284,12 +287,26 @@ def read_exclude(project: Project) -> list[str]:
     return [str(key) for key in exclude]
 
 
+#: How a left-out recording is taken back, by the front end the run was started from (``started_from``): one
+#: recording, then several (Claude's drafts, for John).
+_TAKE_BACK = {
+    "notebook": ("tick it in Setup's recording list, step 1, to take it back",
+                 "tick them in Setup's recording list, step 1, to take them back"),
+    "command line": ("take it back with `moseq2 setup --include {key}`",
+                     "take one back with `moseq2 setup --include RECORDING`"),
+}
+
+
 def exclude_note(keys: Iterable[str]) -> str:
-    """The line a step prints when it leaves out the sessions ``keys``, which ``exclude`` lists (Setup's recording
-    list)."""
+    """The line a step prints when it leaves out the recordings ``keys``, which ``exclude`` lists (left out in
+    Setup's recording list or Diagnostics, or with ``moseq2 setup --exclude``), saying how to take them back in the
+    words of the front end the run was started from: a notebook's Setup step, or ``moseq2 setup --include`` on the
+    command line and in a script."""
     keys = list(keys)
-    return with_list(f"Leaving out {in_sentence(keys, below='the {n} sessions listed below')}, unticked in Setup's "
-                     "recording list.", keys)
+    one, several = _TAKE_BACK.get(started_from(), _TAKE_BACK["command line"])
+    back = one.format(key=keys[0]) if len(keys) == 1 else several
+    return with_list(f"Leaving out {in_sentence(keys, below='the {n} recordings listed below')}, left out of the "
+                     f"project ({back}).", keys)
 
 
 def check_session_names(project: Project, sessions: Iterable[str] | None = None) -> list[str]:
@@ -324,6 +341,7 @@ def write_groups(project: Project, groups: Mapping[str, str], exclude: Iterable[
     if exclude is not None:
         data["exclude"] = [str(key) for key in exclude]
     write_config(data, str(project.config_file))
+    forget("config", os.path.abspath(project.config_file))
 
 
 def settings_files(project: Project) -> list[Path]:
@@ -435,6 +453,8 @@ class StepStatus:
     #: While a step it runs on is out of date or running, and the step can run: that step, so the step can go ahead
     #: anyway (``going_ahead``). None otherwise.
     earlier: OutOfDateEarlier | None = None
+    #: Whether the step has an output, up to date or not: a run now is a run again.
+    has_output: bool = False
 
 
 class DecisionNeeded(Exception):
@@ -535,7 +555,7 @@ def going_ahead(found: OutOfDateEarlier | None, even_if_out_of_date: bool | None
 LOCK_FOLDER = ".moseq2"
 
 #: Where a run was started, as ``step_lock``'s ``where`` gives it, in a message's words.
-_STARTED_WHERE = {"notebook": "in another notebook", "command line": "on the command line",
+_STARTED_WHERE = {"notebook": "in a notebook", "command line": "on the command line",
                   "script": "in a Python script", "cluster": "on the cluster"}
 
 #: Where a run was started, as a lock file records it, by the front end ``moseq2_common.records`` detects.
@@ -615,18 +635,61 @@ def lock_holder(project: Project, step: str) -> dict | None:
     return holder
 
 
+def where_started(holder: Mapping) -> str:
+    """Where the run a lock file names (``holder``) was started, in a message's words: "on the command line"."""
+    return _STARTED_WHERE.get(holder.get("where"), str(holder.get("where") or "elsewhere"))
+
+
+def _already_running(step: str, holder: Mapping, path: Path) -> StepRunning:
+    """The error that says the run ``holder`` names holds ``step``'s lock, ``path``: who, since when and where."""
+    started = where_started(holder)
+    fix = "wait for it to finish, or stop it where it was started."
+    if holder.get("host") != socket.gethostname():
+        fix += f" If that run is no longer going, delete {path} and start it again."
+    return StepRunning(
+        f"{_step_name(step)} is already running in this project: it was started "
+        f"{time_of_day(holder.get('started'), at=True)} {started} "
+        f"(process {holder.get('pid')} on {holder.get('host')}).",
+        fix=fix)
+
+
+def check_not_running(project: Project, step: str) -> None:
+    """Raise ``StepRunning``, as ``step_lock`` would, while a run holds ``step``'s lock in ``project``
+    (``lock_holder``): a step asks this before the work it does ahead of taking its lock, so a run refused for
+    another one's lock is refused at once. Nothing is written."""
+    holder = lock_holder(project, step)
+    if holder:
+        raise _already_running(step, holder, Path(project.folder) / LOCK_FOLDER / f"{step}.running")
+
+
+#: The step a block's runs are part of (``part_of``); None outside one.
+_PART_OF: ContextVar[str | None] = ContextVar("moseq2_part_of", default=None)
+
+
+@contextlib.contextmanager
+def part_of(step: str) -> Iterator[None]:
+    """A block whose step locks are taken as part of a run of ``step`` (``step_lock``): each lock file names it as
+    ``part_of``, so a reader tells Apply model computing the scores first from Scores and changepoints run on its
+    own."""
+    token = _PART_OF.set(step)
+    try:
+        yield
+    finally:
+        _PART_OF.reset(token)
+
+
 @contextlib.contextmanager
 def step_lock(project: Project, step: str, *, where: str | None = None) -> Iterator[None]:
     """Hold ``step``'s lock in ``project`` for the block: ``<project>/.moseq2/<step>.running``.
 
     The file is created only when it does not exist, and names this process, its host, when it started and
     ``where`` (``notebook``, ``command line``, ``script``, or ``cluster`` for a cluster job; by default the front
-    end the run was started from), and for a cluster job its SLURM job (``job``, from ``SLURM_JOB_ID``). When the
-    block ends it is removed if it still names this run: a lock taken over meanwhile, by a newer run that found this
-    one ended, is that run's. A lock held by a process still running, or on another computer, raises
-    ``StepRunning`` saying who holds it (W8), and for a holder on another computer, which may have ended there
-    without removing it, which file to delete then; one left by a process on this computer that has ended is taken
-    over.
+    end the run was started from), for a cluster job its SLURM job (``job``, from ``SLURM_JOB_ID``), and inside a
+    ``part_of`` block the step the run is part of (``part_of``). When the block ends it is removed if it still
+    names this run: a lock taken over meanwhile, by a newer run that found this one ended, is that run's. A lock
+    held by a process still running, or on another computer, raises ``StepRunning`` saying who holds it (W8), and
+    for a holder on another computer, which may have ended there without removing it, which file to delete then;
+    one left by a process on this computer that has ended is taken over.
     """
     folder = Path(project.folder) / LOCK_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -635,6 +698,8 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
             "started": datetime.now().astimezone().isoformat(timespec="seconds"), "where": where or started_from()}
     if mine["where"] == "cluster" and os.environ.get("SLURM_JOB_ID"):
         mine["job"] = os.environ["SLURM_JOB_ID"]
+    if _PART_OF.get() is not None:
+        mine["part_of"] = _PART_OF.get()
     for _ in range(3):
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -646,16 +711,7 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
                 with contextlib.suppress(FileNotFoundError):
                     path.unlink()
                 continue
-            name = _step_name(step)
-            started = _STARTED_WHERE.get(holder.get("where"), holder.get("where"))
-            fix = "wait for it to finish, or stop it where it was started."
-            if holder.get("host") != socket.gethostname():
-                fix += f" If that run is no longer going, delete {path} and start it again."
-            raise StepRunning(
-                f"{name} is already running in this project: it was started "
-                f"{time_of_day(holder.get('started'), at=True)} {started} "
-                f"(process {holder.get('pid')} on {holder.get('host')}).",
-                fix=fix) from None
+            raise _already_running(step, holder, path) from None
         with os.fdopen(handle, "w") as stream:
             json.dump(mine, stream)
         break

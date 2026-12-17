@@ -34,17 +34,17 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
+from typing import TYPE_CHECKING
 
-import networkx as nx
 import numpy as np
 import pandas as pd
-from networkx.algorithms.community import louvain_communities, modularity
-from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
-from scipy.spatial.distance import squareform
-from scipy.special import gammaln
-from sklearn.metrics import adjusted_rand_score, silhouette_samples
 
 from moseq2_common.report import checkpoint
+
+# networkx, scipy and scikit-learn are imported by the functions that use them, so that importing this module for
+# its settings (``moseq2_viz.syllable_results``, which every status reads) stays quick.
+if TYPE_CHECKING:
+    import networkx as nx
 
 __all__ = ["ALIGNMENT_OFFSETS", "ALIGNMENT_SAMPLE", "ALIGNMENT_SEED", "LOUVAIN_RESOLUTION", "START_SEED",
            "TAU_SENSITIVITY", "TRANSITION_SEED", "DirectionSimilarity", "GroupingInputs", "GroupingResult",
@@ -212,6 +212,8 @@ def lagged_design(x: np.ndarray, nlags: int, lag_order: str = "oldest_first") ->
 
 def ar_log_likelihoods(X: np.ndarray, U: np.ndarray, inputs: GroupingInputs, states: np.ndarray) -> np.ndarray:
     """Per-frame AR log-likelihood of X under each state: Gaussian, or multivariate t for robust models."""
+    from scipy.special import gammaln
+
     out = np.empty((X.shape[0], len(states)))
     d = inputs.npcs
     for i, k in enumerate(states):
@@ -289,6 +291,8 @@ def displacement_cosine(path_a: np.ndarray, path_b: np.ndarray, start: np.ndarra
 
 def knn_graph(S: np.ndarray, k: int) -> nx.Graph:
     """Each syllable linked to its k most similar others (union of the directed links), weight = similarity > 0."""
+    import networkx as nx
+
     n = len(S)
     G = nx.Graph()
     G.add_nodes_from(range(n))
@@ -306,6 +310,9 @@ def consensus_clusters(P: np.ndarray, tau: float) -> tuple[np.ndarray, np.ndarra
 
     Returns cluster IDs per syllable (singletons included) and the optimally ordered dendrogram leaf order.
     """
+    from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
+    from scipy.spatial.distance import squareform
+
     n = len(P)
     if n < 2:
         return np.ones(n, dtype=int), np.arange(n)
@@ -322,6 +329,9 @@ def consensus_clusters(P: np.ndarray, tau: float) -> tuple[np.ndarray, np.ndarra
 def linkage_tree(P: np.ndarray) -> np.ndarray:
     """The optimally ordered complete-linkage tree of 1 - co-assignment that ``consensus_clusters`` cuts, as
     scipy's linkage matrix (one row per merge: the two clusters merged, the distance between them, the size)."""
+    from scipy.cluster.hierarchy import linkage, optimal_leaf_ordering
+    from scipy.spatial.distance import squareform
+
     if len(P) < 2:
         return np.zeros((0, 4))
     D = 1.0 - P
@@ -556,6 +566,9 @@ def run_louvain_sweep(S: np.ndarray, k_values: list, seeds: int, resolution: flo
     pairs of runs). P[i, j] is the share of all runs in which i and j share a
     community. ``advance`` is called once each k is done.
     """
+    from networkx.algorithms.community import louvain_communities, modularity
+    from sklearn.metrics import adjusted_rand_score, silhouette_samples
+
     n = len(S)
     D = 1.0 - S
     np.fill_diagonal(D, 0.0)
@@ -747,6 +760,9 @@ def transition_communities(counts: np.ndarray, seed: int = TRANSITION_SEED,
     community : (n,) int, each syllable's community
     order : (n,) int, the syllables (row indices of ``counts``) in community order
     """
+    import networkx as nx
+    from networkx.algorithms.community import louvain_communities
+
     counts = np.asarray(counts, dtype=float)
     n = len(counts)
     if n == 0:

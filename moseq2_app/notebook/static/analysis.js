@@ -6,7 +6,8 @@
 // shows what it computed before and its button asks first whether to go ahead. State from Python: `status`,
 // `parts`, `run`, `lines`, `problem`, `views` (moseq2_viz.project.views), `controls`, `values`, `figures` and
 // `exportable`. The page sends `start`, `stop`, `go_ahead`, `cancel`, `export` and `view` (`key`, `value`: a view
-// setting chosen), and draws the views again as Python sends them back.
+// setting chosen), and draws the views again as Python sends them back; while the status shows a run of Analysis
+// going on elsewhere (`status.elsewhere`, the command line's), it sends `poll` every 3 seconds until that run ends.
 
 // Each group's colour, in the groups' order; the seventh group takes the first colour again with another marker,
 // and so on. The saved figures use the same (moseq2_viz.steps.GROUP_COLORS, moseq2_viz.analysis_figures.MARKERS).
@@ -195,8 +196,9 @@ function runs(labels) {
 }
 
 // A square heat map of `values` (rows and columns in `order`), `size` pixels a side, a square outlined along the
-// diagonal around each run in `outline` (`skip` is a run left without one), the syllables named along the left and
-// the top; `tip(i, j)` gives the tooltip of the cell under the pointer.
+// diagonal around each run in `outline` (`skip` is a run left without one), the syllables named along the left and,
+// further apart so that numbers side by side don't run together, along the top; `tip(i, j)` gives the tooltip of
+// the cell under the pointer.
 function heatMap({ values, order, top, size, outline, skip, label, tip, onTip, onLeave }) {
   const n = order.length;
   const pad = n > 30 ? 26 : 30;
@@ -213,10 +215,15 @@ function heatMap({ values, order, top, size, outline, skip, label, tip, onTip, o
       class: "m2-outline" });
   }
   const every = Math.max(1, Math.ceil(n / 24));
+  const wide = 7 * String(Math.max(0, ...order)).length + 8;  // a column's number and a gap, in pixels
+  const across = every * Math.ceil(wide / (every * cell));
   order.forEach((s, i) => {
-    if (i % every) return;
-    svgNode(svg, "text", { x: pad - 4, y: pad + (i + 0.5) * cell + 3.5, class: "m2-tick", "text-anchor": "end" }, String(s));
-    svgNode(svg, "text", { x: pad + (i + 0.5) * cell, y: pad - 6, class: "m2-tick", "text-anchor": "middle" }, String(s));
+    if (i % every === 0) {
+      svgNode(svg, "text", { x: pad - 4, y: pad + (i + 0.5) * cell + 3.5, class: "m2-tick", "text-anchor": "end" }, String(s));
+    }
+    if (i % across === 0) {
+      svgNode(svg, "text", { x: pad + (i + 0.5) * cell, y: pad - 6, class: "m2-tick", "text-anchor": "middle" }, String(s));
+    }
   });
   const hit = svgNode(svg, "rect", { x: pad, y: pad, width: size, height: size, class: "m2-hit" });
   hit.addEventListener("pointermove", (event) => {
@@ -603,7 +610,7 @@ function alikeCharts(a, v, tips) {
   }
   const cutY = y(1 - a.cut);
   svgNode(svg, "line", { x1: L, x2: W - R, y1: cutY, y2: cutY, class: "m2-cut" });
-  svgNode(svg, "text", { x: W - R, y: cutY - 5, class: "m2-tick", "text-anchor": "end", style: "fill: var(--m2-ink)" },
+  svgNode(svg, "text", { x: W - R, y: cutY - 5, class: "m2-tick m2-halo", "text-anchor": "end", style: "fill: var(--m2-ink)" },
     `Cut: together in at least ${Math.round(100 * a.cut)}% of runs`);
   const base = T + PH;
   const byName = Object.fromEntries(a.groups.map((g) => [g.name, g.syllables]));
@@ -840,7 +847,10 @@ function render({ model, el }) {
   paintHead();
   paintResults();
   paintFoot();
-  return () => root.remove();
+  const poll = setInterval(() => {
+    if ((model.get("status") || {}).elsewhere) model.send({ action: "poll" });
+  }, 3000);
+  return () => { clearInterval(poll); root.remove(); };
 }
 
 export default { render };

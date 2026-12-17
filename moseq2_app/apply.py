@@ -22,8 +22,11 @@ are saved there first.
 
 ``status`` is the step's status as its GUI shows it: waiting while there is no
 model, unable to label while the model can't label the project's recordings,
-the recordings to label, or up to date once the model labels every included
-recording. Labelling new recordings with a model from another project is ``moseq2
+running while recordings wait for labels and Scores and changepoints runs
+(computing the scores first for labelling, which its lock names as
+``part_of`` Apply model, or a run of that step on its own), the recordings to
+label, or up to date once the model labels every included recording.
+Labelling new recordings with a model from another project is ``moseq2
 standalone apply-model``, on files named.
 """
 
@@ -50,6 +53,10 @@ SCORES_STOPPED_COMMAND = "run `moseq2 scores-and-changepoints`, then `moseq2 app
 
 #: The step's status lines (Claude's drafts).
 WAITING = "Waiting for Fit model: this project has no model yet."
+SCORES_FIRST_RUNNING = ("Labelling new recordings: computing the PC scores and changepoints first, started "
+                        "{when}{where}.")
+SCORES_RUNNING = ("Waiting for Scores and changepoints, which is running now (started {when}{where}). New recordings "
+                  "can be labelled once it finishes.")
 CANT_LABEL = "Can't label new recordings. {problem}"
 TO_LABEL_ONE = "1 included recording has no labels from the model yet."
 TO_LABEL = "{n} included recordings have no labels from the model yet."
@@ -67,9 +74,11 @@ def _scores_first(project: Project) -> None:
     if step_status(project, "scores-and-changepoints").state == "current":
         return
     from moseq2_common import report
+    from moseq2_common.project import part_of
 
     report.current().status(SCORES_FIRST)
-    run = scores_and_changepoints(project, replace_existing=True, even_if_out_of_date=True)
+    with part_of("apply-model"):
+        run = scores_and_changepoints(project, replace_existing=True, even_if_out_of_date=True)
     if isinstance(run, PCARun):  # submitted: labelling waits for the job, which raises its problem if it fails
         ended = follow(project, SCORES_STEP)
         if ended is None or ended.state != "done":
@@ -105,10 +114,30 @@ def start(project: Project, *, settings: Mapping | None = None, reporter: Report
     return _label(project, settings, reporter, model.start_labelling)
 
 
+def _scores_running(project: Project) -> str | None:
+    """The status line while Scores and changepoints runs: holding its lock, for labelling (``SCORES_FIRST_RUNNING``)
+    or on its own, or as a cluster job queued or running (``SCORES_RUNNING``); None while it doesn't."""
+    from moseq2_common.project import lock_holder
+    from moseq2_common.up_to_date import running_where
+
+    holder = lock_holder(project, "scores-and-changepoints")
+    if holder is None:
+        from moseq2_pca.project import SCORES_STEP, pca_run
+
+        job = pca_run(project, SCORES_STEP)
+        if job is None or not job.live:
+            return None
+        holder = {"started": job.started, "where": "cluster"}
+    line = SCORES_FIRST_RUNNING if holder.get("part_of") == "apply-model" else SCORES_RUNNING
+    return line.format(when=time_of_day(holder.get("started")) or "earlier",
+                       where=running_where(holder))
+
+
 def status(project: Project) -> StepStatus:
     """The step's status as its GUI shows it (module docstring): ``blocked`` while there is no model or the model
-    can't label the project's recordings, ``none`` while some included recordings have no labels from it,
-    ``current`` once it labels them all. A fit or labelling running is the GUI's to say."""
+    can't label the project's recordings, ``running`` while some included recordings have no labels from it and
+    Scores and changepoints runs, ``none`` while some have none, ``current`` once it labels them all. A fit or
+    labelling running is the GUI's to say."""
     from moseq2_model import project as model
 
     labelled = model.labels_added(project)
@@ -123,6 +152,9 @@ def status(project: Project) -> StepStatus:
         return StepStatus("blocked", CANT_LABEL.format(problem=f"{error}{fix}"))
     waiting = model.recordings_to_label(project)
     if waiting:
+        running = _scores_running(project)
+        if running is not None:
+            return StepStatus("running", running)
         n = len(waiting)
         return StepStatus("none", TO_LABEL_ONE if n == 1 else TO_LABEL.format(n=n))
     fitted, added = labelled["fitted"], labelled["added"]

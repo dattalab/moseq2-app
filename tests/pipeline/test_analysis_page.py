@@ -218,3 +218,22 @@ def test_before_the_analysis_has_run_only_the_parts_show(tmp_path):
 
     assert "How to compare" not in found["titles"]
     assert "Analyze" in found["buttons"]
+
+
+def test_a_run_elsewhere_holds_the_button_and_is_asked_after_until_it_ends(tmp_path):
+    traits = _traits(_inputs())
+    traits["status"] = {"state": "running", "text": "Running: started 3:17 am on the command line.",
+                        "blocked": False, "elsewhere": True, "made": True}
+
+    found = _page(tmp_path, traits, """
+      const button = () => root.button("Compute again")[0];
+      const held = "disabled" in button().attrs;
+      intervals.forEach((f) => f());
+      const asked = model.sent.filter((m) => m.action === "poll").length;
+      model.set("status", { state: "current", text: "Up to date.", blocked: false, elsewhere: false, made: true });
+      intervals.forEach((f) => f());
+      console.log(JSON.stringify({ held, asked, after: model.sent.filter((m) => m.action === "poll").length,
+                                   free: !("disabled" in button().attrs) }));
+    """)
+
+    assert found == {"held": True, "asked": 1, "after": 1, "free": True}

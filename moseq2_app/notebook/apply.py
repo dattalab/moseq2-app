@@ -7,7 +7,9 @@ the project.
 Opening it reads the project and writes nothing. "Status" is
 ``moseq2_app.apply.status`` (waiting for Fit model, can't label and why, how
 many included recordings have no labels from the model yet, or up to date, when
-the button rests), or,
+the button rests; while Scores and changepoints runs, computing the scores
+first for labelling started elsewhere or on its own, that, with the button held
+and the page asking after it until it ends), or,
 while labelling is queued or running, how far it has got
 (``moseq2_model.project.fit_running_text``); while a fit runs, it waits for it.
 "New recordings" lists the included recordings the model labels nothing of yet,

@@ -89,7 +89,7 @@ from moseq2_common.project import OutOfDateEarlier, Project, StepStatus
 
 __all__ = ["DECLARED", "JOINED", "STEPS", "Input", "Judged", "Output", "OutputState", "Reason", "Setting", "Step",
            "Waits", "Walk", "earlier_out_of_date", "input_entry", "judge", "named", "one_walk", "reasons_text",
-           "shown_value", "step_status", "waiting_for_extractions", "walk_for"]
+           "running_line", "running_where", "shown_value", "step_status", "waiting_for_extractions", "walk_for"]
 
 #: Every step of the pipeline, in the notebook's order, keyed as its GUI and its lock name it, with the name its
 #: header gives it.
@@ -781,7 +781,7 @@ class Walk:
         text = declared.text(self.project, judged) if declared.text is not None else None
         if text is None:
             text = self.line(judged, declared)
-        return StepStatus(judged.state, text, judged.earlier)
+        return StepStatus(judged.state, text, judged.earlier, judged.has_output)
 
     def line(self, judged: Judged, declared: Step | None = None) -> str:
         """The judgement's status line for ``judged`` (module docstring)."""
@@ -790,9 +790,7 @@ class Walk:
             text = declared.running_text(judged.running) if declared.running_text is not None else None
             if text is not None:
                 return text
-            holder = judged.running if isinstance(judged.running, Mapping) else {}
-            return RUNNING.format(when=time_of_day(holder.get("started")) or "earlier",
-                                  where=_RUNNING_WHERE.get(holder.get("where"), ""))
+            return running_line(judged.running if isinstance(judged.running, Mapping) else {})
         if judged.state == "blocked":
             return judged.waiting
         if judged.line:
@@ -806,6 +804,18 @@ class Walk:
         else:
             line = declared.current(self.project, judged) if declared.current is not None else "Up to date."
         return _ending(" ".join([line, *texts[len(reasons):]]), lines)
+
+
+def running_where(holder: Mapping) -> str:
+    """Where the run whose lock ``holder`` holds (``moseq2_common.project.lock_holder``) was started, as a status
+    line says it after the time: " on the command line"; empty when the lock doesn't say."""
+    return _RUNNING_WHERE.get(holder.get("where"), "")
+
+
+def running_line(holder: Mapping) -> str:
+    """The status line of a step whose lock ``holder`` holds (``moseq2_common.project.lock_holder``): since when it
+    runs, and where it was started."""
+    return RUNNING.format(when=time_of_day(holder.get("started")) or "earlier", where=running_where(holder))
 
 
 def _once(reasons: Iterable[Reason]) -> tuple[Reason, ...]:

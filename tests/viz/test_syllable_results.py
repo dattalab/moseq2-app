@@ -427,6 +427,11 @@ def test_where_a_fit_stands_names_the_stage_of_the_results():
     assert model.fit_running_text(running) == ("Model fitted; rendering each syllable's crowd movie: 12 of 40, "
                                                "started 2:05 pm.")
     assert model.fit_running_text(fitting) == "Fitting: round 3 of 10, started 2:05 pm."
+    for where, said in (("command line", " on the command line"), ("script", " in a Python script")):
+        elsewhere = model.FitRun(state="running", where=where, started="2026-12-15T14:05:00-05:00", pid=1,
+                                 host="h", done=3, total=10)
+        assert model.fit_running_text(elsewhere) == f"Fitting: round 3 of 10, started 2:05 pm{said}."
+        assert model.started_elsewhere(elsewhere) == said.strip()
     assert model.where_it_ended(running) == "while rendering each syllable's crowd movie (12 of 40)"
     assert model.where_it_ended(fitting) == "at round 3 of 10"
     assert model.what_is_kept(running) == "the model is kept, with the syllables' results finished so far"
@@ -473,6 +478,23 @@ def test_angular_velocity_takes_each_turn_the_short_way_round():
     np.testing.assert_allclose(measures["angular_velocity_deg_s"][1:], np.rad2deg([0.1, 0.1]) * 30)
     np.testing.assert_allclose(measures["turning_speed_deg_s"][1:], np.rad2deg([0.1, 0.1]) * 30)
     assert np.isnan(measures["angular_velocity_deg_s"][0])
+
+
+def test_distance_from_the_arenas_center_is_in_mm_at_the_mouses_depth():
+    """The pixel distance from the centre of the arena's bounding box, times each frame's mm per pixel (the mouse's
+    width in mm over its width in pixels), so it doesn't depend on how high the camera hangs."""
+    from moseq2_viz import syllable_results
+
+    roi = np.zeros((10, 20), dtype=bool)
+    roi[2:8, 4:16] = True  # the box's corner is (4, 2) and its centre (9.5, 4.5)
+    scalars = {"centroid_x_px": np.array([5.5, 0.0, 1.0]), "centroid_y_px": np.array([2.5, 0.0, 1.0]),
+               "width_mm": np.array([20.0, 30.0, np.nan]), "width_px": np.array([10.0, 10.0, np.nan])}
+
+    measures = syllable_results._measures(scalars, 30.0, roi)
+
+    np.testing.assert_allclose(measures["distance_to_center_mm"][:2], [0.0, np.hypot(5.5, 2.5) * 3.0])
+    assert np.isnan(measures["distance_to_center_mm"][2])  # the mouse wasn't found
+    assert ("distance_to_center_mm", "Distance from the arena's center", "mm") in syllable_results.MEASURES
 
 
 def test_a_warning_names_every_syllable_it_is_about_once_with_a_long_list_last():

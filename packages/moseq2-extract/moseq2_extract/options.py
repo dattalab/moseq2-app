@@ -49,6 +49,9 @@ from moseq2_extract.recordings import DEFAULT_MAX_DEPTH, RECORDING_EXTENSIONS
 #: Whether the animals wear a cable, as Setup offers it (Claude's draft labels, for John).
 CABLES = ((False, "No cable"), (True, "Cable or implant"))
 
+#: What each camera a recording shows is called, as Setup and ``moseq2 show-status`` name it.
+CAMERA_NAMES = {"kinect": "Kinect v2", "azure": "Azure Kinect or Orbbec Femto", "realsense": "RealSense"}
+
 
 @dataclass(frozen=True, kw_only=True)
 class CableOptions(Options):

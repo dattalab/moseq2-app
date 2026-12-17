@@ -204,8 +204,8 @@ def test_unfinished_extractions_say_what_to_do(sessions):
     assert raised.value.message == (f"Diagnostics compares every included recording, and {KEYS[2]} and {KEYS[3]} "
                                     "haven't finished extracting.")
     assert raised.value.fix == ("wait for Extract to finish, or run it again for any that failed. To leave them out "
-                                "instead, untick them in Setup's recording list (the setup() cell). Then run this "
-                                "cell again.")
+                                "instead, untick them in Setup's recording list (step 1). Then run this cell "
+                                "again.")
     assert raised.value.command_line_fix == ("wait for `moseq2 extract` to finish, or run it again for any that "
                                              "failed. To leave them out instead, run `moseq2 setup --exclude "
                                              "RECORDING` for each. Then run `moseq2 check-extractions` again.")
@@ -218,8 +218,8 @@ def test_unfinished_extractions_say_what_to_do(sessions):
     assert raised.value.message == (f"Diagnostics compares every included recording, and {KEYS[2]} hasn't finished "
                                     "extracting.")
     assert raised.value.fix == ("wait for Extract to finish, or run it again if it failed. To leave the recording "
-                                "out instead, untick it in Setup's recording list (the setup() cell). Then run this "
-                                "cell again.")
+                                "out instead, untick it in Setup's recording list (step 1). Then run this cell "
+                                "again.")
 
 
 def test_with_nothing_extracted_w25_names_only_the_recordings_not_left_out(sessions):
@@ -397,6 +397,27 @@ def test_each_per_frame_measure_is_in_its_unit(tmp_path):
         frame_series(h5, "nose")
 
 
+def test_frames_where_the_mouse_was_lost_have_no_value(tmp_path):
+    """The extraction stores the area and height of a frame where it lost the mouse as 0: the timeline leaves those
+    frames out, as the typical range does, and only the time between frames keeps a value there."""
+    from moseq2_app.diagnostics import FOUND, frame_series, typical_range
+
+    h5 = _recording(tmp_path / "session", seconds=20)
+    found = np.ones(600, bool)
+    found[[10, 11, 300]] = False
+    with h5py.File(h5, "r+") as f:
+        f["scalars/area_mm"][[10, 11, 300]] = 0.0
+        f.create_dataset(FOUND, data=found)
+
+    area = frame_series(h5, "area_mm").values
+    assert np.isnan(area[[5, 10, 11, 300]]).all() and np.isfinite(np.delete(area, [5, 10, 11, 300])).all()
+    assert np.isnan(frame_series(h5, "velocity_2d_mm").values[[10, 11, 300]]).all()
+    assert np.isnan(frame_series(h5, "turning").values[[10, 11, 12, 300, 301]]).all()
+    assert np.isfinite(frame_series(h5, "frame_gap").values[[10, 11, 300]]).all()
+    low, _ = typical_range([h5], "area_mm")
+    assert low > 1000
+
+
 def test_the_typical_range_is_the_middle_90_percent_of_every_frame(tmp_path):
     from moseq2_app.diagnostics import typical_range
 
@@ -538,7 +559,7 @@ def comparisons(monkeypatch):
 
 
 def test_the_gui_shows_the_saved_result_while_it_is_up_to_date(sessions, in_folder, comparisons):
-    """Opening the GUI again, and saving its Leave out switches, which every open GUI then reads, show what the
+    """Opening the GUI again, which closes the one opened before, and saving its Leave out switches show what the
     last run saved: nothing is compared or written again while the extractions and the threshold are the ones
     it was made from."""
     from moseq2_app.notebook import diagnostics
@@ -551,6 +572,7 @@ def test_the_gui_shows_the_saved_result_while_it_is_up_to_date(sessions, in_fold
     assert len(comparisons) == 1
 
     again = diagnostics()
+    assert first.comm is None
     again._on_msg(again, {"action": "save", "left_out": [KEYS[0]]}, [])
 
     assert len(comparisons) == 1
@@ -558,7 +580,7 @@ def test_the_gui_shows_the_saved_result_while_it_is_up_to_date(sessions, in_fold
     assert again.problem == {} and first.problem == {}
     assert again.recordings == first.recordings
     assert [r["id"] for r in again.recordings if r["reasons"]] == [f.key for f in flagged(check(sessions)).values()]
-    assert again.left_out == first.left_out == [KEYS[0]]
+    assert again.left_out == [KEYS[0]]
     assert again._h5s == first._h5s and sorted(again._h5s) == KEYS
 
 
@@ -741,18 +763,30 @@ def test_clips_of_a_stretch_no_longer_wanted_are_abandoned():
 
 
 def test_unfinished_extractions_are_a_problem_panel(sessions, in_folder):
+    """The panel names the recordings by folder, as the rest of the notebook does; the command line names them by
+    path, which ``moseq2 setup --exclude`` takes."""
     from moseq2_app.notebook import diagnostics
+    from moseq2_common.options import save_settings
+    from moseq2_extract.options import ProjectOptions
 
-    session_h5(sessions, KEYS[3]).unlink()
+    for key in KEYS[1:]:
+        session_h5(sessions, key).unlink()
     in_folder(sessions.folder)
     widget = diagnostics()
 
     assert widget.problem["kind"] == "expected"
-    assert widget.problem["title"] == (f"Diagnostics compares every included recording, and {KEYS[3]} hasn't "
-                                       "finished extracting.")
-    assert "untick it in Setup's recording list (the setup() cell)" in widget.problem["fix"]
-    assert "items" not in widget.problem
+    assert widget.problem["title"] == ("Diagnostics compares every included recording, and the 3 listed below "
+                                       "haven't finished extracting.")
+    assert widget.problem["items"] == ["amphetamine_example_1", "saline_example_0", "saline_example_1"]
+    assert "untick them in Setup's recording list (step 1)" in widget.problem["fix"]
     assert widget.recordings == []
+
+    save_settings(sessions, ProjectOptions, {"exclude": KEYS[1:3]})
+    widget.refresh()
+    assert widget.problem["title"] == ("Diagnostics compares every included recording, and saline_example_1 "
+                                       "hasn't finished extracting.")
+    assert "untick it in Setup's recording list (step 1)" in widget.problem["fix"]
+    assert "items" not in widget.problem
 
 
 # ------------------------------------------------------------------ the command line

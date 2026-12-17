@@ -17,7 +17,11 @@ command's options): they are saved before the run, the step's settings into
 (``verbose``) applies to this run only. The step then runs on ``config.yaml``.
 A step holds its lock in the project while it runs (``step_lock``), so a second
 start, in another notebook or on the command line, is refused saying where the
-first started.
+first started, before it reads any extraction (``check_not_running``). An
+extraction a step can't read while Extract runs stops it saying to wait for
+Extract, not to extract the recording again (``EXTRACT_RUNNING``). A run that
+finishes says last what it made and what runs next (``trained_line``,
+``scores_line``).
 
 Where the step runs is its ``computing`` block. On this computer it runs in the
 process that called it, its dask workers there too. On a SLURM cluster the call
@@ -33,7 +37,7 @@ with where the job stands (a ``PCARun``). Where it went is recorded in
 time, its log ``_pca/<step>-job.log``), and the job (``run_job``) reports how
 far along it is into ``_pca/<step>-progress.json``, through a
 ``ProgressFileReporter``: one count of percent done (``PROGRESS_BAR``), into
-which ``PercentReporter`` turns the bars of the step's phases (``PHASES``), with
+which ``PercentReporter`` turns the bars of the step's phases (``phases``), with
 the times of its latest steps, from which a time left is estimated. Before
 Train PCA is submitted, its training data is compared with the memory the job
 asks for (``moseq2_pca.util.check_training_memory``). ``pca_run`` says where
@@ -104,7 +108,9 @@ while a step's job is queued or running, how far it has got
 the GUIs draw.
 
 The file layer is reached through its module (``steps.train_pca``), never by a
-name imported from it.
+name imported from it, and imported only by the work that runs it: it brings in
+dask, and the judgement of whether each step is up to date imports this module
+to read its declarations (``moseq2 show-status``, every GUI).
 """
 
 from __future__ import annotations
@@ -121,6 +127,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -135,27 +142,27 @@ from moseq2_common.errors import ExpectedError, StepRunning
 from moseq2_common.exports import Table, write_exports
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
     setting_fields, setting_named, unknown_names
-from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
-    lock_holder, settings_files, step_lock
+from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, check_not_running, earlier_out_of_date, \
+    going_ahead, lock_holder, settings_files, step_lock
 from moseq2_common.records import Record, read_record
 from moseq2_common.report import ProgressFileReporter, Reporter, checkpoint, read_progress, reporting
 from moseq2_common.slurm import SubmitError, cancel, job_command, job_settings_file, job_states, sbatch_command, \
     submit, terminate_as_interrupt
 from moseq2_common.up_to_date import Input, Judged, Output, Setting, Step, Walk, waiting_for_extractions
 from moseq2_common.yaml import dump_block_yaml, read_yaml, write_config
-from moseq2_pca import steps
 from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read_trained_settings
 from moseq2_pca.options import (PCA_JOB_CPUS, PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing,
                                 TrainPCAComputing, TrainPCAOptions)
-from moseq2_pca.pca.util import CHANGEPOINTS_BAR, SCORES_BAR, TRAINING_BAR
-from moseq2_pca.util import check_training_memory
+
+if TYPE_CHECKING:  # the file layer brings in dask (module docstring)
+    from moseq2_pca import steps
 
 __all__ = ["CHANGEPOINTS_EXAMPLE", "DECLARED_STEPS", "HOW_IT_RUNS", "JOB_FILE", "JOB_LOG", "JOB_NAMES", "PCA_FOLDER",
-           "PHASES", "PROGRESS_BAR", "PROGRESS_FILE", "PROJECT_COMPONENTS_ADVICE", "QUEUED", "RUNNING_TEXTS",
+           "PROGRESS_BAR", "PROGRESS_FILE", "PROJECT_COMPONENTS_ADVICE", "QUEUED", "RUNNING_TEXTS",
            "STALLED_AFTER", "SUBMITTED_FILE", "NoSessionsError", "PCARun", "PercentReporter", "ScoresResult",
            "changepoints_path", "check_trained_settings", "components_path", "follow", "job_path", "pca_run",
-           "pca_running_text", "recorded_paths", "run_job", "scores_and_changepoints", "scores_path",
-           "scores_results", "state_line", "stop", "train_pca",
+           "pca_running_text", "phases", "recorded_paths", "run_job", "scores_and_changepoints", "scores_line",
+           "scores_path", "scores_results", "state_line", "stop", "train_pca", "trained_line",
            "train_pca_results"]
 
 #: The folder in the project the PCA steps write to, and the files they write there.
@@ -235,6 +242,8 @@ def _start_record(step: str, opts, sessions: _Sessions, *files: str | None, proj
                   computing=None) -> Record:
     """The record of ``step``: its inputs ``project``'s ``config.yaml``, the ``files`` that are not None, then the
     extractions of ``sessions``, noting the sessions used, those left out, and where it ran."""
+    from moseq2_pca import steps
+
     record = records.start_record(
         step, opts, [*settings_files(project), *[f for f in files if f],
                      *steps.extraction_inputs(sessions.files)], project=project)
@@ -387,6 +396,9 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
     saved first. When ``_pca/pca.h5`` exists and ``overwrite_pca_train`` is off, ``replace_existing`` decides
     (None: raise ``OverwriteNeeded`` before anything is saved).
     """
+    from moseq2_pca import steps
+    from moseq2_pca.util import check_training_memory
+
     typed = dict(settings or {})
     _check_typed(typed, TRAIN_CLASSES, "Train PCA")
     with reporting(reporter):
@@ -394,9 +406,12 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
         opts = _resolve(project, TrainPCAOptions, typed)
         computing = _resolve(project, TrainPCAComputing, typed)
         _check_sessions(project)
-        # an extraction it can't train on stops it before it asks whether to go ahead
-        steps.check_extractions("train-pca", _sessions(project, quiet=True).files)
+        # a run going on stops it before it reads any extraction, and an extraction it can't train on before it
+        # asks whether to go ahead
         left = _check_not_running(project, TRAIN_STEP)
+        if left is None:
+            check_not_running(project, TRAIN_STEP)
+        _check_extractions(project, TRAIN_STEP, _sessions(project, quiet=True).files)
         if not going_ahead(earlier_out_of_date(project, TRAIN_STEP), even_if_out_of_date):
             return steps.TrainPCAResult(components_file=None)
         output = _output(project, COMPONENTS)
@@ -419,13 +434,16 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
 def _train(project: Project, opts: TrainPCAOptions, computing, sessions: _Sessions,
            output: Path) -> steps.TrainPCAResult:
     """Train PCA's work, here or in its job, once nothing stops it and its lock is held: the components of
-    ``sessions``, recorded as the project's, and their exports."""
+    ``sessions``, recorded as the project's, and their exports; then its closing line (``trained_line``)."""
+    from moseq2_pca import steps
+
     record = _start_record(TRAIN_STEP, opts, sessions, project=project, computing=computing)
     result = steps.train_pca(sessions.files, str(output), opts, computing=computing, record=record,
                              replace_existing=True)
     _record(project, "components", result.components_file)
     if result.components_file is not None:
         write_exports(project, TRAIN_STEP, train_pca_exports(project))
+        report.current().status(trained_line(project))
     return result
 
 
@@ -446,6 +464,8 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
     ``overwrite_pca_apply`` is off, ``replace_existing`` decides (None: raise ``OverwriteNeeded`` before anything
     is saved); kept, nothing is computed.
     """
+    from moseq2_pca import steps
+
     typed = dict(settings or {})
     _check_typed(typed, SCORES_CLASSES, "Scores and changepoints")
     with reporting(reporter):
@@ -454,10 +474,12 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
         changepoint_opts = _resolve(project, ChangepointsOptions, typed)
         computing = _resolve(project, ScoresComputing, typed)
         _check_sessions(project)
+        left = _check_not_running(project, SCORES_STEP)
+        if left is None:
+            check_not_running(project, SCORES_STEP)
         components = str(components_file or components_path(project))
         if components_file is not None:
             check_trained_settings(components, project)
-        left = _check_not_running(project, SCORES_STEP)
         if components_file is None and not going_ahead(earlier_out_of_date(project, SCORES_STEP),
                                                        even_if_out_of_date):
             return ScoresResult(scores_file=None, changepoints_file=None)
@@ -470,7 +492,7 @@ def scores_and_changepoints(project: Project, *, settings: Mapping | None = None
             with step_lock(project, SCORES_STEP):  # a run going on here or elsewhere stops it, as it stops a run
                 _save(project, SCORES_CLASSES, typed)
                 sessions = _sessions(project)
-                steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
+                _check_extractions(project, SCORES_STEP, sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
             return _submit(project, SCORES_STEP, [apply_opts, changepoint_opts], computing, sessions,
                            components=components)
         with step_lock(project, SCORES_STEP):
@@ -483,8 +505,10 @@ def _scores(project: Project, apply_opts: ApplyPCAOptions, changepoint_opts: Cha
             sessions: _Sessions, components: str, scores_output: Path) -> ScoresResult:
     """Scores and changepoints' work, here or in its job, once nothing stops it and its lock is held: the scores
     of ``sessions`` with ``components``, then their changepoints, each recorded as the project's, and their
-    exports."""
-    steps.check_extractions("apply-pca", sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
+    exports; then its closing line (``scores_line``)."""
+    from moseq2_pca import steps
+
+    _check_extractions(project, SCORES_STEP, sessions.files, (components, PROJECT_COMPONENTS_ADVICE))
     record = _start_record("apply-pca", apply_opts, sessions, components, project=project, computing=computing)
     scores = steps.apply_pca(sessions.files, components, str(scores_output), apply_opts, computing=computing,
                              record=record, replace_existing=True, components_advice=PROJECT_COMPONENTS_ADVICE)
@@ -501,7 +525,89 @@ def _scores(project: Project, apply_opts: ApplyPCAOptions, changepoint_opts: Cha
     if changepoints.changepoints_file is not None:
         _save_example(project, changepoints.changepoints_file)
         write_exports(project, SCORES_STEP, scores_exports(project))
+        report.current().status(scores_line(project))
     return ScoresResult(scores_file=scores.scores_file, changepoints_file=changepoints.changepoints_file)
+
+
+#: What a step says when an extraction it reads can't be read while Extract runs: wait for Extract, then run the
+#: step again, in the notebook's words and on the command line (Claude's drafts, for John).
+EXTRACT_RUNNING = "{title} reads every included recording's extraction, and Extract is still running ({since})."
+EXTRACT_RUNNING_FIX = "wait for it to finish, then press {button} again."
+EXTRACT_RUNNING_COMMAND = "wait for it to finish, then run `moseq2 {step}` again."
+
+
+def _extract_running(project: Project) -> str | None:
+    """Since when and where Extract runs in ``project``, as a message says it ("started 12:13 am on the command
+    line", or "on the cluster" for its jobs); None while it doesn't run, or isn't installed."""
+    from moseq2_common.up_to_date import running_where, step_status
+
+    holder = lock_holder(project, "extract")
+    if holder is not None:
+        return f"started {time_of_day(holder.get('started')) or 'earlier'}{running_where(holder)}"
+    try:
+        running = step_status(project, "extract").state == "running"
+    except ValueError:  # Extract is not installed here
+        return None
+    return "on the cluster" if running else None
+
+
+def _check_extractions(project: Project, step: str, extractions: Sequence[str], *files: tuple[str, str]) -> None:
+    """Stop ``step`` before its work when an extraction it reads, or one of ``files``, is unusable
+    (``steps.check_extractions``); while Extract runs, saying to wait for it rather than to extract again."""
+    from moseq2_pca import steps
+
+    try:
+        steps.check_extractions("train-pca" if step == TRAIN_STEP else "apply-pca", extractions, *files)
+    except ExpectedError:
+        since = _extract_running(project)
+        if since is None:
+            raise
+        words = _WORDS[step]
+        raise ExpectedError(EXTRACT_RUNNING.format(title=words.title, since=since),
+                            fix=EXTRACT_RUNNING_FIX.format(button=words.button),
+                            command_line_fix=EXTRACT_RUNNING_COMMAND.format(step=words.command)) from None
+
+
+#: What each step says last, and what runs next in the notebook and on the command line (Claude's drafts, for John).
+TRAINED = ("Trained PCA: the first {n} components capture {share}% of how the mouse's shape changes from frame to "
+           "frame. Saved them as {path}.")
+TRAINED_SHORT = ("Trained PCA: all {n} components capture {share}% of how the mouse's shape changes from frame to "
+                 "frame, short of 90%. Saved them as {path}.")
+SCORES_DONE = ("Computed the scores and changepoints: the mouse switches movement every {median:.2f} s at the "
+               "median, the syllable length Fit model aims for. Saved them as {scores} and {changepoints}.")
+_NEXT = {TRAIN_STEP: ("Next: Scores and changepoints (step 6), the cell below.",
+                     "Next: `moseq2 scores-and-changepoints`."),
+         SCORES_STEP: ("Next: Fit model (step 7), the cell below.", "Next: `moseq2 fit-model`.")}
+
+
+def _next(step: str) -> str:
+    """What runs after ``step``, in the words of the front end the run was started from."""
+    from moseq2_common.project import started_from
+
+    in_notebook, on_command_line = _NEXT[step]
+    return in_notebook if started_from() == "notebook" else on_command_line
+
+
+def trained_line(project: Project) -> str:
+    """What a run of Train PCA says last: how much the first components capture (as its GUI's "Results" says),
+    where they are, and what runs next."""
+    results = train_pca_results(project)
+    if not results:
+        return f"Trained PCA. Saved it as {components_path(project)}. {_next(TRAIN_STEP)}"
+    n, share = results["n_for_90"], round(100 * results["share_at_n"])
+    line = TRAINED if results["cumulative"][n - 1] >= 0.9 else TRAINED_SHORT
+    return f"{line.format(n=n, share=share, path=components_path(project))} {_next(TRAIN_STEP)}"
+
+
+def scores_line(project: Project) -> str:
+    """What a run of Scores and changepoints says last: the median time between changepoints, which Fit model aims
+    for (as its GUI's "Results" says), where the scores and changepoints are, and what runs next."""
+    results = scores_results(project)
+    scores, changepoints = scores_path(project), changepoints_path(project)
+    if "median" not in results:
+        return f"Computed the scores and changepoints. Saved them as {scores} and {changepoints}. {_next(SCORES_STEP)}"
+    return (f"{SCORES_DONE.format(median=results['median'], scores=scores, changepoints=changepoints)} "
+            f"{_next(SCORES_STEP)}")
 
 
 # ------------------------------------------------------------------------------- cluster jobs
@@ -519,8 +625,13 @@ JOB_NAMES = {"train-pca": "moseq2-train-pca", "scores-and-changepoints": "moseq2
 STALLED_AFTER = 600
 #: The one bar a PCA step's progress counts, in percent done (``PercentReporter``).
 PROGRESS_BAR = "Percent done"
-#: The bars of each step's phases, in order: the percent done moves through each in an equal share.
-PHASES = {"train-pca": (TRAINING_BAR,), "scores-and-changepoints": (SCORES_BAR, CHANGEPOINTS_BAR)}
+
+
+def phases(step: str) -> tuple[str, ...]:
+    """The bars of ``step``'s phases, in order: the percent done moves through each in an equal share."""
+    from moseq2_pca.pca.util import CHANGEPOINTS_BAR, SCORES_BAR, TRAINING_BAR
+
+    return {TRAIN_STEP: (TRAINING_BAR,), SCORES_STEP: (SCORES_BAR, CHANGEPOINTS_BAR)}[step]
 
 
 @dataclass(frozen=True)
@@ -830,13 +941,13 @@ class _PhaseBar:
 
 class PercentReporter:
     """The reporter a PCA step runs with where its progress is followed (its job's progress file, the notebook's
-    step): the bars of the step's phases (``PHASES``) also move one bar, ``PROGRESS_BAR``, of 100 steps, the
+    step): the bars of the step's phases (``phases``) also move one bar, ``PROGRESS_BAR``, of 100 steps, the
     percent done, each phase an equal share of it, never moving back; everything is passed on to ``reporter``.
     The percent bar begins with the first phase, before that phase's own bar, so a progress file's ``stage``
     names the phase. Used as a context manager, it ends the percent bar when the block ends."""
 
     def __init__(self, step: str, reporter: Reporter):
-        self._phases = PHASES[step]
+        self._phases = phases(step)
         self._reporter = reporter
         self._lock = threading.Lock()
         self._bar = None

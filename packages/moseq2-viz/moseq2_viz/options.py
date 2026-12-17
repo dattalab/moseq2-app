@@ -174,7 +174,7 @@ SYLLABLE_MEASURES = (
     ("area_mm2", "Area", "mm²"),
     ("length_mm", "Length", "mm"),
     ("width_mm", "Width", "mm"),
-    ("distance_to_center_px", "Distance from the arena's center", "pixels"),
+    ("distance_to_center_mm", "Distance from the arena's center", "mm"),
 )
 
 

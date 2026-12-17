@@ -127,14 +127,28 @@ def test_a_choice_among_more_than_two_lists_them_last():
 
 def test_the_sessions_left_out_are_listed_last():
     assert exclude_note(KEYS[:3]).splitlines() == [
-        "Leaving out the 3 sessions listed below, unticked in Setup's recording list.",
+        "Leaving out the 3 recordings listed below, left out of the project (take one back with "
+        "`moseq2 setup --include RECORDING`).",
         *(f"  {key}" for key in KEYS[:3]),
     ]
-    assert exclude_note(KEYS[:1]) == f"Leaving out {KEYS[0]}, unticked in Setup's recording list."
+    assert exclude_note(KEYS[:1]) == (f"Leaving out {KEYS[0]}, left out of the project (take it back with "
+                                      f"`moseq2 setup --include {KEYS[0]}`).")
     assert exclude_line(KEYS, given=True).splitlines() == [
         "Leaving out the 4 sessions listed below, given for this run, in place of config.yaml's exclude.",
         *(f"  {key}" for key in KEYS),
     ]
+
+
+def test_a_notebook_run_says_to_take_left_out_recordings_back_in_setup(monkeypatch):
+    """In a notebook, recordings are left out in Setup's list or in Diagnostics, and Setup's list takes them
+    back, so the note names it instead of the command."""
+    from moseq2_common import project
+
+    monkeypatch.setattr(project, "started_from", lambda: "notebook")
+    assert exclude_note(KEYS[:1]) == (f"Leaving out {KEYS[0]}, left out of the project (tick it in Setup's "
+                                      "recording list, step 1, to take it back).")
+    assert exclude_note(KEYS[:2]) == (f"Leaving out {KEYS[0]} and {KEYS[1]}, left out of the project (tick them in "
+                                      "Setup's recording list, step 1, to take them back).")
 
 
 def test_sessions_given_to_leave_out_that_are_not_sessions_here_and_the_sessions_are_two_lists():

@@ -143,8 +143,8 @@ def test_changing_groups_redoes_only_what_compares_groups(analyzed, tmp_path, mo
     analyze(project, even_if_out_of_date=True, reporter=reporter)
 
     assert ran == list(BY_GROUP)
-    changed = [line for line in reporter.statuses if "in a different group now" in line]
-    assert len(changed) == 1 and f"{moved} (amph then, saline now)" in changed[0], reporter.statuses
+    # the bundle's model gave the groups no transitions of their own, so the groups it was fitted in don't matter
+    assert not [line for line in reporter.statuses if "in a different group now" in line], reporter.statuses
     assert "Up to date, so not computed again: each recording's measures of each syllable." in reporter.statuses
     # the copy's records name the original's files; the original's are left as they were
     for group in ("amph", "saline"):

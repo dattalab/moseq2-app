@@ -21,7 +21,12 @@ node, apart from the notebook: closing the notebook or restarting its kernel
 leaves it running, and the page asks every few seconds (``poll``) where it
 stands (``moseq2_pca.project.pca_run``). A GUI opened while the step's job is
 queued or running follows it, wherever it was started; one opened after the job
-failed shows why in its problem panel, with the fix (W12 to W14).
+failed shows why in its problem panel, with the fix (W12 to W14). While a run
+on a computer that is not this GUI's holds the step (``moseq2 train-pca``, a
+script, another GUI), "Status" says since when and where it was started, the
+button is held, and the page asks after it every few seconds until it ends
+(``RunningStep.poll_elsewhere``); then every GUI open on the project reads it
+again.
 
 While it runs, "Status" says how far along it is in percent
 (``moseq2_pca.project.PROGRESS_BAR``), with a bar, when it started, and the time
@@ -238,8 +243,10 @@ class PCAStep(RunningStep):
 
     def poll(self) -> None:
         """Read where the job shown stands and show it; the page asks every few seconds while it shows one running.
-        When the job has ended, every GUI open on the project reads it again."""
+        When the job has ended, every GUI open on the project reads it again. While a run that is not this GUI's
+        holds the step, read the project again instead (``poll_elsewhere``)."""
         if not self._following():
+            self.poll_elsewhere()
             return
         from moseq2_pca import project as pca
 

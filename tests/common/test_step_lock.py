@@ -21,7 +21,7 @@ from datetime import datetime
 import pytest
 
 from moseq2_common.errors import StepRunning
-from moseq2_common.project import Project, step_lock
+from moseq2_common.project import Project, check_not_running, step_lock
 from extract_projects import small_project
 from reporting import CollectingReporter
 
@@ -173,3 +173,49 @@ def test_a_cluster_jobs_lock_names_its_job(tmp_path, monkeypatch):
         assert "job" not in json.loads(lock.read_text())
 
     assert not lock.exists()
+
+
+def test_a_run_in_a_notebook_is_named_as_one_whichever_front_end_is_refused(tmp_path):
+    """The notebook may be the only one open, so a refusal says the run was started "in a notebook"."""
+    project = Project.at(tmp_path)
+
+    with step_lock(project, "check-extractions", where="notebook"):
+        with pytest.raises(StepRunning) as refused:
+            with step_lock(project, "check-extractions", where="command line"):
+                pass
+
+    assert " in a notebook (process " in str(refused.value)
+
+
+def test_a_step_can_ask_whether_it_is_running_before_its_own_work(tmp_path):
+    """``check_not_running`` refuses as ``step_lock`` would, without taking the lock, so a step refuses at once
+    rather than after the work it does before taking it; with no run holding the lock it writes nothing."""
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "train-pca.running"
+
+    check_not_running(project, "train-pca")
+    assert not lock.exists()
+    with step_lock(project, "train-pca", where="command line"):
+        with pytest.raises(StepRunning) as asked:
+            check_not_running(project, "train-pca")
+        with pytest.raises(StepRunning) as refused:
+            with step_lock(project, "train-pca", where="notebook"):
+                pass
+    assert str(asked.value) == str(refused.value)
+    assert asked.value.fix == refused.value.fix
+    assert str(asked.value).startswith("Train PCA is already running in this project: it was started at ")
+    check_not_running(project, "train-pca")
+
+
+def test_a_lock_taken_as_part_of_another_step_names_that_step(tmp_path):
+    """Apply model computes the scores first under Scores and changepoints' lock, which names it as ``part_of``,
+    so its status tells that run from Scores and changepoints run on its own."""
+    from moseq2_common.project import lock_holder, part_of
+
+    project = Project.at(tmp_path)
+
+    with part_of("apply-model"):
+        with step_lock(project, "scores-and-changepoints"):
+            assert lock_holder(project, "scores-and-changepoints")["part_of"] == "apply-model"
+    with step_lock(project, "scores-and-changepoints"):
+        assert "part_of" not in lock_holder(project, "scores-and-changepoints")

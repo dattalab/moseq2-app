@@ -36,6 +36,13 @@ Above the rows, a run going on shows when the page last heard how it stands
 on, on this computer as on the cluster. Beside each recording's bar, its length
 reads "Recording length: 20 min", so it is not taken for a time left.
 
+While a run of Extract that is not this GUI's holds the step (on the command
+line, in a script, or in another GUI), the status says since when and where it
+was started (``status``, marked ``elsewhere``), its recordings to extract are in
+progress in the list (``moseq2_extract.project.plan``), the button is held, and
+the page asks after it every few seconds until it ends, when every GUI open on
+the project reads it again.
+
 Each setting shown is declared once, with its control, in the options classes
 (``moseq2_extract.options``): the computing block's ``cluster_type``, ``cores``,
 ``partition``, ``memory`` and ``wall_time``. Each recording is named by its
@@ -55,7 +62,8 @@ from moseq2_common import capture
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import available_cores
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
-from moseq2_common.project import Project
+from moseq2_common.project import Project, lock_holder
+from moseq2_common.up_to_date import running_line
 
 __all__ = ["ExtractWidget", "extract"]
 
@@ -200,6 +208,11 @@ class ExtractWidget(RunningStep):
         from moseq2_app import preview
 
         self.facts = project_facts(preview.project_facts(self.project))
+        holder = lock_holder(self.project, "extract")
+        with self._lock:
+            mine = self.run.get("state") == "running"
+            self.status = {"state": "running", "text": running_line(holder), "blocked": False} \
+                if holder and not mine else {}
         self._pick_up(planned)
 
     def _pick_up(self, planned) -> None:
@@ -241,7 +254,10 @@ class ExtractWidget(RunningStep):
     def poll(self) -> None:
         """Read where the cluster jobs of the run shown stand, and update their rows; the page asks every few
         seconds while it shows a run going on. A run on this computer reports its rows itself, as do jobs being
-        submitted, so for those the poll only notes that the page heard from the run (``checked``)."""
+        submitted, so for those the poll only notes that the page heard from the run (``checked``). While another
+        run holds the step (``status["elsewhere"]``), the poll reads the project again (``poll_elsewhere``)."""
+        if self.poll_elsewhere():
+            return
         if not self._cluster_running() or not self._finished.is_set():
             self._checked()
             return
