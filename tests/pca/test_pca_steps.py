@@ -73,12 +73,13 @@ def _project(folder):
 def called(monkeypatch):
     """Each project step replaced by a recorder of what it was given."""
     import moseq2_pca.project as project_steps
+    from moseq2_pca import steps
 
     calls = {"train_pca": [], "scores_and_changepoints": []}
 
     def train_pca(project, **kwargs):
         calls["train_pca"].append(kwargs)
-        return project_steps.steps.TrainPCAResult(components_file=None)
+        return steps.TrainPCAResult(components_file=None)
 
     def scores_and_changepoints(project, **kwargs):
         calls["scores_and_changepoints"].append(kwargs)
