@@ -9,19 +9,21 @@ target frame ``t``:
   (``model_contract.CABLE_FRAME_OFFSETS``), each clamped to the recording's first and last frame
   (``window_indices``).
 - **Window.** 128 grid pixels square with its top left corner at ``(round(u) - 64, round(v) - 64)``,
-  where ``(u, v)`` is the tracked centre on the grid at frame ``t`` (``window_origin``). All five
-  frames are cut at frame ``t``'s window. Eleven channels (``pack_window``): the five height
-  channels, the five validity channels and the wall channel (``ArenaGrid.wall_channel``). Where the
-  window reaches past the grid, the height and validity channels are 0 and the wall channel is
-  ``CABLE_WALL_PAD`` (-0.5), as in training.
-- **Outputs.** ``sigmoid(y0)``, the body probability; cable where ``sigmoid(y1) >= 0.45``; and the
-  height prior ``max(y2, 0) * 50`` mm, with each logit clipped to ``[-20, 20]`` before the sigmoid.
+  where ``(u, v)`` is the window's centre on the grid, which the tracker chooses (``track``)
+  (``window_origin``). All five frames are cut at frame ``t``'s window. Eleven channels
+  (``pack_window``): the five height channels, the five validity channels and the wall channel
+  (``ArenaGrid.wall_channel``). Where the window reaches past the grid, the height and validity
+  channels are 0 and the wall channel is ``CABLE_WALL_PAD`` (-0.5), as in training.
+- **Outputs.** The body logits ``y0``, which selection thresholds and turns into probabilities on the
+  chosen blob only (``select.select_component``); cable where ``y1`` reaches the logit of 0.45, which
+  is where ``sigmoid(y1) >= 0.45``; and the height prior ``max(y2, 0) * 50`` mm, computed the first
+  time it is read (``Refined.height_prior_mm``).
 
-``CableRefiner`` runs the model in batches of ``BATCH_SIZE`` windows and fills a short final batch
-with zero windows. onnxruntime's results for a window depend on the size of the batch it runs in (by
-up to 5e-6 at four threads) but not on which other windows share the batch, so a fixed batch size
-makes every frame's result the same however the frames are grouped: a clip of a recording and the
-whole recording agree.
+``CableRefiner`` runs the model on batches of ``BATCH_SIZE`` windows and fills a short batch with
+zero windows. onnxruntime's result for a window may depend on the size of the batch it runs in on
+some processors, though not on which other windows share the batch, so a fixed batch size makes every
+frame's result the same however the frames are grouped, and running a batch again after some of its
+windows were packed again leaves the others' results as they were.
 
 ``CableGrid`` holds the per-recording grids the window is cut from: the wall channel, the pixels an
 animal may occupy (the arena on the grid, dilated by one pixel) and the static objects on the grid.
@@ -32,6 +34,7 @@ recording the startup probe measured at rat scale.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -41,6 +44,7 @@ from moseq2_common.errors import ExpectedError
 
 from moseq2_extract.depth import model_contract as mc
 from moseq2_extract.depth import models
+from moseq2_extract.depth.cable.select import logit
 from moseq2_extract.depth.types import ArenaGrid, Probe, Stage1
 
 __all__ = ["BATCH_SIZE", "WINDOW", "CableGrid", "CableRefiner", "CableTrackScaleError", "GridFrame", "Refined",
@@ -51,10 +55,12 @@ BATCH_SIZE = 8
 #: The window's side, in grid pixels.
 WINDOW = mc.CABLE_WINDOW
 _HALF = WINDOW // 2
-_LOGIT_CLIP = 20.0
 #: Millimetres per unit of the segmenter's height channel (``1 / HEIGHT_CHANNEL_GAIN``).
 _HEIGHT_CHANNEL_MM = 50.0
+#: A pixel is cable where its cable logit reaches this.
+_CABLE_LOGIT = logit(mc.CABLE_PROBABILITY)
 _DILATE_3 = np.ones((3, 3), dtype=np.uint8)
+_EMPTY = np.empty((0,), dtype=np.int32)
 
 
 class CableTrackScaleError(ExpectedError):
@@ -101,41 +107,54 @@ def cable_grid(stage1: Stage1, grid: ArenaGrid) -> CableGrid:
 
 @dataclass
 class GridFrame:
-    """One frame's segmenter channels on the full arena grid, as the cable model reads them.
+    """One frame's segmenter channels on the arena grid, as the cable model reads them.
 
     ``height``: float16 ``(G, G)``, the segmenter's height channel (height in mm times 0.02).
-    ``valid``: bool ``(G, G)``, the validity channel. ``centre``: the tracked centre ``(u, v)`` on the grid.
+    ``valid``: bool ``(G, G)``, the validity channel. ``centre``: the frame's centre ``(u, v)`` on the
+    grid (``track``). ``local``: the channels cover only the square around ``centre`` that
+    ``segment.pack_grid_region`` packs, and are 0 elsewhere; otherwise they cover the whole arena.
+    ``exterior``: ``(ys, xs)``, the pixels the 3D arena test accepted in the image window the channels
+    were packed from.
     """
 
     index: int
     height: np.ndarray
     valid: np.ndarray
     centre: tuple[float, float]
+    local: bool = False
+    exterior: tuple[np.ndarray, np.ndarray] = (_EMPTY, _EMPTY)
 
     @classmethod
-    def from_channels(cls, index: int, height: np.ndarray, valid: np.ndarray,
-                      centre: tuple[float, float]) -> GridFrame:
+    def from_channels(cls, index: int, height: np.ndarray, valid: np.ndarray, centre: tuple[float, float], *,
+                      local: bool = False, exterior: tuple[np.ndarray, np.ndarray] = (_EMPTY, _EMPTY)) -> GridFrame:
         """A frame from the segmenter's float32 height and validity channels (copied)."""
         return cls(index=int(index), height=np.asarray(height).astype(np.float16),
-                   valid=np.asarray(valid) > 0.5, centre=(float(centre[0]), float(centre[1])))
+                   valid=np.asarray(valid) > 0.5, centre=(float(centre[0]), float(centre[1])), local=bool(local),
+                   exterior=exterior)
 
 
 @dataclass
 class Refined:
     """One frame's cable model output over its window.
 
-    ``origin``: the window's top left corner ``(u0, v0)`` on the grid. ``body_probability``: float32.
-    ``cable``: bool. ``height_prior_mm``: float32. ``height_mm`` and ``valid``: the frame's own height
+    ``origin``: the window's top left corner ``(u0, v0)`` on the grid. ``body_logits``: float32, the
+    body channel's logits. ``cable``: bool. ``prior_logits``: float32, the height channel's output,
+    which ``height_prior_mm`` turns into millimetres. ``height_mm`` and ``valid``: the frame's own height
     channel times 50 (float32) and validity channel over the window, which selection and the crop read.
     """
 
     index: int
     origin: tuple[int, int]
-    body_probability: np.ndarray
+    body_logits: np.ndarray
     cable: np.ndarray
-    height_prior_mm: np.ndarray
+    prior_logits: np.ndarray
     height_mm: np.ndarray
     valid: np.ndarray
+
+    @functools.cached_property
+    def height_prior_mm(self) -> np.ndarray:
+        """float32: the height prior, ``max(y2, 0) * 50`` mm, computed the first time it is read."""
+        return np.maximum(self.prior_logits, np.float32(0.0)) * np.float32(mc.CABLE_HEIGHT_PRIOR_SCALE_MM)
 
 
 def window_origin(centre: tuple[float, float]) -> tuple[int, int]:
@@ -182,15 +201,14 @@ def pack_window(frames: Sequence[GridFrame], wall: np.ndarray, origin: tuple[int
     return out
 
 
-def _sigmoid(logits: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-np.clip(logits, -_LOGIT_CLIP, _LOGIT_CLIP)))
-
-
 class CableRefiner:
     """The cable model, run on batches of windows (module docstring).
 
     ``threads`` is onnxruntime's thread count. ``session`` is a loaded network to use instead of
     ``models.session("cable_refiner", threads)``, which downloads the model the first time.
+
+    ``pack`` fills a slot of the batch, ``run`` runs the model on the batch and ``output`` reads one
+    slot's result from the last run; ``refine`` does all three for a list of frames.
     """
 
     def __init__(self, grids: CableGrid, threads: int = 1, session=None):
@@ -198,34 +216,43 @@ class CableRefiner:
         self.session = session if session is not None else models.session("cable_refiner", threads)
         self._input = self.session.get_inputs()[0].name
         self._x = np.zeros((BATCH_SIZE, mc.CABLE_CHANNELS, WINDOW, WINDOW), dtype=np.float32)
+        self._y: np.ndarray | None = None
+
+    def pack(self, slot: int, index: int, centre: tuple[float, float], frames: Mapping[int, GridFrame],
+             last: int) -> tuple[int, int]:
+        """Pack frame ``index``'s window, centred on the grid point ``centre``, into batch slot ``slot``;
+        returns the window's origin. ``frames`` holds every frame the window reads (``window_indices``);
+        ``last`` is the recording's last frame index."""
+        origin = window_origin(centre)
+        pack_window([frames[i] for i in window_indices(index, last)], self.grids.grid.wall_channel, origin,
+                    out=self._x[slot])
+        return origin
+
+    def run(self, n: int) -> None:
+        """Run the model on the batch, whose first ``n`` slots hold windows; the others are zeroed first."""
+        self._x[n:] = 0.0
+        self._y = self.session.run(None, {self._input: self._x})[0]
+
+    def output(self, slot: int, index: int, origin: tuple[int, int]) -> Refined:
+        """Frame ``index``'s result in batch slot ``slot`` from the last run, its window at ``origin``."""
+        n = len(mc.CABLE_FRAME_OFFSETS)
+        centre = n // 2
+        x, y = self._x, self._y
+        return Refined(index=int(index), origin=origin, body_logits=y[slot, 0], cable=y[slot, 1] >= _CABLE_LOGIT,
+                       prior_logits=y[slot, 2], height_mm=x[slot, centre] * np.float32(_HEIGHT_CHANNEL_MM),
+                       valid=x[slot, n + centre] > 0.5)
 
     def refine(self, targets: Sequence[int], frames: Mapping[int, GridFrame], last: int) -> list[Refined]:
-        """The model's output for each frame in ``targets``, in order.
+        """The model's output for each frame in ``targets``, in order, each window centred on the frame's
+        own centre.
 
         ``frames`` maps a frame index to its ``GridFrame`` and holds every frame the targets' windows
         read (``window_indices``); ``last`` is the recording's last frame index.
         """
-        n = len(mc.CABLE_FRAME_OFFSETS)
-        centre = n // 2
-        wall = self.grids.grid.wall_channel
         results: list[Refined] = []
         for start in range(0, len(targets), BATCH_SIZE):
             chunk = targets[start:start + BATCH_SIZE]
-            x = self._x
-            origins = []
-            for b, index in enumerate(chunk):
-                origin = window_origin(frames[index].centre)
-                origins.append(origin)
-                pack_window([frames[i] for i in window_indices(index, last)], wall, origin, out=x[b])
-            k = len(chunk)
-            x[k:] = 0.0
-            y = self.session.run(None, {self._input: x})[0]
-            body = _sigmoid(y[:k, 0])
-            cable = _sigmoid(y[:k, 1]) >= mc.CABLE_PROBABILITY
-            prior = np.maximum(y[:k, 2], 0.0) * mc.CABLE_HEIGHT_PRIOR_SCALE_MM
-            for b, index in enumerate(chunk):
-                results.append(Refined(
-                    index=int(index), origin=origins[b], body_probability=body[b], cable=cable[b],
-                    height_prior_mm=prior[b], height_mm=x[b, centre] * _HEIGHT_CHANNEL_MM,
-                    valid=x[b, n + centre] > 0.5))
+            origins = [self.pack(b, index, frames[index].centre, frames, last) for b, index in enumerate(chunk)]
+            self.run(len(chunk))
+            results.extend(self.output(b, index, origins[b]) for b, index in enumerate(chunk))
         return results

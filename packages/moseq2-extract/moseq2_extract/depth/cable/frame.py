@@ -13,19 +13,24 @@ pixels has no animal (``CabledFrame.found`` False). Otherwise:
    ``max(floor - min(height, HEIGHT_CAP_MM), 200)`` mm, which sets the image pixel's size there.
    Length and width are the silhouette's, in grid pixels times ``ArenaGrid.effective_mm_per_px`` times
    ``depth / floor depth``.
-3. **The patch.** A square of the image around the centroid, ``ceil(span / pixel * 0.80) + 12``
-   pixels from it, with ``span = max(crop side in mm, 3.2 * max(L_med, 45))``. The body mask
-   (bilinear, at least half covered), the cable mask (nearest) and the height prior (bilinear) are
-   brought from the window to the patch. Pixels outside the arena the 3D arena test accepts
-   (``roi3d.exterior_pixels``) are measured from the floor plane; the body loses the ones it rejects.
+3. **The patch.** The square of the image from ``floor(x) - r`` to ``ceil(x) + r`` around the
+   centroid ``(x, y)``, with ``r = ceil(0.72 * crop side in mm / pixel) + 4`` and the pixel the
+   smaller of its two sides at the animal's depth (at least 0.25 mm): the crop's corners lie
+   ``0.71`` crop sides from its centre, so the patch holds every pixel the crop reads. The body mask
+   (bilinear, at least half covered) and the cable mask (nearest) are brought from the window to the
+   patch. Pixels outside the arena the 3D arena test accepted (``roi3d.exterior_pixels``, as the
+   frame's packing ran it, or over the patch) are measured from the floor plane; the body loses the
+   ones it rejects.
 4. **Heights over the patch.** ``h = (background + drift) - depth`` where the depth and the
    background are both valid, clipped to ``[0, HEIGHT_CAP_MM]``, and 0 elsewhere. A body pixel is
    *covered* when it is cable or has no valid depth. The crop's two height images: ``heights``, the
-   body's ``h``; and ``prior_heights``, the body's ``h`` with covered pixels taking the height prior.
+   body's ``h``; and ``prior_heights``, the body's ``h`` with covered pixels taking the height prior,
+   brought from the window to the patch (bilinear) whenever any body pixel is covered, whether by the
+   cable or by a hole in the depth.
 5. **The crop.** ``crop_size_px`` pixels of ``pixel_size_mm`` at the animal's depth, centred on the
-   centroid and rotated to the axis (``heading.flip.crop_matrix``): heights and body mask bilinear
-   (the mask at least half covered), the masks below nearest-neighbour, and the heights zeroed off
-   the body.
+   centroid and rotated to the axis (``heading.flip.crop_matrix``): the two height images and the
+   body mask in one bilinear warp (the mask at least half covered), the masks below in one
+   nearest-neighbour warp of their flag bits, and the heights zeroed off the body.
    ``flags`` packs the crop's masks: ``FLAG_BODY``, ``FLAG_CABLE`` (covered, on the body), ``FLAG_SEED``
    (the cable model's cable, on the body), ``FLAG_EXTERIOR`` (the cable model's cable anywhere).
 6. **What the repair's fit reads.** ``body_px`` and ``cable_px``, the crop's body and covered pixels;
@@ -67,11 +72,10 @@ FLAG_EXTERIOR = np.uint8(8)
 MIN_CABLE_BLOB_PX = 6
 _MIN_DEPTH_MM = 200.0
 _FLOOR_FALLBACK_MM = 200.0
-_SPAN_LENGTHS = 3.2
-_SPAN_MIN_LENGTH_MM = 45.0
-_PATCH_FACTOR = 0.80
-_PATCH_PAD_PX = 12
-_MIN_PIXEL_MM = 0.4
+#: The patch reaches this many crop sides from the centroid, plus ``_PATCH_PAD_PX`` pixels.
+_PATCH_REACH = 0.72
+_PATCH_PAD_PX = 4
+_MIN_PIXEL_MM = 0.25
 _MIN_CLEAN_PX = 10
 _LINEAR = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
 _NEAREST = cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP
@@ -159,11 +163,12 @@ def decode_flags(flags: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
 
 
 def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_mm: float, stage1: Stage1,
-                 grid: ArenaGrid, probe: Probe) -> CabledFrame:
+                 grid: ArenaGrid, probe: Probe, exterior: tuple[np.ndarray, np.ndarray] | None = None) -> CabledFrame:
     """One frame's ``CabledFrame`` (module docstring).
 
     ``raw``: the uint16 depth frame. ``drift_mm``: the floor drift. ``probe``: the recording's probe, for
-    its median length and the output crop's size and pixel.
+    the output crop's size and pixel. ``exterior``: ``(ys, xs)``, the image pixels the 3D arena test
+    accepted when the frame was packed, or None to run the test over the patch.
     """
     mask = selection.mask
     if int(np.count_nonzero(mask)) < MIN_BODY_PX:
@@ -195,22 +200,23 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
 
     size = int(probe.crop_size_px)
     pixel_mm = float(probe.pixel_size_mm)
-    span = max(size * pixel_mm, _SPAN_LENGTHS * max(float(probe.length_mm), _SPAN_MIN_LENGTH_MM))
-    reach = int(math.ceil(span / max(min(sx, sy), _MIN_PIXEL_MM) * _PATCH_FACTOR)) + _PATCH_PAD_PX
-    px0, px1 = max(0, icx - reach), min(width, icx + reach + 1)
-    py0, py1 = max(0, icy - reach), min(height, icy + reach + 1)
+    reach = int(math.ceil(_PATCH_REACH * size * pixel_mm / max(min(sx, sy), _MIN_PIXEL_MM))) + _PATCH_PAD_PX
+    px0, px1 = max(0, math.floor(cx) - reach), min(width, math.ceil(cx) + reach)
+    py0, py1 = max(0, math.floor(cy) - reach), min(height, math.ceil(cy) + reach)
     patch = (px1 - px0, py1 - py0)
 
     to_patch = _window_to_image(grid, refined.origin, px0, py0)
     body_p = grid_mask_to_window(mask, refined.origin, grid, (py0, px0, py1, px1))
-    cable_p = cv2.warpAffine(cable.astype(np.uint8) * 255, to_patch, patch, flags=cv2.INTER_NEAREST) >= 128
-    prior_p = cv2.warpAffine(prior.astype(np.float32), to_patch, patch, flags=cv2.INTER_LINEAR)
+    if np.any(cable):
+        cable_p = cv2.warpAffine(cable.astype(np.uint8) * 255, to_patch, patch, flags=cv2.INTER_NEAREST) >= 128
+    else:
+        cable_p = np.zeros((patch[1], patch[0]), dtype=bool)
 
     depth = raw[py0:py1, px0:px1]
     background = stage1.height_background_mm[py0:py1, px0:px1]
     usable = stage1.height_background_valid[py0:py1, px0:px1]
     outside = ~arena.mask[py0:py1, px0:px1]
-    ey, ex = exterior_pixels(raw, drift_mm, stage1.roi3d, py0, px0, py1, px1)
+    ey, ex = exterior if exterior is not None else exterior_pixels(raw, drift_mm, stage1.roi3d, py0, px0, py1, px1)
     accepted = np.zeros(depth.shape, dtype=bool)
     if ex.size > 0:
         inside = (ey >= py0) & (ey < py1) & (ex >= px0) & (ex < px1)
@@ -230,20 +236,24 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
     covered = (cable_p | ~valid) & body_p
     seed = cable_p & body_p
     measured = np.where(body_p, h, 0.0).astype(np.float32)
-    with_prior = np.where(body_p, np.where(covered, prior_p, h), 0.0).astype(np.float32)
+    if np.any(covered):
+        prior_p = cv2.warpAffine(prior.astype(np.float32), to_patch, patch, flags=cv2.INTER_LINEAR)
+        with_prior = np.where(body_p, np.where(covered, prior_p, h), 0.0).astype(np.float32)
+    else:
+        with_prior = measured
 
     to_crop = crop_matrix(cx - px0, cy - py0, axis, z_mouse, intrinsics, size, pixel_mm)
     out = (size, size)
-
-    def warp(image: np.ndarray, flags: int) -> np.ndarray:
-        return cv2.warpAffine(image, to_crop, out, flags=flags, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-
-    c_heights = warp(measured, _LINEAR)
-    c_prior = warp(with_prior, _LINEAR)
-    c_body = warp(body_p.astype(np.float32), _LINEAR) >= 0.5
-    c_cable = (warp(covered.astype(np.float32), _NEAREST) >= 0.5) & c_body
-    c_seed = (warp(seed.astype(np.float32), _NEAREST) >= 0.5) & c_body
-    c_exterior = warp(cable_p.astype(np.float32), _NEAREST) >= 0.5
+    linear = cv2.warpAffine(np.dstack((measured, with_prior, body_p.astype(np.float32))), to_crop, out,
+                            flags=_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    bits = (covered.astype(np.uint8) * FLAG_CABLE) | (seed.astype(np.uint8) * FLAG_SEED) \
+        | (cable_p.astype(np.uint8) * FLAG_EXTERIOR)
+    nearest = cv2.warpAffine(bits, to_crop, out, flags=_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    c_heights, c_prior = linear[:, :, 0], linear[:, :, 1]
+    c_body = linear[:, :, 2] >= 0.5
+    c_cable = ((nearest & FLAG_CABLE) > 0) & c_body
+    c_seed = ((nearest & FLAG_SEED) > 0) & c_body
+    c_exterior = (nearest & FLAG_EXTERIOR) > 0
     c_heights = np.where(c_body, c_heights, 0.0).astype(np.float32)
     c_prior = np.where(c_body, c_prior, 0.0).astype(np.float32)
     flags = ((c_body.astype(np.uint8) * FLAG_BODY) | (c_cable.astype(np.uint8) * FLAG_CABLE)
