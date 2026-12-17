@@ -26,6 +26,11 @@ background did:
 **Dips** (``repair_dips``): pixels inside the animal's mask whose height is under 10 mm, a specular
 dip, take the Gaussian-weighted mean (sigma 1.5 pixels) of the mask's pixels at 10 mm and higher
 when at least 8 are. Unlike filling, this replaces measured heights.
+
+``animal_patch`` fills only when some pixel of the mask held no depth. Filling supplies only pixels
+that held no depth, and only the mask's heights, its filled pixels and its share of them leave the
+patch (the dip repair reads only the mask too), so a fill that could reach no mask pixel would
+change nothing that is extracted; such a patch's ``filled`` is None.
 """
 
 from __future__ import annotations
@@ -223,6 +228,7 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
 
     ``raw``, ``previous`` and ``following`` are whole uint16 frames (the neighbours None beyond a gap);
     ``exterior`` is the 3D test's accepted pixels ``(ys, xs)`` from the pass that found ``candidate``.
+    The holes are filled only when a pixel of the mask held no depth (module docstring).
     """
     arena = stage1.arena
     height, width = raw.shape
@@ -260,11 +266,13 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
         raw_p, background, background_valid, region, arena.dist_to_wall_mm[py0:py1, px0:px1], drift_mm,
         clip_mm=clip_mm, ceiling_mm=ceiling_mm, mm_per_px=arena.mm_per_px, exterior=accepted, kernel=kernels.ring)
     effective_clip = min(float(clip_mm), float(ceiling_mm))
-    work, valid_work, filled = fill_holes(
-        work, valid, rejected, region, background_valid, background, drift_mm,
-        None if previous is None else previous[py0:py1, px0:px1],
-        None if following is None else following[py0:py1, px0:px1],
-        clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels)
+    filled = None
+    if np.any(mask & region & ~valid):
+        work, _, filled = fill_holes(
+            work, valid, rejected, region, background_valid, background, drift_mm,
+            None if previous is None else previous[py0:py1, px0:px1],
+            None if following is None else following[py0:py1, px0:px1],
+            clip_mm=effective_clip, ceiling_mm=ceiling_mm, kernels=kernels)
     n_mask = int(np.count_nonzero(mask))
     if n_mask:
         work = repair_dips(work, mask)

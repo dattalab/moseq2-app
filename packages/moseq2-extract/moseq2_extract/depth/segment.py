@@ -27,7 +27,8 @@ Every pass packs its three input channels, runs the network, thresholds its logi
   arena edge in mm times ``zoom / 40``, which is the trained channel's grid pixels times 2 over 40.
 
 The pixels an animal may occupy are the arena's outline on the grid, dilated by one pixel, and any
-pixel the 3D test accepted (validity channel set).
+pixel the 3D test accepted (validity channel set). A ``Segmenter`` packs every local window on the
+arena grid into buffers it allocates once (``LocalScratch``).
 
 **Blobs.** A blob is kept when its area in grid pixels times the grid pixel's area lies between
 ``max(40, 0.5 * Probe.min_area_mm2)`` and ``1.35 * Probe.max_area_mm2``. Its probability is computed
@@ -203,6 +204,7 @@ class Segmenter:
         self.local_effective_mm_per_px = mc.GRID_MM_PER_PX / (self.zoom * float(probe.grid_scale))
         self._arena_u8 = np.ascontiguousarray(arena.mask, dtype=np.uint8)
         self._x_local = np.empty((1, mc.SEGMENTER_CHANNELS, self.window, self.window), dtype=np.float32)
+        self._scratch = None
         if probe.pup:
             self.canvas = tiled_canvas(stage1, mc.GRID_MM_PER_PX / self.zoom)
             self.local_on_grid = False
@@ -211,6 +213,8 @@ class Segmenter:
                 probe.grid_scale)
             self.canvas = grid_canvas(stage1, build_arena_grid(arena, stage1.intrinsics, scale=scale))
             self.local_on_grid = scale == float(probe.grid_scale)
+            if self.local_on_grid:
+                self._scratch = LocalScratch.for_canvas(self.canvas, self.window)
 
     # -- running the network ----------------------------------------------------------------------------------------
 
@@ -233,7 +237,7 @@ class Segmenter:
             frame = self.canvas.frame
             ax, tx, ay, ty = frame.r2g
             u_off, v_off, ys, xs = pack_grid_window(raw, self.stage1, drift_mm, self.canvas, ax * x_px + tx,
-                                                    ay * y_px + ty, self._x_local[0])
+                                                    ay * y_px + ty, self._x_local[0], self._scratch)
             logits = self._run(self._x_local)[0]
             x = self._x_local[0]
             allow = grid_window_allow(self.canvas, u_off, v_off, self.window, x[1])
@@ -439,10 +443,29 @@ def infer_canvas(canvas: _Canvas, run) -> np.ndarray:
     return logits
 
 
+@dataclass
+class LocalScratch:
+    """The buffers ``pack_grid_window`` writes into: where the window lies on the canvas, and the heights and
+    validity of the largest image window it can read (``for_canvas``), of which each call uses a corner."""
+
+    inside: np.ndarray
+    heights: np.ndarray
+    valid: np.ndarray
+
+    @classmethod
+    def for_canvas(cls, canvas: _Canvas, size: int) -> LocalScratch:
+        ax, _, ay, _ = canvas.frame.g2r
+        rows = int(math.ceil(abs(ay) * (size - 1))) + 7
+        cols = int(math.ceil(abs(ax) * (size - 1))) + 7
+        return cls(inside=np.zeros((size, size), dtype=bool), heights=np.empty((rows, cols), dtype=np.float32),
+                   valid=np.empty((rows, cols), dtype=np.uint8))
+
+
 def pack_grid_window(raw: np.ndarray, stage1: Stage1, drift_mm: float, canvas: _Canvas, cu: float, cv: float,
-                     out: np.ndarray) -> tuple[int, int, np.ndarray, np.ndarray]:
+                     out: np.ndarray, scratch: LocalScratch | None = None) -> tuple[int, int, np.ndarray, np.ndarray]:
     """Pack a local window centred near grid point ``(cu, cv)`` on the arena grid ``canvas`` into ``out``
-    ``(3, L, L)``; returns ``(u_off, v_off, ys, xs)``: its corner on the grid and the 3D test's pixels."""
+    ``(3, L, L)``; returns ``(u_off, v_off, ys, xs)``: its corner on the grid and the 3D test's pixels.
+    ``scratch`` holds buffers to write into instead of allocating them."""
     size = out.shape[-1]
     gh, gw = canvas.shape
     g2r_ax, g2r_tx, g2r_ay, g2r_ty = canvas.frame.g2r
@@ -456,7 +479,11 @@ def pack_grid_window(raw: np.ndarray, stage1: Stage1, drift_mm: float, canvas: _
 
     out[2].fill(mc.OUTSIDE_CANVAS_WALL)
     su0, sv0, su1, sv1 = max(0, u_off), max(0, v_off), min(gw, u_off + size), min(gh, v_off + size)
-    inside = np.zeros((size, size), dtype=bool)
+    if scratch is None or scratch.inside.shape != (size, size):
+        inside = np.zeros((size, size), dtype=bool)
+    else:
+        inside = scratch.inside
+        inside.fill(False)
     if su1 > su0 and sv1 > sv0:
         du0, dv0 = su0 - u_off, sv0 - v_off
         du1, dv1 = du0 + (su1 - su0), dv0 + (sv1 - sv0)
@@ -466,7 +493,10 @@ def pack_grid_window(raw: np.ndarray, stage1: Stage1, drift_mm: float, canvas: _
         out[0].fill(0.0)
         out[1].fill(mc.OUTSIDE_CANVAS_VALIDITY)
         return u_off, v_off, _EMPTY, _EMPTY
-    heights = segmenter_heights(raw, stage1, drift_mm, wy0, wx0, wy1, wx1)
+    buffers = None
+    if scratch is not None and wy1 - wy0 <= scratch.heights.shape[0] and wx1 - wx0 <= scratch.heights.shape[1]:
+        buffers = (scratch.heights[:wy1 - wy0, :wx1 - wx0], scratch.valid[:wy1 - wy0, :wx1 - wx0])
+    heights = segmenter_heights(raw, stage1, drift_mm, wy0, wx0, wy1, wx1, out=buffers)
     matrix = _shifted(canvas.frame.r2g, wx0, wy0, u_off, v_off)
     valid = _write_channels(heights.mm, heights.valid, matrix, (size, size), out[0]) & inside
     out[0][~valid] = 0.0

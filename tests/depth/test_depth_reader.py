@@ -1,12 +1,13 @@
 """The depth extraction's reader returns every frame of every recording kind as it was written.
 
 Each kind is written in the test from a synthetic scene and read back: in order from the start and
-from a later frame, and sampled across the recording. A real recording of each kind on durable
-storage is read too, when it is there.
+from a later frame, and sampled across the recording, and ended early by the stop event a reader
+thread is handed. A real recording of each kind on durable storage is read too, when it is there.
 """
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -232,3 +233,44 @@ def test_a_real_tarball_reads_the_same_frames_as_its_unpacked_dat():
     recording = _real("tar")
     unpacked = _real("dat")
     np.testing.assert_array_equal(_read(recording, 0, 30), _read(unpacked, 0, 30))
+
+
+# -- the stop event ---------------------------------------------------------------------------------------------------
+
+_NAMES = {"write_dat": "depth.dat", "write_avi": "depth.avi", "write_tar": "s.tar.gz", "write_mkv": "rec.mkv"}
+
+
+@pytest.mark.parametrize("writer", [write_dat, write_avi, write_tar, write_mkv])
+@pytest.mark.parametrize("start", [0, 13])
+def test_the_frames_end_with_no_error_once_their_stop_event_is_set(tmp_path, frames, writer, start):
+    recording = open_recording(writer(tmp_path / _NAMES[writer.__name__], frames))
+    stop = threading.Event()
+    got = []
+    for index, frame in recording.frames(start, stop_event=stop):
+        got.append(index)
+        np.testing.assert_array_equal(frame, frames[index])
+        if len(got) == 5:
+            stop.set()
+    assert got == list(range(start, start + 5))
+
+
+@pytest.mark.parametrize("writer", [write_dat, write_avi, write_tar, write_mkv])
+def test_a_stop_event_set_before_the_first_frame_reads_none(tmp_path, frames, writer):
+    """A ``.tar.gz`` stops while it is still reading its way to the start frame, a video while decoding forward
+    from the keyframe before it."""
+    recording = open_recording(writer(tmp_path / _NAMES[writer.__name__], frames))
+    stop = threading.Event()
+    stop.set()
+    assert list(recording.frames(30, stop_event=stop)) == []
+
+
+def test_a_real_azure_mkv_raw_track_ends_once_its_stop_event_is_set():
+    """From the first frame: a later start would list the timestamps of all 159 GB first."""
+    recording = _real("mkv")
+    stop = threading.Event()
+    got = []
+    for index, _ in recording.frames(0, 40, stop_event=stop):
+        got.append(index)
+        if len(got) == 3:
+            stop.set()
+    assert got == [0, 1, 2]

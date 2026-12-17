@@ -9,7 +9,9 @@ Checked here: the three files an extraction writes and the layout of ``results.h
 whose heading points against the body axis, metadata, the record), that every per-frame dataset holds
 one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p), that two runs
 write the same frames and scalars to the bit and that a Stop or a failure leaves the folder's previous
-outputs as they were and no temporary file (each on both tracks), which frames ``frame_range`` picks,
+outputs as they were and no temporary file (each on both tracks), that a Stop ends the run with no
+reader or writer thread left running, even while the reader is still on its way to the first frame,
+and that the writer drops what is still queued after one, which frames ``frame_range`` picks,
 what happens when the timestamps and the frames differ in number (a second of frames past the last
 timestamp left out, one frame more stopping the extraction before a frame is read, extra timestamps
 unused), and the preview's clip.
@@ -18,7 +20,10 @@ unused), and the preview's clip.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -27,7 +32,7 @@ import pytest
 from cable_scenes import StubSession
 from extract_projects import walking_recording
 from moseq2_common.errors import StepStopped
-from moseq2_extract.depth import models
+from moseq2_extract.depth import loop, models
 from moseq2_extract.depth import run as depth_run
 from moseq2_extract.depth.output import FLIPS_DESCRIPTION
 
@@ -169,6 +174,108 @@ def test_a_stop_leaves_the_previous_outputs_as_they_were(recording, tmp_path, mo
 
     assert _listing(tmp_path) == before
     assert sorted(before) == sorted(OUTPUTS)
+
+
+def _extraction_threads():
+    return sorted(t.name for t in threading.enumerate() if t.name.startswith("moseq2-extract-") and t.is_alive())
+
+
+@pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])
+def test_a_stop_mid_recording_leaves_no_reader_or_writer_thread(recording, tmp_path, monkeypatch, tethered, request):
+    if tethered:
+        request.getfixturevalue("cable_model")
+    calls = []
+
+    def stop_at_the_twentieth_frame():
+        calls.append(1)
+        if len(calls) == 20:
+            raise StepStopped("asked to stop")
+
+    monkeypatch.setattr("moseq2_extract.depth.loop.checkpoint", stop_at_the_twentieth_frame)
+    with pytest.raises(StepStopped):
+        extract(recording, tmp_path, tethered=tethered)
+    assert _extraction_threads() == []
+
+
+class _SlowRecording:
+    """A recording whose reader spends ``delay`` seconds on its way to the first frame (a ``.tar.gz`` read from
+    its start, say), checking the stop event it is handed as a reader does."""
+
+    def __init__(self, delay):
+        self.delay = delay
+        self.handed_event = None
+        self.stopped_on_the_way = False
+
+    def frames(self, start, stop, threads=2, *, stop_event=None):
+        self.handed_event = stop_event
+
+        def read():
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < self.delay:
+                if stop_event is not None and stop_event.wait(0.01):
+                    self.stopped_on_the_way = True
+                    return
+            for k in range(start, stop):
+                yield k, np.zeros((4, 4), dtype=np.uint16)
+        return read()
+
+
+class _CommitEach:
+    def __init__(self, out):
+        self.out = out
+
+    def run(self, frames):
+        for k, raw in frames:
+            self.out.commit(k, raw, 0.0, None, None)
+
+
+def _pass_one():
+    return loop.Pass1(None, SimpleNamespace(append=lambda *args: None), loop.Writer())
+
+
+def test_a_stop_lands_while_the_reader_is_still_on_its_way_to_the_first_frame(monkeypatch):
+    def stop():
+        raise StepStopped("asked to stop")
+
+    monkeypatch.setattr(loop, "checkpoint", stop)
+    recording = _SlowRecording(delay=60.0)
+    out = _pass_one()
+    t0 = time.monotonic()
+    with pytest.raises(StepStopped):
+        loop.stream(recording, 0, 10, _CommitEach(out), out, threads=1)
+    assert time.monotonic() - t0 < 5.0
+    assert recording.stopped_on_the_way
+    assert _extraction_threads() == []
+
+
+def test_the_loop_asks_whether_to_stop_while_it_waits_for_the_reader():
+    asked = []
+    recording = _SlowRecording(delay=1.2)
+    reader = loop.Prefetch(recording, 0, 3, threads=1, waiting=lambda: asked.append(1))
+    try:
+        got = [k for k, _ in reader]
+    finally:
+        reader.close()
+    assert got == [0, 1, 2] and len(asked) >= 2
+    assert isinstance(recording.handed_event, threading.Event) and recording.handed_event.is_set()
+
+
+def test_after_a_stop_the_writer_drops_the_calls_still_queued():
+    release = threading.Event()
+    done = []
+    writer = loop.Writer(depth=16)
+    writer.submit(release.wait)
+    for k in range(10):
+        writer.submit(done.append, k)
+    threading.Timer(0.2, release.set).start()
+    writer.close(raise_error=False)
+    assert done == [] and not writer._thread.is_alive()
+
+    finished = loop.Writer(depth=16)
+    for k in range(10):
+        finished.submit(done.append, k)
+    finished.close()
+    assert done == list(range(10))
 
 
 @pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])

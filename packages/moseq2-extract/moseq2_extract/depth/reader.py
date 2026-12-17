@@ -3,7 +3,10 @@
 ``open_recording`` reads what the recording says about itself (frame size, frame rate, length, an
 Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
 order, from any start frame, in one pass; ``Recording.sample`` reads frames spread across the whole
-recording for the background.
+recording for the background. ``frames`` takes a ``threading.Event`` that ends the pass when set:
+every loop that reads, decodes or passes over frames checks it, so a reader thread stops within a
+frame (or one 16 MB read of a ``.tar.gz``) of being asked, even while still on its way to the start
+frame.
 
 Every frame comes back as a ``(H, W)`` uint16 array of depths in mm, in the machine's byte order.
 For speed a frame is not copied out of the buffer it was read into, so it is read-only for a
@@ -31,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import tarfile
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,16 +110,18 @@ class Recording:
             time_base = float(container.streams[self.stream_index].time_base)
         return np.asarray(self._timestamps(), dtype=np.float64) * time_base * 1000.0
 
-    def frames(self, start: int = 0, stop: int | None = None, threads: int = 2) -> Iterator[tuple[int, np.ndarray]]:
-        """``(index, frame)`` for frames ``start`` up to ``stop`` (the end when None), in order."""
+    def frames(self, start: int = 0, stop: int | None = None, threads: int = 2, *,
+               stop_event: threading.Event | None = None) -> Iterator[tuple[int, np.ndarray]]:
+        """``(index, frame)`` for frames ``start`` up to ``stop`` (the end when None), in order. The frames
+        end early, without an error, once ``stop_event`` is set."""
         start = max(0, int(start))
         if stop is not None and stop <= start:
             return iter(())
         if self.kind == "dat":
-            return self._dat_frames(start, stop)
+            return self._dat_frames(start, stop, stop_event)
         if self.kind == "tar":
-            return self._tar_frames(start, stop)
-        return self._video_frames(start, stop, threads)
+            return self._tar_frames(start, stop, stop_event)
+        return self._video_frames(start, stop, threads, stop_event)
 
     def _frame_bytes(self) -> int:
         return self.width * self.height * 2
@@ -125,10 +131,10 @@ class Recording:
         frames = frames.reshape(n, self.height, self.width)
         return frames if frames.dtype == np.uint16 else frames.astype(np.uint16)
 
-    def _read_batches(self, f, start: int, stop: int | None) -> Iterator[tuple[int, np.ndarray]]:
+    def _read_batches(self, f, start: int, stop: int | None, stop_event=None) -> Iterator[tuple[int, np.ndarray]]:
         frame_bytes = self._frame_bytes()
         index = start
-        while stop is None or index < stop:
+        while (stop is None or index < stop) and not _stopped(stop_event):
             want = _DAT_BATCH if stop is None else min(_DAT_BATCH, stop - index)
             buffer = f.read(want * frame_bytes)
             n = len(buffer) // frame_bytes
@@ -136,26 +142,30 @@ class Recording:
                 return
             batch = self._from_buffer(buffer, n)
             for j in range(n):
+                if _stopped(stop_event):
+                    return
                 yield index, batch[j]
                 index += 1
             if n < want:
                 return
 
-    def _dat_frames(self, start, stop):
+    def _dat_frames(self, start, stop, stop_event=None):
         with open(self.path, "rb") as f:
             f.seek(start * self._frame_bytes())
-            yield from self._read_batches(f, start, stop)
+            yield from self._read_batches(f, start, stop, stop_event)
 
-    def _tar_frames(self, start, stop):
+    def _tar_frames(self, start, stop, stop_event=None):
         with tarfile.open(self.path, "r|gz") as tar:
             for member in tar:
+                if _stopped(stop_event):
+                    return
                 if member.name == self.member:
                     f = tar.extractfile(member)
-                    _skip(f, start * self._frame_bytes())
-                    yield from self._read_batches(f, start, stop)
+                    _skip(f, start * self._frame_bytes(), stop_event)
+                    yield from self._read_batches(f, start, stop, stop_event)
                     return
 
-    def _video_frames(self, start, stop, threads):
+    def _video_frames(self, start, stop, threads, stop_event=None):
         with _open(self.path) as container:
             stream = container.streams[self.stream_index]
             first_pts = None
@@ -166,12 +176,14 @@ class Recording:
                 container.seek(first_pts, stream=stream, backward=True, any_frame=False)
             codec = stream.codec_context
             if codec.name == "rawvideo" and codec.pix_fmt in ("gray16be", "gray16le"):
-                yield from self._raw_packets(container, stream, start, stop, first_pts)
+                yield from self._raw_packets(container, stream, start, stop, first_pts, stop_event)
                 return
             codec.thread_type = "AUTO"
             codec.thread_count = max(1, int(threads))
             index = start
             for frame in container.decode(stream):
+                if _stopped(stop_event):
+                    return
                 if first_pts is not None and frame.pts is not None and frame.pts < first_pts:
                     continue
                 if stop is not None and index >= stop:
@@ -192,11 +204,13 @@ class Recording:
         timestamps = self._timestamps()
         return timestamps[start] if start < len(timestamps) else None
 
-    def _raw_packets(self, container, stream, start, stop, first_pts):
+    def _raw_packets(self, container, stream, start, stop, first_pts, stop_event=None):
         dtype = ">u2" if stream.codec_context.pix_fmt == "gray16be" else "<u2"
         expected = self._frame_bytes()
         index = start
         for packet in container.demux(stream):
+            if _stopped(stop_event):
+                return
             if packet.dts is None:
                 continue
             if first_pts is not None and packet.pts is not None and packet.pts < first_pts:
@@ -209,7 +223,7 @@ class Recording:
                 index += 1
             else:
                 for decoded in packet.decode():
-                    if stop is not None and index >= stop:
+                    if (stop is not None and index >= stop) or _stopped(stop_event):
                         return
                     yield index, _as_depth(decoded.to_ndarray())
                     index += 1
@@ -305,8 +319,12 @@ class Recording:
         return [indices[k] for k in order], [frames[k] for k in order]
 
 
-def _skip(f, n_bytes: int) -> None:
-    while n_bytes > 0:
+def _stopped(stop_event: threading.Event | None) -> bool:
+    return stop_event is not None and stop_event.is_set()
+
+
+def _skip(f, n_bytes: int, stop_event: threading.Event | None = None) -> None:
+    while n_bytes > 0 and not _stopped(stop_event):
         got = len(f.read(min(n_bytes, 1 << 24)))
         if got == 0:
             return

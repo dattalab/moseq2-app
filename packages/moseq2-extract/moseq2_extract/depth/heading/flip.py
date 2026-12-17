@@ -35,6 +35,19 @@ to ``[0, 2]`` and ``[0, 2.5]``; the mask re-thresholded at 0.5; wall proximity `
 divisor, clipped to ``[-0.25, 2.5]`` and kept only where wall proximity is at most 0.98 or the mask
 is set.
 
+**Where the work is done.** A bilinear or nearest-neighbour sample reads only the 2x2 pixels
+around it, so the warps read only the box spanned by the square's corner samples, each widened to
+the 3x3 block from ``floor(position - 0.05)`` (which also covers a position OpenCV rounds
+differently by a fraction of a pixel). Depending on the axis angle, that box is two fifths to four
+fifths of the window. The channels are computed over that box and the mask's, written into
+buffers that hold zero everywhere else, and warped as before; the warps see the same values at
+every pixel they read, so the crop is the same to the bit. The dip fill's Gaussians, the one step
+that reads beyond a pixel, run on the mask's bounding box grown by ``_DIP_MARGIN_PX`` (32) pixels,
+outside of which their input is zero. Its left edge is a whole number of 32 pixels from the
+window's, so OpenCV's vectorized filter splits each row at the same columns as it does over the
+whole window (the last columns of a row that do not fill a vector are summed separately, and
+differ in the last bit).
+
 ``FlipNetwork`` runs the network through ``models.session`` on batches of ``BATCH_SIZE`` crops,
 filled in place (``slot``), and ``head_probability`` turns its logits into the probability that the
 head lies along the axis. The network is antisymmetric: a crop rotated by 180 degrees gives the
@@ -64,6 +77,11 @@ _DIP_MM = 10.0
 #: The fewest masked pixels at or above ``_DIP_MM`` the fill needs.
 _DIP_MIN_SUPPORT = 8
 _DIP_SIGMA_PX = 1.5
+#: How far the dip fill's box reaches past the mask, and the column multiple its left edge sits on, in pixels:
+#: at least the Gaussian's radius (6 at sigma 1.5) and at least the widest vector OpenCV's filters use.
+_DIP_MARGIN_PX = 32
+#: How far before a sample's position the 3x3 block of pixels it may read starts, in pixels.
+_READ_SLACK_PX = 0.05
 _FLOOR_HEIGHT_MIN_MM = -20.0
 _FLOOR_HEIGHT_CLIP_GAIN = 1.5
 #: Above this fraction of the body under the cable, the cabled track softens the logit.
@@ -145,7 +163,11 @@ class FlipCropper:
         self._wall = np.ascontiguousarray(arena.dist_to_wall_mm, dtype=np.float32)
         self._shape = self._background.shape
         size = contract.FLIP_WARP_SIZE
-        self._stack = np.empty((0, 0, 3), dtype=np.float32)
+        side = 2 * self.half_px + 1
+        self._stack = np.zeros((side, side, 3), dtype=np.float32)
+        self._silhouette = np.zeros((side, side), dtype=np.uint8)
+        corner = np.array([0.0, size - 1.0, 0.0, size - 1.0])
+        self._corners = np.stack([corner, np.repeat([0.0, size - 1.0], 2), np.ones(4)])
         self._raw = np.empty((contract.FLIP_IN_CHANNELS, size, size), dtype=np.float32)
 
     @classmethod
@@ -175,70 +197,75 @@ class FlipCropper:
         The array returned is reused by the next call.
         """
         y0, x0, y1, x1 = self.window(centroid_px)
-        depth = raw[y0:y1, x0:x1]
-        background = self._background[y0:y1, x0:x1]
-        floor = self._floor[y0:y1, x0:x1]
-        usable = self._usable[y0:y1, x0:x1]
+        h, w = y1 - y0, x1 - x0
         drift = np.float32(drift_mm)
         mask = np.asarray(mask, dtype=bool)
-
-        outside = ~self._arena[y0:y1, x0:x1]
         if exterior is None:
             exterior = exterior_pixels(raw, drift_mm, self.stage1.roi3d, y0, x0, y1, x1)
-        accepted = np.zeros(depth.shape, dtype=bool)
-        ey, ex = exterior
-        if ex.size > 0:
-            inside = (ey >= y0) & (ey < y1) & (ex >= x0) & (ex < x1)
-            if np.any(inside):
-                accepted[ey[inside] - y0, ex[inside] - x0] = True
-        rearing = mask & outside & accepted
-        if np.any(rearing):
-            background = np.where(rearing, floor, background)
-            usable = usable | rearing
-        rejected = outside & ~accepted
-        if np.any(mask & rejected):
-            mask = mask & ~rejected
-
-        valid = (depth > 0) & usable
-        heights = np.where(valid, (background + drift) - depth.astype(np.float32), 0.0)
-        np.clip(heights, 0.0, self.clip_mm, out=heights)
-
-        if previous is not None and following is not None:
-            self._fill_from_neighbours(heights, mask, depth, usable, background, drift, previous, following, y0, x0)
-        if np.any(mask):
-            heights = self._fill_dips(heights, mask)
-
-        if cable_mask is None:
-            body = np.where(mask, heights, 0.0).astype(np.float32)
-            unmasked = heights
-        else:
-            covered = np.asarray(cable_mask, dtype=bool) | ~valid
-            prior = np.asarray(cable_height_mm, dtype=np.float32)
-            body = np.where(mask, np.where(covered & mask, prior, heights), 0.0).astype(np.float32)
-            unmasked = np.where(mask, body, np.where(covered, 0.0, heights)).astype(np.float32)
-        above_floor = np.where(depth > 0, (floor + drift) - depth.astype(np.float32), 0.0)
-        np.clip(above_floor, _FLOOR_HEIGHT_MIN_MM, self.clip_mm * _FLOOR_HEIGHT_CLIP_GAIN, out=above_floor)
-
         size = contract.FLIP_WARP_SIZE
         to_image = crop_matrix(centroid_px[0] - x0, centroid_px[1] - y0, angle_rad, z_mouse_mm,
                                self.stage1.intrinsics, size, self.pixel_mm)
-        stack = self._stack_buffer(depth.shape)
-        stack[:, :, 0] = body
-        stack[:, :, 1] = unmasked
-        stack[:, :, 2] = above_floor
         linear = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
-        warped = cv2.warpAffine(stack, to_image, (size, size), flags=linear, borderMode=cv2.BORDER_CONSTANT,
-                                borderValue=0.0)
-        wall = cv2.warpAffine(self._wall[y0:y1, x0:x1], to_image, (size, size), flags=linear,
-                              borderMode=cv2.BORDER_REPLICATE)
-        silhouette = cv2.warpAffine(mask.astype(np.uint8), to_image, (size, size),
-                                    flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
-                                    borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
         out = self._raw
-        out[0] = np.where(silhouette, warped[:, :, 0], 0.0)
+        out[3] = cv2.warpAffine(self._wall[y0:y1, x0:x1], to_image, (size, size), flags=linear,
+                                borderMode=cv2.BORDER_REPLICATE)
+        read = self._read_box(to_image, h, w)
+        if read is None:
+            out[[0, 1, 2, 4]] = 0.0
+            return out
+        mask_box = _bounding_box(mask)
+        wy0, wx0, wy1, wx1 = read if mask_box is None else (
+            min(read[0], mask_box[0]), min(read[1], mask_box[1]), max(read[2], mask_box[2]), max(read[3], mask_box[3]))
+        image = (slice(y0 + wy0, y0 + wy1), slice(x0 + wx0, x0 + wx1))
+        depth = raw[image]
+        floor = self._floor[image]
+        accepted = np.zeros(depth.shape, dtype=bool)
+        ey, ex = exterior
+        if ex.size > 0:
+            inside = (ey >= y0 + wy0) & (ey < y0 + wy1) & (ex >= x0 + wx0) & (ex < x0 + wx1)
+            if np.any(inside):
+                accepted[ey[inside] - (y0 + wy0), ex[inside] - (x0 + wx0)] = True
+        neighbours = None
+        if previous is not None and following is not None:
+            neighbours = lambda at: (previous[image][at], following[image][at])  # noqa: E731
+        heights, valid, kept = self._heights(depth, self._background[image], self._usable[image], ~self._arena[image],
+                                             floor, mask[wy0:wy1, wx0:wx1], accepted, drift, neighbours)
+        if mask_box is not None:
+            self._fill_dips(heights, kept, (wy0, wx0), mask_box, h, w)
+
+        ry0, rx0, ry1, rx1 = read
+        here = (slice(ry0 - wy0, ry1 - wy0), slice(rx0 - wx0, rx1 - wx0))
+        heights, kept, depth = heights[here], kept[here], depth[here]
+        if cable_mask is None:
+            body = np.where(kept, heights, 0.0).astype(np.float32, copy=False)
+            unmasked = heights
+        else:
+            covered = np.asarray(cable_mask, dtype=bool)[ry0:ry1, rx0:rx1] | ~valid[here]
+            prior = np.asarray(cable_height_mm, dtype=np.float32)[ry0:ry1, rx0:rx1]
+            body = np.where(kept, np.where(covered & kept, prior, heights), 0.0).astype(np.float32, copy=False)
+            unmasked = np.where(kept, body, np.where(covered, 0.0, heights)).astype(np.float32, copy=False)
+        above_floor = np.where(depth > 0, (floor[here] + drift) - depth.astype(np.float32), 0.0)
+        np.clip(above_floor, _FLOOR_HEIGHT_MIN_MM, self.clip_mm * _FLOOR_HEIGHT_CLIP_GAIN, out=above_floor)
+
+        stack = self._stack[:h, :w]
+        silhouette = self._silhouette[:h, :w]
+        box = stack[ry0:ry1, rx0:rx1]
+        try:
+            box[:, :, 0] = body
+            box[:, :, 1] = unmasked
+            box[:, :, 2] = above_floor
+            silhouette[ry0:ry1, rx0:rx1] = kept
+            warped = cv2.warpAffine(stack, to_image, (size, size), flags=linear, borderMode=cv2.BORDER_CONSTANT,
+                                    borderValue=0.0)
+            on_crop = cv2.warpAffine(silhouette, to_image, (size, size),
+                                     flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+                                     borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
+        finally:
+            box.fill(0.0)
+            silhouette[ry0:ry1, rx0:rx1] = 0
+        out[0] = np.where(on_crop, warped[:, :, 0], 0.0)
         out[1] = warped[:, :, 1]
-        out[2] = silhouette
-        out[3] = wall
+        out[2] = on_crop
         out[4] = warped[:, :, 2]
         return out
 
@@ -249,41 +276,82 @@ class FlipCropper:
         channels = self.raw_channels(raw, centroid_px, angle_rad, z_mouse_mm, drift_mm, mask, **neighbours_and_cable)
         return normalize(channels, self.length_mm, self.height_mm, out=out)
 
-    def _stack_buffer(self, shape: tuple[int, int]) -> np.ndarray:
-        if self._stack.shape[:2] != shape:
-            self._stack = np.empty((shape[0], shape[1], 3), dtype=np.float32)
-        return self._stack
+    def _read_box(self, to_image: np.ndarray, h: int, w: int) -> tuple[int, int, int, int] | None:
+        """``(y0, x0, y1, x1)``: the box of the window the warps by ``to_image`` read (module docstring); None when
+        they read none of it."""
+        x, y = to_image.astype(np.float64) @ self._corners
+        bx0, by0 = math.floor(x.min() - _READ_SLACK_PX), math.floor(y.min() - _READ_SLACK_PX)
+        bx1, by1 = math.floor(x.max() - _READ_SLACK_PX) + 3, math.floor(y.max() - _READ_SLACK_PX) + 3
+        bx0, by0, bx1, by1 = max(0, bx0), max(0, by0), min(w, bx1), min(h, by1)
+        if bx1 <= bx0 or by1 <= by0:
+            return None
+        return by0, bx0, by1, bx1
 
-    def _fill_from_neighbours(self, heights, mask, depth, usable, background, drift, previous, following, y0, x0):
-        """Masked pixels without a depth take the mean of the neighbouring frames' heights where both hold one."""
-        missing = mask & (depth == 0) & usable
-        if not np.any(missing):
-            return
-        my, mx = np.nonzero(missing)
-        before = previous[y0 + my, x0 + mx]
-        after = following[y0 + my, x0 + mx]
-        both = (before > 0) & (after > 0)
-        if not np.any(both):
-            return
-        by, bx = my[both], mx[both]
-        level = background[by, bx] + drift
-        heights[by, bx] = np.clip(0.5 * ((level - before[both]) + (level - after[both])), 0.0, self.clip_mm)
+    def _heights(self, depth, background, usable, outside, floor, mask, accepted, drift, neighbours):
+        """``(heights, valid, mask)`` from same-shaped arrays of pixels (module docstring, steps 1 and 2 up to
+        the dip fill): rearing pixels outside the arena measured from the floor plane, rejected ones dropped
+        from the mask, heights where valid clipped to ``[0, clip]``, and masked pixels without a depth taking
+        the neighbouring frames' mean where both hold one. ``neighbours``, given the boolean array of those
+        pixels, returns the previous and next frames' depths there; None without neighbours."""
+        rearing = mask & outside & accepted
+        if np.any(rearing):
+            background = np.where(rearing, floor, background)
+            usable = usable | rearing
+        rejected = outside & ~accepted
+        if np.any(mask & rejected):
+            mask = mask & ~rejected
+        valid = (depth > 0) & usable
+        heights = np.where(valid, (background + drift) - depth.astype(np.float32), 0.0)
+        np.clip(heights, 0.0, self.clip_mm, out=heights)
+        if neighbours is not None:
+            missing = mask & (depth == 0) & usable
+            if np.any(missing):
+                before, after = neighbours(missing)
+                both = (before > 0) & (after > 0)
+                if np.any(both):
+                    level = background[missing][both] + drift
+                    heights.flat[np.flatnonzero(missing)[both]] = np.clip(
+                        0.5 * ((level - before[both]) + (level - after[both])), 0.0, self.clip_mm)
+        return heights, valid, mask
 
-    def _fill_dips(self, heights: np.ndarray, mask: np.ndarray) -> np.ndarray:
-        """Masked pixels under 10 mm, filled by normalized Gaussian interpolation from masked pixels above it."""
+    @staticmethod
+    def _fill_dips(heights: np.ndarray, mask: np.ndarray, origin: tuple[int, int], mask_box: tuple[int, int, int, int],
+                   h: int, w: int) -> None:
+        """Masked pixels under 10 mm, filled in place by normalized Gaussian interpolation from masked pixels above
+        it, when there are enough of those. ``heights`` and ``mask`` are the box from ``origin`` ``(y0, x0)`` of
+        the ``(h, w)`` window, and ``mask_box`` the box of the window's mask (module docstring)."""
         dips = mask & (heights < _DIP_MM)
         if not np.any(dips):
-            return heights
+            return
         support = mask & (heights >= _DIP_MM)
         if int(np.count_nonzero(support)) < _DIP_MIN_SUPPORT:
-            return heights
-        num = cv2.GaussianBlur(np.where(support, heights, 0.0), (0, 0), _DIP_SIGMA_PX,
-                               borderType=cv2.BORDER_REPLICATE)
-        den = cv2.GaussianBlur(support.astype(np.float32), (0, 0), _DIP_SIGMA_PX, borderType=cv2.BORDER_REPLICATE)
-        good = dips & (den > 1e-3)
+            return
+        my0, mx0, my1, mx1 = mask_box
+        margin = _DIP_MARGIN_PX
+        sy0, sy1 = max(0, my0 - margin), min(h, my1 + margin)
+        sx0, sx1 = max(0, mx0 - margin), min(w, mx1 + margin)
+        sx0 -= sx0 % margin
+        on_mask = (slice(my0 - origin[0], my1 - origin[0]), slice(mx0 - origin[1], mx1 - origin[1]))
+        in_box = (slice(my0 - sy0, my1 - sy0), slice(mx0 - sx0, mx1 - sx0))
+        values = np.zeros((sy1 - sy0, sx1 - sx0), dtype=np.float32)
+        weights = np.zeros((sy1 - sy0, sx1 - sx0), dtype=np.float32)
+        held = support[on_mask]
+        values[in_box] = np.where(held, heights[on_mask], 0.0)
+        weights[in_box] = held
+        num = cv2.GaussianBlur(values, (0, 0), _DIP_SIGMA_PX, borderType=cv2.BORDER_REPLICATE)[in_box]
+        den = cv2.GaussianBlur(weights, (0, 0), _DIP_SIGMA_PX, borderType=cv2.BORDER_REPLICATE)[in_box]
+        good = dips[on_mask] & (den > 1e-3)
         if np.any(good):
-            heights[good] = num[good] / den[good]
-        return heights
+            heights[on_mask][good] = num[good] / den[good]
+
+
+def _bounding_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
+    """``(y0, x0, y1, x1)``: the smallest box holding every set pixel of ``mask``; None when none is set."""
+    rows = np.flatnonzero(mask.any(axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(mask[rows[0]:rows[-1] + 1].any(axis=0))
+    return int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1
 
 
 def head_probability(logits: np.ndarray, cable_fraction: np.ndarray | None = None) -> np.ndarray:
