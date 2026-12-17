@@ -1,4 +1,4 @@
-"""One recording extracted end to end, its startup probe on its own, and the clip the extraction preview shows.
+"""One recording extracted end to end, its startup probe on its own, and what the extraction preview shows.
 
 **Extracting a recording** (``extract``) runs in four parts.
 
@@ -58,9 +58,12 @@ frame that were left out.
 **The startup probe alone** (``measure_probe``) runs the first part's probe without the timestamps,
 for the project's probe cache.
 
-**The preview's clip** (``preview_clip``) extracts ``seconds`` from a frame, with ``margin`` seconds
-more on each side so the heading model and the smoother see what they see in the full extraction,
-entirely in memory, and returns what the extraction preview shows (``PreviewClip``).
+**The extraction preview** (``Previewer``) opens a recording once and extracts from it, entirely in
+memory: the timeline's points, a few seconds each spread across the recording, each saying how sure the
+passes were there (``Previewer.point``); and a clip of ``seconds`` from a frame, with ``margin`` seconds
+more on each side so the heading model and the smoother see what they see in the full extraction
+(``Previewer.clip``, ``PreviewClip``), with the full-frame view drawn over it (``_overlay``).
+``preview_clip`` opens a recording for one clip.
 """
 
 from __future__ import annotations
@@ -106,8 +109,9 @@ from moseq2_extract.depth.stage1 import build_stage1
 from moseq2_extract.depth.types import Intrinsics, Probe, Stage1
 
 __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS", "SAMPLE_FRAMES",
-           "SLAB_FRAMES", "FrameRangeError", "Prepared", "PreviewClip", "Trajectory", "extract", "frame_range",
-           "measure_probe", "model_fingerprints", "model_keys", "prepare", "preview_clip", "second_pass", "trajectory"]
+           "SLAB_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS", "FrameRangeError", "Prepared",
+           "PreviewClip", "Previewer", "Trajectory", "extract", "frame_range", "measure_probe", "model_fingerprints",
+           "model_keys", "prepare", "preview_clip", "second_pass", "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
 SAMPLE_FRAMES = 200
@@ -584,132 +588,309 @@ def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem:
             results.close()
 
 
-# -- the preview's clip -----------------------------------------------------------------------------------------------
+# -- the extraction preview -------------------------------------------------------------------------------------------
+
+
+class _NoCache:
+    """A pass-one cache that keeps nothing, for the timeline's points, which need only the per-frame numbers."""
+
+    def append(self, crop, mask, prior=None) -> None:
+        pass
+
+    def close_writing(self) -> None:
+        pass
 
 
 @dataclass
 class PreviewClip:
-    """What the extraction preview shows of one recording (``preview_clip``).
+    """What the extraction preview shows of one stretch of a recording (``Previewer.clip``).
 
     - ``frames``: the recording's frame index of each frame shown; ``fps`` its frame rate.
-    - ``still``: once per recording, ``background_mm`` (the background heights are measured against),
-      ``arena_mask``, ``floor_flatness_mm`` (the background's height above the fitted floor plane inside the
-      arena, NaN outside) and ``burnt_in_patch``.
     - ``overlay``: uint8 ``(n, H, W, 3)``, each frame's heights over the arena's bounding box ``overlay_box``
-      (``(y0, x0, y1, x1)`` in the image) in the movie's colours, with the arena's outline, the output crop's
-      square at the smoothed pose and an arrow along the smoothed heading.
-    - ``unrotated``: float32 ``(n, C, C)``, the streaming pass's crops in mm, before the warp: cut along the image's
-      axes on the untethered track, along the body axis on the cabled one. ``final``: uint8 ``(n, C, C)``, the
-      frames as ``results.h5`` would hold them.
-    - ``traces``: the per-frame confidence (``qc.frame_qc``) of the frames shown.
-    - ``timeline``: over the whole recording, from the sample frames Stage 1 read: ``frame``, ``time_s``,
-      ``found``, ``probability`` (the segmenter's peak over the animal) and ``n_blobs``, each frame on its own;
-      and ``probe``, the probe's facts.
+      (``(y0, x0, y1, x1)`` in the image), enlarged ``overlay_scale`` times, in the movie's colours (``_overlay``).
+    - ``unrotated``: float32 ``(n, C, C)``, the streaming pass's crops in mm before the warp, each cut along the
+      image's axes around the animal (the cabled track's crops, cut along the body axis, turned back).
+    - ``final``: uint8 ``(n, C, C)``, the frames as ``results.h5`` would hold them.
+    - ``traces``: the per-frame confidence (``qc.frame_qc``) of the frames shown, with ``jump_mm``, how far the
+      animal's centroid moved since the frame before (NaN where either frame has no animal).
     """
 
     recording: str
     tethered: bool
     fps: float
     frames: np.ndarray
-    still: dict
     overlay_box: tuple
+    overlay_scale: int
     overlay: np.ndarray
     unrotated: np.ndarray
     final: np.ndarray
     traces: dict
-    timeline: dict
     probe: Probe
 
 
-def _timeline(prepared: Prepared, segmenter) -> dict:
-    from moseq2_extract.depth.drift import FloorDrift
-    from moseq2_extract.depth.segment import Segmenter
-
-    seg = Segmenter(prepared.stage1, prepared.probe, segmenter)
-    n = len(prepared.samples)
-    found = np.zeros(n, bool)
-    probability = np.zeros(n, np.float32)
-    n_blobs = np.zeros(n, np.int32)
-    for i, raw in enumerate(prepared.samples):
-        drift = FloorDrift.from_stage1(prepared.stage1).update(raw)
-        result = seg.full_pass(raw, drift)
-        n_blobs[i] = result.n_blobs
-        if result.candidates:
-            found[i] = True
-            probability[i] = max(c.max_probability for c in result.candidates)
-    times = prepared.timestamps_ms
-    frames = np.asarray(prepared.sample_indices, dtype=np.int64)
-    time_s = (times[np.minimum(frames, len(times) - 1)] - times[0]) / 1000.0 if times is not None and len(times) \
-        else frames / prepared.fps
-    probe = prepared.probe
-    facts = {"found_fraction": float(probe.found_fraction), "burn_in": bool(probe.burn_in),
-             "cable_detected": bool(probe.cable_detected), "cable_confidence": str(probe.cable_confidence),
-             "cable_score": float(probe.cable_score), "pixel_size_mm": float(prepared.output.pixel_size_mm),
-             "background_mode": prepared.stage1.background_mode}
-    return {"frame": frames, "time_s": np.asarray(time_s, np.float64), "found": found, "probability": probability,
-            "n_blobs": n_blobs, "probe": facts}
+#: Frames each point of the timeline extracts, by track: the untethered tracker's start
+#: (``track.BOOTSTRAP_FRAMES``) and as many frames tracked after it; on the cabled track, slower, fewer.
+TIMELINE_FRAMES = {False: 60, True: 20}
+#: One timeline point every this many seconds of the recording, by track, between the fewest and the most.
+TIMELINE_EVERY_S = {False: 10.0, True: 30.0}
+TIMELINE_POINTS = {False: (12, 120), True: (12, 40)}
+#: The longer side the overlay is enlarged towards, in pixels, by a whole factor.
+OVERLAY_SIDE = 480
+#: The overlay's colours: the arena's outline, the outline on a frame that searched the whole arena, and the
+#: pixels that hold no depth.
+OVERLAY_ARENA = (255, 255, 255)
+OVERLAY_WHOLE_ARENA = (250, 178, 25)
+OVERLAY_NO_DEPTH = (230, 0, 230)
 
 
-def _overlay(prepared: Prepared, raw_frames: list, drifts: np.ndarray, scalars: dict, path: Trajectory,
-             found: np.ndarray, z_mm: np.ndarray) -> tuple[tuple, np.ndarray]:
+def timeline_order(n: int) -> list[int]:
+    """``range(n)`` coarse to fine: the first point, then each gap halved in turn, so the points done first are
+    spread across the whole timeline."""
+    order: list[int] = []
+    seen: set[int] = set()
+    step = 1 << max(0, (n - 1).bit_length())
+    while step >= 1:
+        for i in range(0, n, step):
+            if i not in seen:
+                seen.add(i)
+                order.append(i)
+        step //= 2
+    return order
+
+
+def _still(prepared: Prepared) -> dict:
+    stage1 = prepared.stage1
+    flatness = np.where(stage1.arena.mask, stage1.arena.floor_plane_mm - stage1.background.depth_mm, np.nan)
+    return {"background_mm": stage1.effective_background_mm, "arena_mask": stage1.arena.mask,
+            "floor_flatness_mm": flatness.astype(np.float32), "burnt_in_patch": stage1.burnt_in_patch}
+
+
+def _steps_mm(columns: Columns) -> np.ndarray:
+    """How far the animal's centroid moved from each frame's previous one, mm; NaN for the first frame and where
+    either frame has no animal."""
+    x = np.where(columns.found, columns.x_mm, np.nan)
+    y = np.where(columns.found, columns.y_mm, np.nan)
+    out = np.full(columns.n, np.nan, np.float32)
+    if columns.n > 1:
+        out[1:] = np.hypot(np.diff(x), np.diff(y))
+    return out
+
+
+def _upright(crops: np.ndarray, axes: np.ndarray) -> np.ndarray:
+    """The cabled track's crops, cut along each frame's body axis ``axes``, turned back to the image's axes."""
+    import cv2
+
+    size = crops.shape[-1]
+    half = (size - 1) / 2.0
+    out = np.zeros_like(crops)
+    for i, (crop, axis) in enumerate(zip(crops, axes)):
+        if not np.isfinite(axis):
+            continue
+        ca, sa = math.cos(float(axis)), math.sin(float(axis))
+        to_crop = np.array([[ca, sa, half - ca * half - sa * half], [-sa, ca, half + sa * half - ca * half]],
+                           dtype=np.float32)
+        out[i] = cv2.warpAffine(crop, to_crop, (size, size), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    return out
+
+
+def _dashed_box(image: np.ndarray, x0: float, y0: float, x1: float, y1: float, colour, dash: int = 6) -> None:
+    import cv2
+
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    for (ax, ay), (bx, by) in zip(corners, corners[1:]):
+        length = math.hypot(bx - ax, by - ay)
+        if length <= 0:
+            continue
+        for start in np.arange(0.0, length, 2 * dash):
+            stop = min(length, start + dash)
+            p = (int(round(ax + (bx - ax) * start / length)), int(round(ay + (by - ay) * start / length)))
+            q = (int(round(ax + (bx - ax) * stop / length)), int(round(ay + (by - ay) * stop / length)))
+            cv2.line(image, p, q, colour, 1, cv2.LINE_AA)
+
+
+def _overlay(prepared: Prepared, raw_boxes: list, box: tuple, scale: int, shown: dict, masks: np.ndarray,
+             *, tethered: bool) -> np.ndarray:
+    """The full-frame view of each frame shown: the heights over the arena's bounding box ``box`` as
+    ``results.mp4`` colours them, enlarged ``scale`` times, with the pixels that hold no depth in
+    ``OVERLAY_NO_DEPTH``; the arena's outline, on the untethered track in ``OVERLAY_WHOLE_ARENA`` and thicker on
+    a frame that searched the whole arena (the cabled track searches it on every frame); the animal's outline
+    (its crop's mask brought back onto the image) and its centroid; and on the untethered track the local window
+    the tracker searched, dashed. ``raw_boxes`` are the raw frames cut to
+    ``box``; ``shown`` the streaming pass's columns of the frames shown; ``masks`` their crops' masks."""
     import cv2
     import matplotlib
 
+    from moseq2_extract.depth.cable.frame import FLAG_BODY
+    from moseq2_extract.depth.crop import crop_matrix
+
     stage1 = prepared.stage1
-    box = _arena_box(stage1.arena.mask)
     y0, x0, y1, x1 = box
+    h, w = y1 - y0, x1 - x0
     background = stage1.effective_background_mm[y0:y1, x0:x1].astype(np.float32)
     usable = stage1.height_background_valid[y0:y1, x0:x1]
     colours = (matplotlib.colormaps["jet"](np.arange(256))[:, :3] * 255).astype(np.uint8)
     low, high = MOVIE_HEIGHTS_MM
+    shift = 4
+    unit = float(1 << shift)
     outline, _ = cv2.findContours(stage1.arena.mask[y0:y1, x0:x1].astype(np.uint8), cv2.RETR_EXTERNAL,
-                                  cv2.CHAIN_APPROX_SIMPLE)
-    rows, cols = np.nonzero(stage1.arena.mask)
-    left, top = (float(cols.min()), float(rows.min())) if cols.size else (0.0, 0.0)
-    fx = prepared.intrinsics.fx
-    side_mm = prepared.output.crop_size_px * prepared.output.pixel_size_mm
-    out = np.empty((len(raw_frames), y1 - y0, x1 - x0, 3), np.uint8)
-    for i, raw in enumerate(raw_frames):
-        depth = raw[y0:y1, x0:x1].astype(np.float32)
-        heights = (background + np.float32(drifts[i])) - depth
-        heights[(depth <= 0) | ~usable] = 0.0
-        image = colours[np.clip((heights - low) * (255.0 / (high - low)), 0, 255).astype(np.uint8)].copy()
-        cv2.polylines(image, outline, True, (255, 255, 255), 1)
-        if found[i] and np.isfinite(scalars["centroid_x_px"][i]):
-            cx = float(scalars["centroid_x_px"][i]) + left - x0
-            cy = float(scalars["centroid_y_px"][i]) + top - y0
-            z = float(z_mm[i]) if np.isfinite(z_mm[i]) and z_mm[i] > 100 else float(stage1.arena.floor_depth_mm)
-            side = side_mm * fx / z
-            angle = float(path.heading[i])
-            corners = cv2.boxPoints(((cx, cy), (side, side), math.degrees(angle))).astype(np.int32)
-            cv2.polylines(image, [corners], True, (255, 255, 255), 1)
-            tip = (int(round(cx + 0.45 * side * math.cos(angle))), int(round(cy + 0.45 * side * math.sin(angle))))
-            cv2.arrowedLine(image, (int(round(cx)), int(round(cy))), tip, (255, 255, 255), 1, tipLength=0.3)
+                                  cv2.CHAIN_APPROX_NONE)
+    arena = [np.round((c.astype(np.float32) + 0.5) * scale * unit).astype(np.int32) for c in outline]
+    output = prepared.output
+    size = output.crop_size_px
+    out = np.empty((len(raw_boxes), h * scale, w * scale, 3), np.uint8)
+    for i, depth in enumerate(raw_boxes):
+        depth = depth.astype(np.float32)
+        heights = (background + np.float32(shown["drift_mm"][i])) - depth
+        missing = depth <= 0
+        heights[missing | ~usable] = 0.0
+        image = colours[np.clip((heights - low) * (255.0 / (high - low)), 0, 255).astype(np.uint8)]
+        image[missing] = OVERLAY_NO_DEPTH
+        image = np.ascontiguousarray(np.repeat(np.repeat(image, scale, axis=0), scale, axis=1))
+        whole = not tethered and bool(shown["full_arena"][i])
+        cv2.polylines(image, arena, True, OVERLAY_WHOLE_ARENA if whole else OVERLAY_ARENA, 3 if whole else 1,
+                      cv2.LINE_AA, shift)
+        if not tethered and np.isfinite(shown["window_x0"][i]):
+            _dashed_box(image, (shown["window_x0"][i] - x0) * scale, (shown["window_y0"][i] - y0) * scale,
+                        (shown["window_x1"][i] - x0) * scale, (shown["window_y1"][i] - y0) * scale,
+                        (255, 255, 255))
+        if shown["found"][i]:
+            cx, cy = float(shown["x_px"][i]), float(shown["y_px"][i])
+            z = float(shown["z_mm"][i]) if np.isfinite(shown["z_mm"][i]) else float(stage1.arena.floor_depth_mm)
+            angle = float(shown["axis"][i]) if tethered else 0.0
+            to_image = crop_matrix(cx - x0, cy - y0, angle, z, stage1.intrinsics, size, output.pixel_size_mm)
+            to_image[:, :2] *= scale
+            to_image[:, 2] = (to_image[:, 2] + 0.5) * scale - 0.5
+            body = (masks[i] & FLAG_BODY) if tethered else masks[i]
+            on_image = cv2.warpAffine((body > 0).astype(np.uint8), to_image, (w * scale, h * scale),
+                                      flags=cv2.INTER_NEAREST)
+            animal, _ = cv2.findContours(on_image, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.drawContours(image, animal, -1, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.drawContours(image, animal, -1, (255, 255, 255), 1, cv2.LINE_AA)
+            centre = (int(round((cx - x0 + 0.5) * scale * unit)), int(round((cy - y0 + 0.5) * scale * unit)))
+            radius = int(round(max(2.0, 1.5 * scale) * unit))
+            cv2.circle(image, centre, radius + int(unit), (0, 0, 0), -1, cv2.LINE_AA, shift)
+            cv2.circle(image, centre, radius, (255, 255, 255), -1, cv2.LINE_AA, shift)
         out[i] = image
-    return box, out
+    return out
 
 
-def preview_clip(recording: str | os.PathLike, start_frame: int, seconds: float = PREVIEW_SECONDS,
-                 margin: float = PREVIEW_MARGIN_S, *, tethered: bool = False, probe: Probe | None = None,
-                 pixel_size_mm: float | None = None, crop_size_px: int | None = None,
-                 threads: int = 2) -> PreviewClip:
-    """Extract ``seconds`` of ``recording`` from frame ``start_frame`` for the extraction preview (``PreviewClip``).
+class Previewer:
+    """One recording opened for the extraction preview: read once (``prepare``), then any number of timeline
+    points (``point``) and clips (``clip``) from it, nothing written.
 
-    ``margin`` seconds more are extracted on each side, as far as the recording goes, so the heading model
-    and the smoother see what they see in the full extraction; the cabled track's repair is fitted on the
-    clip and its margins only. ``probe``, ``pixel_size_mm`` and ``crop_size_px`` are as ``extract`` takes them.
-    Nothing is written.
+    ``tethered``, ``probe``, ``pixel_size_mm`` and ``crop_size_px`` are as ``extract`` takes them; on the cabled
+    track a rat-sized animal is refused here (``cable.refiner.require_mouse_scale``). ``threads`` is the cores
+    the networks run on. ``still`` is what the preview shows once per recording: ``background_mm`` (the
+    background heights are measured against), ``arena_mask``, ``floor_flatness_mm`` (the background's height
+    above the fitted floor plane inside the arena, NaN outside) and ``burnt_in_patch``.
+
+    **The timeline** is the points ``timeline_starts`` spreads evenly across the recording, one every
+    ``TIMELINE_EVERY_S`` seconds within the track's fewest and most ``TIMELINE_POINTS``, each extracting
+    ``TIMELINE_FRAMES`` frames from its start through the streaming pass and the heading model, as ``extract``
+    does.
     """
-    from moseq2_extract.depth.qc import frame_qc as qc_of
 
-    with models.limit_library_threads():
-        segmenter = models.session("segmenter", threads)
-        prepared = prepare(recording, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                           crop_size_px=crop_size_px)
-        if tethered:
+    def __init__(self, recording: str | os.PathLike, *, tethered: bool = False, probe: Probe | None = None,
+                 pixel_size_mm: float | None = None, crop_size_px: int | None = None, threads: int = 2):
+        self.tethered = bool(tethered)
+        self.threads = int(threads)
+        with models.limit_library_threads():
+            self.segmenter = models.session("segmenter", self.threads)
+            prepared = prepare(recording, self.segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
+                               crop_size_px=crop_size_px)
+        if self.tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
             require_mouse_scale(prepared.probe, prepared.name)
+        self.still = _still(prepared)
+        prepared.samples = prepared.samples[:0]
+        self.prepared = prepared
+
+    @property
+    def name(self) -> str:
+        return self.prepared.name
+
+    @property
+    def probe(self) -> Probe:
+        """The probe as measured, or as the project cached it."""
+        return self.prepared.probe
+
+    @property
+    def n_frames(self) -> int:
+        return self.prepared.n_frames
+
+    @property
+    def fps(self) -> float:
+        return self.prepared.fps
+
+    def time_s(self, frame: int) -> float:
+        """Seconds from the recording's first frame to ``frame``, by its timestamps."""
+        times = self.prepared.timestamps_ms
+        frame = min(max(0, int(frame)), self.n_frames - 1)
+        return float(times[frame] - times[0]) / 1000.0
+
+    @property
+    def duration_s(self) -> float:
+        return self.time_s(self.n_frames - 1) + 1.0 / self.fps
+
+    def frame_at(self, seconds: float) -> int:
+        """The first frame at or after ``seconds`` from the recording's first frame, by its timestamps; the last
+        frame past the end."""
+        times = self.prepared.timestamps_ms
+        at = int(np.searchsorted(times - times[0], float(seconds) * 1000.0 - 1e-6))
+        return min(max(0, at), self.n_frames - 1)
+
+    def timeline_starts(self) -> np.ndarray:
+        """The first frame of each timeline point, in time order (class docstring)."""
+        length = TIMELINE_FRAMES[self.tethered]
+        fewest, most = TIMELINE_POINTS[self.tethered]
+        room = max(0, self.n_frames - length)
+        n = int(min(max(fewest, round(self.duration_s / TIMELINE_EVERY_S[self.tethered])), most))
+        n = max(1, min(n, room // length + 1))
+        return np.unique(np.linspace(0, room, n).round().astype(np.int64))
+
+    def point(self, start_frame: int) -> dict:
+        """One timeline point: ``TIMELINE_FRAMES`` frames from ``start_frame`` through the streaming pass and the
+        heading model. ``frame``, ``time_s`` and ``frames`` say which; then, over those frames, ``found`` (the
+        share with an animal), ``segmentation`` (the segmenter's mean probability, 0 for a frame without an
+        animal), ``heading`` (the heading model's mean confidence over the frames with an animal; None for none),
+        ``jump_mm`` (the largest step of the centroid from one frame to the next), and by track ``whole_arena``
+        (untethered: the share of the frames after the tracker's start that searched the whole arena) or
+        ``cable`` (cabled: the cable's mean share of the body; None with no animal)."""
+        from moseq2_extract.depth.track import BOOTSTRAP_FRAMES
+
+        prepared = self.prepared
+        length = TIMELINE_FRAMES[self.tethered]
+        first = min(max(0, int(start_frame)), max(0, self.n_frames - length))
+        last = min(self.n_frames, first + length)
+        with models.limit_library_threads():
+            columns = _first_pass(prepared, first, last, _NoCache(), None, tethered=self.tethered,
+                                  threads=self.threads, segmenter=self.segmenter)
+            path = trajectory(columns, prepared.timestamps_ms[first:last], prepared.nominal_ms)
+        found = np.asarray(columns.found, bool)
+        steps = _steps_mm(columns)
+        point = {"frame": first, "time_s": self.time_s(first), "frames": last - first,
+                 "found": float(found.mean()) if found.size else 0.0,
+                 "segmentation": float(np.mean(columns.probability)) if found.size else 0.0,
+                 "heading": float(np.mean(path.confidence[found])) if found.any() else None,
+                 "jump_mm": float(np.nanmax(steps)) if np.isfinite(steps).any() else 0.0}
+        if self.tethered:
+            point["cable"] = float(np.mean(columns.cable_fraction[found])) if found.any() else None
+        else:
+            tracked = columns.full_arena[BOOTSTRAP_FRAMES:] if last - first > BOOTSTRAP_FRAMES else columns.full_arena
+            point["whole_arena"] = float(np.mean(tracked)) if tracked.size else 0.0
+        return point
+
+    def clip(self, start_frame: int, seconds: float = PREVIEW_SECONDS,
+             margin: float = PREVIEW_MARGIN_S) -> PreviewClip:
+        """Extract ``seconds`` from frame ``start_frame`` (``PreviewClip``), with ``margin`` seconds more on each
+        side, as far as the recording goes, so the heading model and the smoother see what they see in the full
+        extraction; the cabled track's repair is fitted on the clip and its margins only."""
+        from moseq2_extract.depth.qc import frame_qc as qc_of
+
+        prepared = self.prepared
+        tethered = self.tethered
         n_total = prepared.n_frames
         fps = prepared.fps
         start = min(max(0, int(start_frame)), max(0, n_total - 1))
@@ -717,48 +898,53 @@ def preview_clip(recording: str | os.PathLike, start_frame: int, seconds: float 
         pad = int(round(margin * fps))
         first, last = max(0, start - pad), min(n_total, stop + pad)
         size = prepared.output.crop_size_px
+        box = _arena_box(prepared.stage1.arena.mask)
+        y0, x0, y1, x1 = box
+        scale = max(1, int(round(OVERLAY_SIDE / max(y1 - y0, x1 - x0))))
         cache = MemoryCache(size, cabled=tethered)
-        raw_frames: list = []
+        raw_boxes: list = []
 
         class _Keep:
-            """Holds the raw frames shown, beside the cache, as the writer appends."""
+            """Holds the arena's box of each raw frame shown, beside the cache, as the writer appends."""
 
             def __init__(self):
                 self.k = 0
 
             def write(self, raw, drift_mm):
                 if start <= first + self.k < stop:
-                    raw_frames.append(np.array(raw, copy=True))
+                    raw_boxes.append(np.array(raw[y0:y1, x0:x1], copy=True))
                 self.k += 1
 
             def close(self):
                 pass
 
-        columns = _first_pass(prepared, first, last, cache, _Keep(), tethered=tethered, threads=threads,
-                              segmenter=segmenter)
-        path = trajectory(columns, prepared.timestamps_ms[first:last], prepared.nominal_ms)
-        finals = np.zeros((last - first, size, size), np.uint8)
+        with models.limit_library_threads():
+            columns = _first_pass(prepared, first, last, cache, _Keep(), tethered=tethered, threads=self.threads,
+                                  segmenter=self.segmenter)
+            path = trajectory(columns, prepared.timestamps_ms[first:last], prepared.nominal_ms)
+            finals = np.zeros((last - first, size, size), np.uint8)
 
-        def write(at, frames, masks):
-            finals[at:at + len(frames)] = frames
+            def write(at, frames, masks):
+                finals[at:at + len(frames)] = frames
 
-        written = second_pass(cache, columns, path, prepared.output, write, tethered=tethered)
-        scalars = _scalars(prepared, columns, path, written)
-        shown = slice(start - first, stop - first)
-        unrotated = cache.slab(start - first, stop - first)[0]
-        traces = qc_of(columns, path.confidence, written.cable_cleaned, tethered=tethered)
-        traces = {key: value[shown] for key, value in traces.items()}
-        found = np.asarray(columns.found, bool)[shown]
-        box, overlay = _overlay(prepared, raw_frames, columns.drift_mm[shown],
-                                {key: value[shown] for key, value in scalars.items()},
-                                Trajectory(*(getattr(path, f)[shown] for f in ("flips", "crop_angle", "heading",
-                                                                                "confidence", "x_mm", "y_mm"))),
-                                found, columns.z_mm[shown])
-        stage1 = prepared.stage1
-        flatness = np.where(stage1.arena.mask, stage1.arena.floor_plane_mm - stage1.background.depth_mm, np.nan)
-        still = {"background_mm": stage1.effective_background_mm, "arena_mask": stage1.arena.mask,
-                 "floor_flatness_mm": flatness.astype(np.float32), "burnt_in_patch": stage1.burnt_in_patch}
-        timeline = _timeline(prepared, segmenter)
-    return PreviewClip(recording=prepared.name, tethered=tethered, fps=fps, frames=np.arange(start, stop),
-                       still=still, overlay_box=box, overlay=overlay, unrotated=unrotated, final=finals[shown],
-                       traces=traces, timeline=timeline, probe=prepared.probe)
+            written = second_pass(cache, columns, path, prepared.output, write, tethered=tethered)
+            shown = slice(start - first, stop - first)
+            crops, masks, _ = cache.slab(start - first, stop - first)
+            values = {key: value[shown] for key, value in columns.as_dict().items()}
+            unrotated = _upright(crops, values["axis"]) if tethered else crops
+            traces = qc_of(columns, path.confidence, written.cable_cleaned, tethered=tethered)
+            traces = {key: value[shown] for key, value in traces.items()}
+            traces["jump_mm"] = _steps_mm(columns)[shown]
+            overlay = _overlay(prepared, raw_boxes, box, scale, values, masks, tethered=tethered)
+        return PreviewClip(recording=prepared.name, tethered=tethered, fps=fps, frames=np.arange(start, stop),
+                           overlay_box=box, overlay_scale=scale, overlay=overlay, unrotated=unrotated,
+                           final=finals[shown], traces=traces, probe=prepared.probe)
+
+
+def preview_clip(recording: str | os.PathLike, start_frame: int, seconds: float = PREVIEW_SECONDS,
+                 margin: float = PREVIEW_MARGIN_S, *, tethered: bool = False, probe: Probe | None = None,
+                 pixel_size_mm: float | None = None, crop_size_px: int | None = None,
+                 threads: int = 2) -> PreviewClip:
+    """One clip of ``recording`` (``Previewer.clip``), opening the recording for that clip alone."""
+    return Previewer(recording, tethered=tethered, probe=probe, pixel_size_mm=pixel_size_mm,
+                     crop_size_px=crop_size_px, threads=threads).clip(start_frame, seconds, margin)

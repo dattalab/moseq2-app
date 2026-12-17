@@ -532,6 +532,15 @@ class AnimalTracker:
                 max_probability=chosen.max_probability, filled=filled, filled_fraction=patch.filled_fraction,
                 valid_fraction=patch.valid_fraction, axis_angle_rad=step.angle_rad, drift_mm=drift,
                 jump_mm=step.jump_mm, n_blobs=found.n_blobs, pixel_size_mm=self.pixel_size_mm,
-                exterior_y=found.exterior_y, exterior_x=found.exterior_x)
+                exterior_y=found.exterior_y, exterior_x=found.exterior_x, window_px=_window_box(found))
         self._exclude = self.tracker.exclude_box(self.stage1.arena.mm_per_px)
         return result
+
+
+def _window_box(found: Pass) -> tuple[float, float, float, float] | None:
+    """``(x0, y0, x1, y1)``: the image box a local pass's window covered; None for a full-arena pass."""
+    if found.full_arena:
+        return None
+    ax, tx, ay, ty = found.raw_to_logits
+    rows, cols = found.logits.shape[-2:]
+    return (-tx / ax, -ty / ay, (cols - tx) / ax, (rows - ty) / ay)

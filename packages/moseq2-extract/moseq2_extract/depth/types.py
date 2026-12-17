@@ -204,6 +204,8 @@ found, measured at the animal's own depth.
 - ``pixel_size_mm``: the crop's pixel.
 - ``exterior_y``, ``exterior_x``: int32, the image pixels outside the arena the 3D test accepted in
   the pass's window.
+- ``window_px``: ``(x0, y0, x1, y1)``, the image box the local window covered, for a frame the local
+  window ran on; None for a full-arena pass.
 """
 
 from __future__ import annotations
@@ -446,3 +448,4 @@ class FrameResult:
     pixel_size_mm: float = 2.0
     exterior_y: np.ndarray | None = None
     exterior_x: np.ndarray | None = None
+    window_px: tuple[float, float, float, float] | None = None

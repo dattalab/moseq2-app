@@ -202,6 +202,8 @@ _COLUMNS = {
     "jump_mm": (np.float32, np.nan), "n_blobs": (np.int32, 0), "drift_mm": (np.float32, 0.0),
     "body_px": (np.float32, 0.0), "cable_px": (np.float32, 0.0), "max_height_mm": (np.float32, 0.0),
     "exterior_touch": (bool, False), "cable_fraction": (np.float32, 0.0),
+    "window_x0": (np.float32, np.nan), "window_y0": (np.float32, np.nan), "window_x1": (np.float32, np.nan),
+    "window_y1": (np.float32, np.nan),
 }
 
 
@@ -210,8 +212,9 @@ class Columns:
     its centroid in the image and in mm from the optical axis, its depth, its body axis, length, width and area,
     the head and tail network's probability, the segmentation's mean and peak probability, whether the full arena
     was searched, the share of the animal's pixels filled, the tracker's jump, the blobs seen, the floor drift,
-    and on the cabled track the crop's body and cable pixels, its highest point, whether a cable touches the body
-    from outside and the cable's share of the body."""
+    on the untethered track the image box of the local window that found the animal (``window_x0`` to
+    ``window_y1``, NaN for a full-arena pass), and on the cabled track the crop's body and cable pixels, its
+    highest point, whether a cable touches the body from outside and the cable's share of the body."""
 
     def __init__(self, n: int):
         self.n = int(n)
@@ -337,6 +340,8 @@ class UntetheredTrack:
         c.probability[k] = result.probability
         c.max_probability[k] = result.max_probability
         c.filled_fraction[k] = result.filled_fraction
+        if result.window_px is not None:
+            c.window_x0[k], c.window_y0[k], c.window_x1[k], c.window_y1[k] = result.window_px
         window = self.cropper.window(result.centroid_px)
         mask = candidate_window_mask(candidate, window)
         self.cropper.crop(raw, result.centroid_px, result.axis_angle_rad, candidate.z_mouse_mm, result.drift_mm,
