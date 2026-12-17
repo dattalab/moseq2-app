@@ -14,7 +14,8 @@ reader or writer thread left running, even while the reader is still on its way 
 and that the writer drops what is still queued after one, which frames ``frame_range`` picks,
 what happens when the timestamps and the frames differ in number (a second of frames past the last
 timestamp left out, one frame more stopping the extraction before a frame is read, extra timestamps
-unused), and the preview's clip.
+unused), that an Azure Kinect ``.mkv`` extracted for its first frames reads none past them and records the
+frames it holds at least, while one extracted whole records its frame count, and the preview's clip.
 """
 
 from __future__ import annotations
@@ -394,6 +395,54 @@ def test_timestamps_past_the_last_frame_are_left_unused(recording, tmp_path):
     with h5py.File(h5, "r") as f:
         assert f["frames"].shape[0] == f["timestamps"].shape[0] == N_FRAMES
     assert read_record(h5)["options"]["timestamps_left_out"] == 5
+
+
+MKV_FRAMES = 60
+
+
+@pytest.fixture(scope="module")
+def azure_recording(tmp_path_factory):
+    """The walking recording as an Azure Kinect ``.mkv``: raw depth samples, one frame a packet, so how far a read
+    went is exact, and its own frame times with no timestamp file."""
+    return walking_recording(tmp_path_factory.mktemp("azure") / "session", "mkv", MKV_FRAMES, raw=True)
+
+
+def _pts(i, fps=30):
+    """The time ``depth_scenes.write_mkv`` stamps on frame ``i``, ms."""
+    return round(i * 1000 / fps)
+
+
+def _recording_facts(h5):
+    from moseq2_common.records import read_record
+
+    return next(i for i in read_record(h5)["inputs"] if isinstance(i, dict) and i["path"].endswith("depth.mkv"))
+
+
+def test_an_mkv_extraction_of_its_first_frames_reads_no_frame_past_them(azure_recording, tmp_path, monkeypatch):
+    """Sampling reads across the whole recording, as it does for every kind; nothing else reads past frame 24, so
+    the frames are not counted to the end and the record says how many there are at least."""
+    from depth_scenes import log_depth_reads
+
+    read = log_depth_reads(monkeypatch, sampling=False)
+    h5 = extract(azure_recording, tmp_path, num_frames=25)
+
+    assert max(read) == _pts(24)
+    with h5py.File(h5, "r") as f:
+        assert f["frames"].shape[0] == 25
+        np.testing.assert_allclose(f["timestamps"][()], [_pts(i) for i in range(25)])
+        assert f["metadata/fps"][()] == pytest.approx(30.0, rel=1e-3)
+    facts = _recording_facts(h5)
+    assert facts["frame_count_at_least"] == 25 and "frame_count" not in facts
+
+
+def test_an_mkv_extraction_of_every_frame_records_its_frame_count(azure_recording, tmp_path):
+    h5 = extract(azure_recording, tmp_path)
+
+    with h5py.File(h5, "r") as f:
+        assert f["frames"].shape[0] == MKV_FRAMES
+        np.testing.assert_allclose(f["timestamps"][()], [_pts(i) for i in range(MKV_FRAMES)])
+    facts = _recording_facts(h5)
+    assert facts["frame_count"] == MKV_FRAMES and "frame_count_at_least" not in facts
 
 
 @pytest.mark.parametrize("trim, num_frames, setting", [((-1, 0), None, "extract.frame_trim"),

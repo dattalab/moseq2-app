@@ -3,7 +3,8 @@
 The gaps where the camera dropped frames are every interval longer than 1.75 nominal ones, and a
 recording with no timestamps anywhere stops with the error every extraction gives for it. Matched to
 the frames, extra timestamps go unused, up to a second of frames past the last timestamp are left
-out, and more stops the extraction: no timestamp is made up.
+out, and more stops the extraction: no timestamp is made up. An mkv's own stamps are read no further
+than the frames asked for.
 """
 
 from __future__ import annotations
@@ -85,6 +86,15 @@ def test_an_mkv_without_a_file_uses_its_frame_stamps(tmp_path):
     found, source = timestamps.find(recording)
     assert source.startswith("the frame timestamps inside") and found.size == 6
     assert np.diff(found) == pytest.approx([33.333, 33.333, 66.667, 33.333, 33.333], abs=1)
+
+
+def test_an_mkv_s_own_frame_stamps_are_read_only_as_far_as_asked(tmp_path):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", np.full((10, 48, 64), 600, np.uint16)))
+    found, source = timestamps.find(recording, 4)
+    assert source == timestamps.own_times(recording) and found.size == 4
+    assert recording.n_frames_known is None
+    found, _ = timestamps.find(recording, 50)
+    assert found.size == 10 and recording.n_frames_known == 10
 
 
 def test_no_timestamps_anywhere_gives_the_extraction_error(tmp_path):

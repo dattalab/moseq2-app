@@ -2,11 +2,11 @@
 
 ``open_recording`` reads what the recording says about itself (frame size, frame rate, length, an
 Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
-order, from any start frame, in one pass; ``Recording.sample`` reads frames spread across the whole
-recording for the background. ``frames`` takes a ``threading.Event`` that ends the pass when set:
-every loop that reads, decodes or passes over frames checks it, so a reader thread stops within a
-frame (or one 16 MB read of a ``.tar.gz``) of being asked, even while still on its way to the start
-frame.
+order, from any start frame, in one pass, and nothing past the last frame asked for;
+``Recording.sample`` reads frames spread across the whole recording for the background. ``frames``
+takes a ``threading.Event`` that ends the pass when set: every loop that reads, decodes or passes
+over frames checks it, so a reader thread stops within a frame (or one 16 MB read of a ``.tar.gz``)
+of being asked, even while still on its way to the start frame.
 
 Every frame comes back as a ``(H, W)`` uint16 array of depths in mm, in the machine's byte order.
 For speed a frame is not copied out of the buffer it was read into, so it is read-only for a
@@ -23,10 +23,13 @@ For speed a frame is not copied out of the buffer it was read into, so it is rea
   be read forwards, so every read is one pass from the start of the archive.
 
 Reaching a start frame in a video seeks to the keyframe before it and decodes forward. An ``.avi``
-stamps frames at a constant rate, so a frame's time follows from its index; an ``.mkv`` stamps each
-frame when it was captured, so its frame times are read once
-(``moseq2_extract.io.video._frame_timestamps``, kept while the file is unchanged), which reads the
-whole file.
+stamps frames at a constant rate, so a frame's time follows from its index. An ``.mkv`` stamps each
+frame when it was captured and its header does not count its frames, so its frames are counted, and
+each one's time read, by reading the file from the start without decoding it, only as far as a
+caller asks (``Recording.container_timestamps_ms``, ``Recording.n_frames``), and what was counted is
+kept; the count is exact once a read reaches the end (``Recording.n_frames_known``). Reaching a start
+frame past the frames counted counts up to it, unless ``Recording.place_interval_ms`` is set, which
+finds it by its time instead (the extraction preview).
 """
 
 from __future__ import annotations
@@ -72,6 +75,16 @@ class Recording:
     Azure Kinect calibration file stored in an ``.mkv`` and
     ``depth_mode`` its ``K4A_DEPTH_MODE``. ``text_files`` holds the small files of a ``.tar.gz``
     (``TEXT_MEMBERS``) by name.
+
+    A video whose header does not count its frames (every ``.mkv``) is counted from the start as far as
+    a caller asks: each frame's presentation time, in the stream's time base, joins the frames counted,
+    which are kept, and reaching the end makes the count exact. ``place_interval_ms``, when set, finds a
+    start frame past the frames counted by its time instead of counting up to it, and the count then stays
+    as it is: frame ``k`` is the first frame at or after the last frame counted, frame ``last``, plus
+    ``k - last`` intervals of that many ms (the first frame plus ``k`` of them when none is counted). That
+    is frame ``k`` when the camera dropped no frame between, and a frame earlier for each frame it dropped;
+    the extraction preview reads this way, where reading up to the frame would cost more than the frames
+    it shows.
     """
 
     path: Path
@@ -88,27 +101,88 @@ class Recording:
     dtype: str = "<u2"
     member: str = "depth.dat"
     text_files: dict = field(default_factory=dict)
+    place_interval_ms: float | None = None
+    _counted: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _counted_all: bool = field(default=False, init=False, repr=False, compare=False)
 
     @property
     def n_frames(self) -> int:
-        """The exact number of frames: from the size of a ``.dat``, the header of an ``.avi``, or every
-        frame's timestamp in an ``.mkv`` (which reads through the file once, then is kept)."""
+        """The exact number of frames: from the size of a ``.dat``, the header of an ``.avi``, or by counting
+        every frame of an ``.mkv``, which reads through the file once the first time."""
         if self.exact_count:
             return int(self.n_frames_hint)
-        return len(self._timestamps())
+        self._count_to(None)
+        return len(self._counted)
 
-    def _timestamps(self) -> tuple:
-        from moseq2_extract.io.video import _fingerprint, _frame_timestamps
+    @property
+    def n_frames_known(self) -> int | None:
+        """The exact number of frames when it is known without reading further, else None: a ``.mkv`` is
+        known once a read has counted its frames to the end."""
+        if self.exact_count:
+            return int(self.n_frames_hint)
+        return len(self._counted) if self._counted_all else None
 
-        return _frame_timestamps(str(self.path), self.stream_index, _fingerprint(str(self.path)))
+    def _count_to(self, stop: int | None) -> None:
+        """Count the video's frames from the start until ``stop`` are counted or the file ends (None: to the end),
+        reading its packets without decoding them; a count that must go further reads from the start again."""
+        if self._counted_all or (stop is not None and len(self._counted) >= stop):
+            return
+        counted: list[int] = []
+        reached_end = True
+        with _open(self.path) as container:
+            stream = container.streams[self.stream_index]
+            for packet in container.demux(stream):
+                if packet.pts is None or not packet.size:
+                    continue
+                counted.append(int(packet.pts))
+                if stop is not None and len(counted) >= stop:
+                    reached_end = False
+                    break
+        self._counted = counted
+        self._counted_all = reached_end
 
-    def container_timestamps_ms(self) -> np.ndarray | None:
-        """Every frame's presentation time from the video container, in ms; None for a ``.dat``."""
+    def _time_base(self) -> float:
+        with _open(self.path) as container:
+            return float(container.streams[self.stream_index].time_base)
+
+    def _placing(self) -> bool:
+        """Frames past those counted are found by their time (class docstring), and the count stays as it is."""
+        return self.place_interval_ms is not None and not self._counted_all
+
+    def _placed_pts(self, stream, start: int) -> int:
+        """The time, in ``stream``'s time base, at or after which frame ``start`` is found by its time."""
+        step = float(self.place_interval_ms) / 1000.0 / float(stream.time_base)
+        if self._counted:
+            return int(self._counted[-1]) + int(round((start - len(self._counted) + 1) * step))
+        return int(stream.start_time or 0) + int(round(start * step))
+
+    def container_timestamps_ms(self, start: int = 0, stop: int | None = None) -> np.ndarray | None:
+        """The presentation time of frames ``[start, stop)`` (to the end when ``stop`` is None) from the video
+        container, in ms, read only as far as ``stop``: the same frames ``frames(start, stop)`` reads, so fewer
+        than asked for past the end. None for a ``.dat`` or ``.tar.gz``."""
         if self.kind in ("dat", "tar"):
             return None
-        with _open(self.path) as container:
-            time_base = float(container.streams[self.stream_index].time_base)
-        return np.asarray(self._timestamps(), dtype=np.float64) * time_base * 1000.0
+        start = max(0, int(start))
+        if stop is not None and stop <= start:
+            return np.zeros(0, dtype=np.float64)
+        if self._placing() and (stop is None or stop > len(self._counted)):
+            with _open(self.path) as container:
+                stream = container.streams[self.stream_index]
+                first_pts = self._counted[start] if start < len(self._counted) else self._placed_pts(stream, start)
+                container.seek(first_pts, stream=stream, backward=True, any_frame=False)
+                found = []
+                for packet in container.demux(stream):
+                    if packet.pts is None or not packet.size or packet.pts < first_pts:
+                        continue
+                    found.append(int(packet.pts))
+                    if stop is not None and len(found) >= stop - start:
+                        break
+                time_base = float(stream.time_base)
+        else:
+            self._count_to(stop)
+            found = self._counted[start:stop]
+            time_base = self._time_base()
+        return np.asarray(found, dtype=np.float64) * time_base * 1000.0
 
     def frames(self, start: int = 0, stop: int | None = None, threads: int = 2, *,
                stop_event: threading.Event | None = None) -> Iterator[tuple[int, np.ndarray]]:
@@ -190,19 +264,26 @@ class Recording:
                     return
                 yield index, _as_depth(frame.to_ndarray())
                 index += 1
+                if stop is not None and index >= stop:  # read nothing past the last frame asked for
+                    return
 
     def _start_pts(self, stream, start: int) -> int | None:
         """The presentation time of frame ``start``, or None past the end. An ``.avi`` stamps its frames at
         a constant rate, one frame duration apart, so the time follows from the index; an ``.mkv`` stamps
-        each frame when it was captured, so frame ``start``'s time is read from the list of every frame's
-        time, which costs one read through the file the first time."""
+        each frame when it was captured, so frame ``start``'s time is the one counted for it, counting up to
+        it the first time, or with ``place_interval_ms`` past the frames counted, the time it is found at or
+        after (class docstring)."""
         if self.kind == "avi" and stream.base_rate:
             if self.exact_count and start >= self.n_frames_hint:
                 return None
             step = 1.0 / (float(stream.base_rate) * float(stream.time_base))
             return int(stream.start_time or 0) + int(round(start * step))
-        timestamps = self._timestamps()
-        return timestamps[start] if start < len(timestamps) else None
+        if start < len(self._counted):
+            return self._counted[start]
+        if self._placing():
+            return self._placed_pts(stream, start)
+        self._count_to(start + 1)
+        return self._counted[start] if start < len(self._counted) else None
 
     def _raw_packets(self, container, stream, start, stop, first_pts, stop_event=None):
         dtype = ">u2" if stream.codec_context.pix_fmt == "gray16be" else "<u2"
@@ -227,6 +308,8 @@ class Recording:
                         return
                     yield index, _as_depth(decoded.to_ndarray())
                     index += 1
+            if stop is not None and index >= stop:  # read nothing past the last frame asked for
+                return
 
     def sample(self, n: int = 200) -> tuple[np.ndarray, np.ndarray]:
         """``(indices, frames)``: up to ``n`` frames spread evenly across the recording, as a ``(K, H, W)``
