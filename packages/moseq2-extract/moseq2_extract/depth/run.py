@@ -901,10 +901,10 @@ def _overlay(prepared: Prepared, raw_boxes: list, box: tuple, scale: int, shown:
     """The full-frame view of each frame shown: the heights over the arena's bounding box ``box`` as
     ``results.mp4`` colours them, enlarged ``scale`` times, with the pixels that hold no depth in
     ``OVERLAY_NO_DEPTH``; the arena's outline, on the untethered track in ``OVERLAY_WHOLE_ARENA`` and thicker on
-    a frame that searched the whole arena (the cabled track searches it on every frame); the animal's outline
-    (its crop's mask brought back onto the image) and its centroid; and on the untethered track the local window
-    the tracker searched, dashed. ``raw_boxes`` are the raw frames cut to
-    ``box``; ``shown`` the streaming pass's columns of the frames shown; ``masks`` their crops' masks."""
+    a frame that searched the whole arena; the animal's outline (its crop's mask brought back onto the image) and
+    its centroid; and on the untethered track the local window the tracker searched, dashed. ``raw_boxes`` are
+    the raw frames cut to ``box``; ``shown`` the streaming pass's columns of the frames shown; ``masks`` their
+    crops' masks."""
     import cv2
     import matplotlib
 
