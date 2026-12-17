@@ -1,8 +1,11 @@
-"""Which blob of the cable model's body probability is the animal, and its uniform silhouette.
+"""Which blob of a network's body logits is the animal, and its uniform silhouette.
 
-``select_component`` thresholds the body probability at 0.5 inside the pixels an animal may occupy
-(the arena on the grid, dilated by one pixel, or any valid pixel), labels the 8-connected blobs and
-keeps those of ``MIN_AREA_PX`` to ``MAX_AREA_PX`` grid pixels. For each it measures:
+``select_component`` reads logits, the cable model's body channel or the segmenter's output. It
+thresholds them at the logit of the probability threshold (0 for 0.5, so a pixel is body exactly
+where its probability reaches 0.5) inside the pixels an animal may occupy (the arena on the grid,
+dilated by one pixel, or any valid pixel), labels the 8-connected blobs and keeps those of
+``MIN_AREA_PX`` to ``MAX_AREA_PX`` grid pixels. Probabilities, ``sigmoid`` of the logits clipped to
+``[-20, 20]``, are computed on each kept blob's own pixels only. For each blob it measures:
 
 - ``p``: its mean probability; ``v``: the fraction of its pixels with a valid depth; ``s``: the
   fraction on a static object; ``h90``: the 90th percentile of its valid pixels' heights (0 when
@@ -41,7 +44,7 @@ import numpy as np
 
 from moseq2_extract.depth import model_contract as mc
 
-__all__ = ["GATE_PX", "MAX_AREA_PX", "MIN_AREA_PX", "ReferenceArea", "Selection", "select_component",
+__all__ = ["GATE_PX", "MAX_AREA_PX", "MIN_AREA_PX", "ReferenceArea", "Selection", "logit", "select_component",
            "silhouette_moments"]
 
 MIN_AREA_PX = 35
@@ -56,18 +59,20 @@ _REFERENCE_HISTORY = 400
 _REFERENCE_FIRST = 20
 _REFERENCE_EVERY = 10
 _MIN_MOMENT_PX = 10
+_LOGIT_CLIP = 20.0
 
 
 @dataclass
 class Selection:
-    """The chosen blob: ``mask`` (bool, over the probability's grid), its ``centre`` ``(x, y)`` (or the
-    previous position when nothing was chosen), its mean ``probability`` (0 when nothing was chosen),
-    and ``n_blobs``, the blobs within the area range."""
+    """The chosen blob: ``mask`` (bool, over the logits' grid), its ``centre`` ``(x, y)`` (or the
+    previous position when nothing was chosen), its mean ``probability`` and its highest
+    ``max_probability`` (0 when nothing was chosen), and ``n_blobs``, the blobs within the area range."""
 
     mask: np.ndarray
     centre: tuple[float, float] | None
     probability: float
     n_blobs: int
+    max_probability: float = 0.0
 
 
 @dataclass
@@ -81,18 +86,26 @@ class _Blob:
     dead: bool
     valid_fraction: float
     height_p90: float
+    box: tuple[slice, slice]
+    max_probability: float
 
 
-def select_component(probability: np.ndarray, previous: tuple[float, float] | None, reference_area: float | None,
+def logit(probability: float) -> float:
+    """The logit at which a pixel's probability reaches ``probability``."""
+    return math.log(probability / (1.0 - probability))
+
+
+def select_component(logits: np.ndarray, previous: tuple[float, float] | None, reference_area: float | None,
                      *, allow: np.ndarray, height_mm: np.ndarray, valid: np.ndarray, static: np.ndarray,
                      gate_px: float = GATE_PX, threshold: float = mc.CABLE_BODY_PROBABILITY,
                      min_area: int = MIN_AREA_PX, max_area: int = MAX_AREA_PX) -> Selection:
-    """The blob of ``probability`` that is the animal (module docstring).
+    """The blob of ``logits`` that is the animal (module docstring); ``threshold`` is the probability a
+    body pixel reaches.
 
     ``allow``: bool, the pixels an animal may occupy. ``height_mm``: float32 heights. ``valid``: bool,
-    pixels with a valid depth. ``static``: bool, static objects. All over ``probability``'s grid.
+    pixels with a valid depth. ``static``: bool, static objects. All over ``logits``' grid.
     """
-    body = (probability >= threshold) & allow
+    body = (logits >= logit(threshold)) & allow
     n_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(body.astype(np.uint8), connectivity=8)
     empty = np.zeros_like(body)
     if n_labels <= 1:
@@ -103,13 +116,18 @@ def select_component(probability: np.ndarray, previous: tuple[float, float] | No
         area = int(stats[label, cv2.CC_STAT_AREA])
         if area < min_area or area > max_area:
             continue
-        pixels = labels == label
-        mean_p = float(probability[pixels].mean())
+        u0, v0 = int(stats[label, cv2.CC_STAT_LEFT]), int(stats[label, cv2.CC_STAT_TOP])
+        box = (slice(v0, v0 + int(stats[label, cv2.CC_STAT_HEIGHT])),
+               slice(u0, u0 + int(stats[label, cv2.CC_STAT_WIDTH])))
+        pixels = labels[box] == label
+        p = _sigmoid(logits[box][pixels])
+        mean_p = float(p.mean())
         x, y = float(centroids[label, 0]), float(centroids[label, 1])
-        v_frac = float(valid[pixels].mean())
-        s_frac = float(static[pixels].mean())
-        valid_pixels = pixels & valid
-        h90 = float(np.percentile(height_mm[valid_pixels], 90)) if np.any(valid_pixels) else 0.0
+        on_valid = valid[box][pixels]
+        v_frac = float(on_valid.mean())
+        s_frac = float(static[box][pixels].mean())
+        valid_heights = height_mm[box][pixels][on_valid]
+        h90 = float(np.percentile(valid_heights, 90)) if valid_heights.size else 0.0
         dead = (v_frac < 0.08 and h90 < 6.0) or (s_frac > 0.45 and v_frac < 0.25)
         if reference_area and reference_area > 20:
             area_term = -1.8 * abs(math.log(max(area, 1.0) / reference_area))
@@ -118,7 +136,7 @@ def select_component(probability: np.ndarray, previous: tuple[float, float] | No
         depth_term = 1.6 * min(v_frac, 0.6) - 2.5 * s_frac + (0.6 if h90 >= 10.0 else -1.5)
         score = area_term + 2.5 * (mean_p - 0.5) + depth_term
         distance = math.hypot(x - previous[0], y - previous[1]) if previous is not None else 0.0
-        blobs.append(_Blob(label, x, y, score, distance, mean_p, dead, v_frac, h90))
+        blobs.append(_Blob(label, x, y, score, distance, mean_p, dead, v_frac, h90, box, float(p.max())))
     n_blobs = len(blobs)
     if not blobs:
         return Selection(empty, previous, 0.0, n_blobs)
@@ -142,7 +160,13 @@ def select_component(probability: np.ndarray, previous: tuple[float, float] | No
                 return Selection(empty, previous, 0.0, n_blobs)
             real.sort(key=lambda b: b.score, reverse=True)
             best = real[0]
-    return Selection(labels == best.label, (best.x, best.y), best.probability, n_blobs)
+    mask = np.zeros_like(body)
+    mask[best.box] = labels[best.box] == best.label
+    return Selection(mask, (best.x, best.y), best.probability, n_blobs, best.max_probability)
+
+
+def _sigmoid(logits: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(logits, -_LOGIT_CLIP, _LOGIT_CLIP)))
 
 
 class ReferenceArea:

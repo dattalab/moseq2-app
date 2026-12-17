@@ -1,15 +1,18 @@
 """The depth extraction's reader returns every frame of every recording kind as it was written.
 
 Each kind is written in the test from a synthetic scene and read back: in order from the start and
-from a later frame, and sampled across the recording. An ``.mkv``, with its depth stored as an Azure
-Kinect stores it (raw samples) and as FFV1, is read and counted no further than a read asks, and read
-by time. The same frames sample the same in every container that counts its frames. A copy that did not finish (a video cut short, at a frame's end or inside one) and a
-``metadata.json`` that is not a JSON object are refused by name. A real recording of each kind on durable
-storage is read too, when it is there.
+from a later frame, and sampled across the recording, and ended early by the stop event a reader
+thread is handed. An ``.mkv``, with its depth stored as an Azure Kinect stores it (raw samples) and as
+FFV1, is read and counted no further than a read asks, and read by time; reading its frames counts
+them and keeps each one's time, and a count goes on from the last frame counted. The same frames sample
+the same in every container that counts its frames. A copy that did not finish (a video cut short, at a
+frame's end or inside one) and a ``metadata.json`` that is not a JSON object are refused by name. A real
+recording of each kind on durable storage is read too, when it is there.
 """
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -151,6 +154,42 @@ def test_an_mkv_s_frame_count_is_exact_once_a_read_reaches_its_end(tmp_path, fra
     recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, raw=True))
     assert len(recording.container_timestamps_ms(0, 100)) == 40
     assert recording.n_frames_known == 40
+
+
+def _stamped(i, dropped_after=10):
+    """The time ``write_mkv`` stamps on frame ``i`` of a recording that dropped one frame after ``dropped_after``."""
+    return _pts(i if i <= dropped_after else i + 1)
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["raw-samples", "ffv1"])
+def test_reading_an_mkv_s_frames_to_its_end_counts_them_and_keeps_each_one_s_time(tmp_path, frames, monkeypatch, raw):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=raw))
+    np.testing.assert_array_equal(_read(recording), frames)
+    read = log_depth_reads(monkeypatch)
+
+    assert recording.n_frames_known == 40 and recording.n_frames == 40
+    times = recording.container_timestamps_ms()
+    assert read == []
+    np.testing.assert_allclose(times, [_stamped(i) for i in range(40)])
+    assert [recording.frame_time_ms(i) for i in range(40)] == list(times)
+
+
+def test_a_read_that_stops_early_counts_what_it_read_and_a_count_goes_on_from_there(tmp_path, frames, monkeypatch):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=True))
+    _read(recording, 0, 25)
+    read = log_depth_reads(monkeypatch)
+
+    assert recording.count(25) == 25 and read == [] and recording.n_frames_known is None
+    assert recording.count(30) == 30 and recording.n_frames_known is None
+    assert recording.count() == 40 and recording.n_frames_known == 40
+    assert _pts(0) not in read and max(read) == _stamped(39)  # on from the last frame counted, not from the start
+    np.testing.assert_allclose(recording.container_timestamps_ms(), [_stamped(i) for i in range(40)])
+
+
+def test_a_count_asked_for_more_frames_than_an_mkv_holds_is_exact(tmp_path, frames):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, raw=True))
+    assert recording.count(10) == 10 and recording.n_frames_known is None
+    assert recording.count(100) == 40 and recording.n_frames_known == 40
 
 
 def test_an_mkv_placed_by_time_reads_the_frame_at_that_time(tmp_path, frames):
@@ -412,3 +451,44 @@ def test_a_real_tarball_reads_the_same_frames_as_its_unpacked_dat():
     recording = _real("tar")
     unpacked = _real("dat")
     np.testing.assert_array_equal(_read(recording, 0, 30), _read(unpacked, 0, 30))
+
+
+# -- the stop event ---------------------------------------------------------------------------------------------------
+
+_NAMES = {"write_dat": "depth.dat", "write_avi": "depth.avi", "write_tar": "s.tar.gz", "write_mkv": "rec.mkv"}
+
+
+@pytest.mark.parametrize("writer", [write_dat, write_avi, write_tar, write_mkv])
+@pytest.mark.parametrize("start", [0, 13])
+def test_the_frames_end_with_no_error_once_their_stop_event_is_set(tmp_path, frames, writer, start):
+    recording = open_recording(writer(tmp_path / _NAMES[writer.__name__], frames))
+    stop = threading.Event()
+    got = []
+    for index, frame in recording.frames(start, stop_event=stop):
+        got.append(index)
+        np.testing.assert_array_equal(frame, frames[index])
+        if len(got) == 5:
+            stop.set()
+    assert got == list(range(start, start + 5))
+
+
+@pytest.mark.parametrize("writer", [write_dat, write_avi, write_tar, write_mkv])
+def test_a_stop_event_set_before_the_first_frame_reads_none(tmp_path, frames, writer):
+    """A ``.tar.gz`` stops while it is still reading its way to the start frame, a video while decoding forward
+    from the keyframe before it."""
+    recording = open_recording(writer(tmp_path / _NAMES[writer.__name__], frames))
+    stop = threading.Event()
+    stop.set()
+    assert list(recording.frames(30, stop_event=stop)) == []
+
+
+def test_a_real_azure_mkv_raw_track_ends_once_its_stop_event_is_set():
+    """From the first frame: a later start would list the timestamps of all 159 GB first."""
+    recording = _real("mkv")
+    stop = threading.Event()
+    got = []
+    for index, _ in recording.frames(0, 40, stop_event=stop):
+        got.append(index)
+        if len(got) == 3:
+            stop.set()
+    assert got == [0, 1, 2]

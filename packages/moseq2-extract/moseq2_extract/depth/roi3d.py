@@ -18,7 +18,10 @@ needs to put those pixels back without letting in wall reflections:
 
 1. Keeps band pixels whose depth, corrected for drift, is in their range (a first pass on the raw
    integers with bounds widened by 45 mm avoids converting the window, when the drift is within
-   44 mm).
+   44 mm). A window without a band pixel, the usual case while the animal is away from the wall,
+   is recognised from the band's integral image without reading the frame; a window more than 1.5
+   times larger than the whole band (the full-arena pass) runs the first pass over the list of band
+   pixels instead of every pixel of the window. Both find the same pixels in the same order.
 2. Drops each kept pixel's 3D point straight onto the floor plane and keeps it when that foot lands
    inside the arena, and in front of an opaque wall, at least 8 mm further inside than the wall's
    own foot.
@@ -65,6 +68,8 @@ _CORE_AREA_MM2 = 70.0
 _BRIDGE_PX = 2
 _MAX_STEPS = 55
 _EMPTY = np.empty((0,), dtype=np.int32)
+#: A window larger than this many times the band's pixel count takes the band's pixel list for step 1.
+_SPARSE_WINDOW_RATIO = 1.5
 
 
 def _floor_normal(floor_plane_mm, mask, intrinsics):
@@ -146,12 +151,15 @@ def build_roi3d(background_mm: np.ndarray, arena: Arena, intrinsics: Intrinsics,
         z_hi[band] = hi
         z_lo_u16[band] = np.clip(np.floor(lo - _U16_MARGIN_MM), 1.0, 65534.0).astype(np.uint16)
         z_hi_u16[band] = np.clip(np.ceil(hi + _U16_MARGIN_MM), 0.0, 65534.0).astype(np.uint16)
+    band_ys, band_xs = np.nonzero(band)
 
     return Roi3D(shape=(height, width), fx=float(intrinsics.fx), fy=float(intrinsics.fy), cx=float(intrinsics.cx),
                  cy=float(intrinsics.cy), normal=(nx, ny, nz), plane_offset=d, mm_per_px=float(mm_px), rays_x=rays_x,
                  rays_y=rays_y, floor_plane_mm=floor, background_mm=bg, background_valid=bg_valid,
                  static_wall=static_wall, wall_foot_dist_mm=wall_foot, arena_mask=mask, outer_band=band,
                  signed_dist_mm=signed, z_lo_mm=z_lo, z_hi_mm=z_hi, z_lo_u16=z_lo_u16, z_hi_u16=z_hi_u16,
+                 band_count=cv2.integral(band.astype(np.uint8)), band_ys=band_ys, band_xs=band_xs,
+                 band_lo_u16=z_lo_u16[band_ys, band_xs], band_hi_u16=z_hi_u16[band_ys, band_xs],
                  wall_foreground_mm=WALL_FOREGROUND_MM, wall_foot_margin_mm=WALL_FOOT_MARGIN_MM,
                  min_rear_height_mm=MIN_REAR_HEIGHT_MM, max_rear_height_mm=MAX_REAR_HEIGHT_MM,
                  max_step_mm=MAX_STEP_MM, min_seed_area_mm2=MIN_SEED_AREA_MM2)
@@ -162,17 +170,45 @@ def with_min_seed_area(roi3d: Roi3D, min_seed_area_mm2: float) -> Roi3D:
     return replace(roi3d, min_seed_area_mm2=float(min_seed_area_mm2))
 
 
+def _has_band(roi3d, y0, x0, y1, x1) -> bool:
+    """Whether the window holds any band pixel."""
+    count = roi3d.band_count
+    if count is None:
+        return bool(np.any(roi3d.outer_band[y0:y1, x0:x1]))
+    return int(count[y1, x1]) - int(count[y0, x1]) - int(count[y1, x0]) + int(count[y0, x0]) > 0
+
+
+def _rough_band(raw, roi3d, y0, x0, y1, x1):
+    """``(gy, gx, z)``: the band pixels of the window inside their widened bounds, in row-major order, from the
+    band's pixel list; None when the window is not large enough for the list to be the faster way."""
+    ys, xs = roi3d.band_ys, roi3d.band_xs
+    if ys is None or ys.size == 0 or (y1 - y0) * (x1 - x0) <= _SPARSE_WINDOW_RATIO * ys.size:
+        return None
+    values = raw[ys, xs]
+    rough = (values <= roi3d.band_hi_u16) & (values >= roi3d.band_lo_u16)
+    height, width = roi3d.shape
+    if y0 > 0 or x0 > 0 or y1 < height or x1 < width:
+        rough &= (ys >= y0) & (ys < y1) & (xs >= x0) & (xs < x1)
+    index = np.nonzero(rough)[0]
+    return ys[index], xs[index], values[index]
+
+
 def _in_range(raw, drift, roi3d, y0, x0, y1, x1):
     """Image coordinates and depths of band pixels in the window whose depth fits their range (step 1)."""
     window = raw[y0:y1, x0:x1]
     d = np.float32(drift)
     if abs(drift) <= _U16_MAX_DRIFT_MM:
-        rough = (window <= roi3d.z_hi_u16[y0:y1, x0:x1]) & (window >= roi3d.z_lo_u16[y0:y1, x0:x1])
-        ly, lx = np.nonzero(rough)
-        if lx.size == 0:
+        listed = _rough_band(raw, roi3d, y0, x0, y1, x1)
+        if listed is None:
+            rough = (window <= roi3d.z_hi_u16[y0:y1, x0:x1]) & (window >= roi3d.z_lo_u16[y0:y1, x0:x1])
+            ly, lx = np.nonzero(rough)
+            gy, gx = ly + y0, lx + x0
+            z = window[ly, lx]
+        else:
+            gy, gx, z = listed
+        if gx.size == 0:
             return None
-        gy, gx = ly + y0, lx + x0
-        z = window[ly, lx].astype(np.float32)
+        z = z.astype(np.float32)
         exact = (z <= (roi3d.z_hi_mm[gy, gx] + d)) & (z >= (roi3d.z_lo_mm[gy, gx] + d))
         if not np.any(exact):
             return None
@@ -262,7 +298,7 @@ def exterior_pixels(raw: np.ndarray, drift_mm: float, roi3d: Roi3D, y0: int = 0,
     y1 = height if y1 is None else min(height, int(y1))
     x1 = width if x1 is None else min(width, int(x1))
     y0, x0 = max(0, int(y0)), max(0, int(x0))
-    if y1 <= y0 or x1 <= x0 or not np.any(roi3d.outer_band[y0:y1, x0:x1]):
+    if y1 <= y0 or x1 <= x0 or not _has_band(roi3d, y0, x0, y1, x1):
         return _EMPTY, _EMPTY
     found = _in_range(raw, drift_mm, roi3d, y0, x0, y1, x1)
     if found is None:

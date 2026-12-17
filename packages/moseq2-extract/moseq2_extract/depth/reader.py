@@ -4,7 +4,10 @@
 Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
 order, from any start frame, in one pass, and nothing past the last frame asked for;
 ``Recording.sample`` reads frames spread across the whole recording for the background: the same
-frames whatever the container, when it counts its frames (``Recording.sample``).
+frames whatever the container, when it counts its frames (``Recording.sample``). ``frames`` takes a
+``threading.Event`` that ends the pass when set: every loop that reads, decodes or passes over frames
+checks it, so a reader thread stops within a frame (or one 16 MB read of a ``.tar.gz``) of being asked,
+even while still on its way to the start frame.
 
 Every frame comes back as a ``(H, W)`` uint16 array of depths in mm, in the machine's byte order.
 For speed a frame is not copied out of the buffer it was read into, so it is read-only for a
@@ -34,11 +37,15 @@ A ``metadata.json`` (beside a ``.dat``, or inside a ``.tar.gz``) that is not a J
 Reaching a start frame in a video seeks to the keyframe before it and decodes forward. An ``.avi``
 stamps frames at a constant rate, so a frame's time follows from its index. An ``.mkv`` stamps each
 frame when it was captured and its header does not count its frames, so its frames are counted, and
-each one's time read, by reading the file from the start without decoding it, only as far as a
-caller asks (``Recording.container_timestamps_ms``, ``Recording.n_frames``), and what was counted is
-kept; the count is exact once a read reaches the end (``Recording.n_frames_known``). Reaching a start
-frame past the frames counted counts up to it, unless ``Recording.place_interval_ms`` is set, which
-finds it by its time instead (the extraction preview).
+each one's time kept, as they are read: ``Recording.frames`` counts each frame it reads past the
+frames counted, and ``Recording.count`` (with ``Recording.container_timestamps_ms`` and
+``Recording.n_frames``) reads packets without decoding them, on from the last frame counted, only as
+far as a caller asks. What was counted is kept, and the count is exact once a read reaches the end
+(``Recording.n_frames_known``), so an extraction that reads every frame counts the file in the same
+read. ``Recording.frame_time_ms`` gives a counted frame's time. Reaching a start frame past the frames
+counted counts up to it, unless ``Recording.place_interval_ms`` is set, which finds it by its time
+instead (the extraction preview); a read that starts at a frame found by its time counts nothing. A
+recording is read by one thread at a time.
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ import json
 import os
 import struct
 import tarfile
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -111,18 +119,18 @@ class Recording:
     one, and ``n_frames_hint`` its frame count from the header or the duration, or exact for a
     ``.dat`` and an ``.avi`` whose header counts its frames (``exact_count``). ``calibration`` is the
     Azure Kinect calibration file stored in an ``.mkv`` and
-    ``depth_mode`` its ``K4A_DEPTH_MODE``. ``text_files`` holds the small files of a ``.tar.gz``
-    (``TEXT_MEMBERS``) by name.
+    ``depth_mode`` its ``K4A_DEPTH_MODE``. ``time_base`` is a video's time base in seconds.
+    ``text_files`` holds the small files of a ``.tar.gz`` (``TEXT_MEMBERS``) by name.
 
     A video whose header does not count its frames (every ``.mkv``) is counted from the start as far as
-    a caller asks: each frame's presentation time, in the stream's time base, joins the frames counted,
-    which are kept, and reaching the end makes the count exact. ``place_interval_ms``, when set, finds a
-    start frame past the frames counted by its time instead of counting up to it, and the count then stays
-    as it is: frame ``k`` is the first frame at or after the last frame counted, frame ``last``, plus
-    ``k - last`` intervals of that many ms (the first frame plus ``k`` of them when none is counted). That
-    is frame ``k`` when the camera dropped no frame between, and a frame earlier for each frame it dropped;
-    the extraction preview reads this way, where reading up to the frame would cost more than the frames
-    it shows.
+    a caller asks or a read goes: each frame's presentation time, in the stream's time base, joins the
+    frames counted, which are kept, and reaching the end makes the count exact. ``place_interval_ms``,
+    when set, finds a start frame past the frames counted by its time instead of counting up to it, and
+    the count then stays as it is: frame ``k`` is the first frame at or after the last frame counted,
+    frame ``last``, plus ``k - last`` intervals of that many ms (the first frame plus ``k`` of them when
+    none is counted). That is frame ``k`` when the camera dropped no frame between, and a frame earlier
+    for each frame it dropped; the extraction preview reads this way, where reading up to the frame
+    would cost more than the frames it shows.
     """
 
     path: Path
@@ -136,6 +144,7 @@ class Recording:
     calibration: bytes | None = None
     depth_mode: str = ""
     stream_index: int = 0
+    time_base: float | None = None
     dtype: str = "<u2"
     member: str = "depth.dat"
     text_files: dict = field(default_factory=dict)
@@ -146,11 +155,8 @@ class Recording:
     @property
     def n_frames(self) -> int:
         """The exact number of frames: from the size of a ``.dat``, the header of an ``.avi``, or by counting
-        every frame of an ``.mkv``, which reads through the file once the first time."""
-        if self.exact_count:
-            return int(self.n_frames_hint)
-        self._count_to(None)
-        return len(self._counted)
+        every frame of an ``.mkv``, which reads through the file once, past what is counted already."""
+        return self.count()
 
     @property
     def n_frames_known(self) -> int | None:
@@ -160,26 +166,90 @@ class Recording:
             return int(self.n_frames_hint)
         return len(self._counted) if self._counted_all else None
 
+    def count(self, stop: int | None = None) -> int:
+        """The frames from the first, counted as far as ``stop`` (to the end when None): ``stop`` when the recording
+        holds that many, else every frame it holds, and then the count is exact (``n_frames_known``). A recording
+        whose size or header gives its count reads nothing; an ``.mkv`` reads its packets without decoding them, on
+        from the last frame counted."""
+        if self.exact_count:
+            total = int(self.n_frames_hint)
+            return total if stop is None else min(total, int(stop))
+        self._count_to(stop)
+        return len(self._counted) if stop is None else min(len(self._counted), int(stop))
+
+    def frame_time_ms(self, index: int) -> float:
+        """Frame ``index``'s presentation time in ms, from the frames counted: the same value
+        ``container_timestamps_ms`` gives for it. The frame must be counted already (``count``, or a read that has
+        passed it)."""
+        return float(self._counted[index]) * self._time_base() * 1000.0
+
     def _count_to(self, stop: int | None) -> None:
-        """Count the video's frames from the start until ``stop`` are counted or the file ends (None: to the end),
-        reading its packets without decoding them; a count that must go further reads from the start again."""
+        """Count the video's frames until ``stop`` are counted or the file ends (None: to the end), reading its
+        packets without decoding them, on from the last frame counted (from the start when the seek to it misses)."""
         if self._counted_all or (stop is not None and len(self._counted) >= stop):
             return
-        counted: list[int] = []
+        if self._counted and self._count_on(stop):
+            return
+        self._counted.clear()
+        self._count_on(stop)
+
+    def _count_on(self, stop: int | None) -> bool:
+        """``_count_to`` from the last frame counted, found by a seek to its time: False, counting nothing, when the
+        seek lands past it."""
+        counted = self._counted
+        skip, last = 0, None
+        if counted:
+            last = counted[-1]
+            for pts in reversed(counted):  # the frames counted at the last time, to pass over again
+                if pts != last:
+                    break
+                skip += 1
         reached_end = True
         with _open(self.path) as container:
             stream = container.streams[self.stream_index]
+            if last is not None:
+                container.seek(last, stream=stream, backward=True, any_frame=False)
             for packet in container.demux(stream):
                 if packet.pts is None or not packet.size:
                     continue
-                counted.append(int(packet.pts))
+                pts = int(packet.pts)
+                if skip:
+                    if pts < last:
+                        continue
+                    if pts > last:
+                        return False
+                    skip -= 1
+                    continue
+                counted.append(pts)
                 if stop is not None and len(counted) >= stop:
                     reached_end = False
                     break
-        self._counted = counted
         self._counted_all = reached_end
+        return True
+
+    def _counting(self, start: int) -> bool:
+        """Whether a read from frame ``start`` counts the frames it reads past the frames counted: a video counted
+        by reading, read from a frame whose index is exact (not one found by its time, ``place_interval_ms``)."""
+        return not self.exact_count and (start == 0 or start < len(self._counted) or not self._placing())
+
+    def _count_read(self, index: int, pts) -> bool:
+        """Count frame ``index``, read with presentation time ``pts``, when it is the next frame to count. False when
+        the frame carries no time, which ends counting for the read."""
+        if pts is None:
+            return False
+        if index == len(self._counted) and not self._counted_all:
+            self._counted.append(int(pts))
+        return True
+
+    def _read_to_end(self, index: int) -> None:
+        """A counting read reached the end of the file at frame ``index``: the count is exact when it holds every
+        frame before it."""
+        if index == len(self._counted):
+            self._counted_all = True
 
     def _time_base(self) -> float:
+        if self.time_base is not None:
+            return float(self.time_base)
         with _open(self.path) as container:
             return float(container.streams[self.stream_index].time_base)
 
@@ -222,16 +292,18 @@ class Recording:
             time_base = self._time_base()
         return np.asarray(found, dtype=np.float64) * time_base * 1000.0
 
-    def frames(self, start: int = 0, stop: int | None = None, threads: int = 2) -> Iterator[tuple[int, np.ndarray]]:
-        """``(index, frame)`` for frames ``start`` up to ``stop`` (the end when None), in order."""
+    def frames(self, start: int = 0, stop: int | None = None, threads: int = 2, *,
+               stop_event: threading.Event | None = None) -> Iterator[tuple[int, np.ndarray]]:
+        """``(index, frame)`` for frames ``start`` up to ``stop`` (the end when None), in order. The frames
+        end early, without an error, once ``stop_event`` is set."""
         start = max(0, int(start))
         if stop is not None and stop <= start:
             return iter(())
         if self.kind == "dat":
-            return self._dat_frames(start, stop)
+            return self._dat_frames(start, stop, stop_event)
         if self.kind == "tar":
-            return self._tar_frames(start, stop)
-        return self._video_frames(start, stop, threads)
+            return self._tar_frames(start, stop, stop_event)
+        return self._video_frames(start, stop, threads, stop_event)
 
     def _frame_bytes(self) -> int:
         return self.width * self.height * 2
@@ -241,10 +313,10 @@ class Recording:
         frames = frames.reshape(n, self.height, self.width)
         return frames if frames.dtype == np.uint16 else frames.astype(np.uint16)
 
-    def _read_batches(self, f, start: int, stop: int | None) -> Iterator[tuple[int, np.ndarray]]:
+    def _read_batches(self, f, start: int, stop: int | None, stop_event=None) -> Iterator[tuple[int, np.ndarray]]:
         frame_bytes = self._frame_bytes()
         index = start
-        while stop is None or index < stop:
+        while (stop is None or index < stop) and not _stopped(stop_event):
             want = _DAT_BATCH if stop is None else min(_DAT_BATCH, stop - index)
             buffer = f.read(want * frame_bytes)
             n = len(buffer) // frame_bytes
@@ -252,28 +324,33 @@ class Recording:
                 return
             batch = self._from_buffer(buffer, n)
             for j in range(n):
+                if _stopped(stop_event):
+                    return
                 yield index, batch[j]
                 index += 1
             if n < want:
                 return
 
-    def _dat_frames(self, start, stop):
+    def _dat_frames(self, start, stop, stop_event=None):
         with open(self.path, "rb") as f:
             f.seek(start * self._frame_bytes())
-            yield from self._read_batches(f, start, stop)
+            yield from self._read_batches(f, start, stop, stop_event)
 
-    def _tar_frames(self, start, stop):
+    def _tar_frames(self, start, stop, stop_event=None):
         with tarfile.open(self.path, "r|gz") as tar:
             for member in tar:
+                if _stopped(stop_event):
+                    return
                 if member.name == self.member:
                     f = tar.extractfile(member)
-                    _skip(f, start * self._frame_bytes())
-                    yield from self._read_batches(f, start, stop)
+                    _skip(f, start * self._frame_bytes(), stop_event)
+                    yield from self._read_batches(f, start, stop, stop_event)
                     return
 
-    def _video_frames(self, start, stop, threads):
+    def _video_frames(self, start, stop, threads, stop_event=None):
         with _open(self.path) as container:
             stream = container.streams[self.stream_index]
+            counting = self._counting(start)
             first_pts = None
             if start > 0:
                 first_pts = self._start_pts(stream, start)
@@ -282,7 +359,7 @@ class Recording:
                 container.seek(first_pts, stream=stream, backward=True, any_frame=False)
             codec = stream.codec_context
             if codec.name == "rawvideo" and codec.pix_fmt in ("gray16be", "gray16le"):
-                yield from self._raw_packets(container, stream, start, stop, first_pts)
+                yield from self._raw_packets(container, stream, start, stop, first_pts, stop_event, counting)
                 return
             codec.thread_type = "AUTO"
             codec.thread_count = max(1, int(threads))
@@ -295,14 +372,20 @@ class Recording:
                     break
                 except av.FFmpegError as error:
                     raise _incomplete(self.path, index, self._stated(), error) from error
+                if _stopped(stop_event):
+                    return
                 if first_pts is not None and frame.pts is not None and frame.pts < first_pts:
                     continue
                 if stop is not None and index >= stop:
                     return
+                if counting:
+                    counting = self._count_read(index, frame.pts)
                 yield index, _as_depth(frame.to_ndarray())
                 index += 1
                 if stop is not None and index >= stop:  # read nothing past the last frame asked for
                     return
+            if counting:
+                self._read_to_end(index)
             self._check_ended(index, stop)
 
     def _stated(self) -> int | None:
@@ -340,11 +423,13 @@ class Recording:
         self._count_to(start + 1)
         return self._counted[start] if start < len(self._counted) else None
 
-    def _raw_packets(self, container, stream, start, stop, first_pts):
+    def _raw_packets(self, container, stream, start, stop, first_pts, stop_event=None, counting=False):
         dtype = ">u2" if stream.codec_context.pix_fmt == "gray16be" else "<u2"
         expected = self._frame_bytes()
         index = start
         for packet in container.demux(stream):
+            if _stopped(stop_event):
+                return
             if packet.dts is None:
                 continue
             if first_pts is not None and packet.pts is not None and packet.pts < first_pts:
@@ -352,6 +437,8 @@ class Recording:
             if stop is not None and index >= stop:
                 return
             if packet.size == expected:
+                if counting:
+                    counting = self._count_read(index, packet.pts)
                 frame = np.frombuffer(packet, dtype=dtype).reshape(self.height, self.width)
                 yield index, frame if frame.dtype == np.uint16 else frame.astype(np.uint16)
                 index += 1
@@ -361,12 +448,16 @@ class Recording:
                 except av.FFmpegError as error:
                     raise _incomplete(self.path, index, self._stated(), error) from error
                 for decoded in frames:
-                    if stop is not None and index >= stop:
+                    if (stop is not None and index >= stop) or _stopped(stop_event):
                         return
+                    if counting:
+                        counting = self._count_read(index, decoded.pts)
                     yield index, _as_depth(decoded.to_ndarray())
                     index += 1
             if stop is not None and index >= stop:  # read nothing past the last frame asked for
                 return
+        if counting:
+            self._read_to_end(index)
         self._check_ended(index, stop)
 
     def sample(self, n: int = 200) -> tuple[np.ndarray, np.ndarray]:
@@ -473,8 +564,12 @@ class Recording:
         return [indices[k] for k in order], [frames[k] for k in order]
 
 
-def _skip(f, n_bytes: int) -> None:
-    while n_bytes > 0:
+def _stopped(stop_event: threading.Event | None) -> bool:
+    return stop_event is not None and stop_event.is_set()
+
+
+def _skip(f, n_bytes: int, stop_event: threading.Event | None = None) -> None:
+    while n_bytes > 0 and not _stopped(stop_event):
         got = len(f.read(min(n_bytes, 1 << 24)))
         if got == 0:
             return
@@ -633,7 +728,8 @@ def _open_video(path: Path, kind: str) -> Recording:
                          height=int(stream.codec_context.height), fps=fps, duration_s=duration, n_frames_hint=hint,
                          exact_count=exact,
                          calibration=_calibration(container) if kind == "mkv" else None,
-                         depth_mode=stream.metadata.get("K4A_DEPTH_MODE", ""), stream_index=stream.index)
+                         depth_mode=stream.metadata.get("K4A_DEPTH_MODE", ""), stream_index=stream.index,
+                         time_base=float(stream.time_base) if stream.time_base else None)
 
 
 #: What a JSON value other than an object is, as ``MetadataError`` names it.

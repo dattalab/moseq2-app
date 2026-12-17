@@ -19,9 +19,9 @@ import pytest
 from moseq2_extract.depth import model_contract, models
 from moseq2_extract.depth.models import ModelDownloadError, ModelFileError
 
-# The research checkout's copy of the cable model, standing in for the download server.
-CABLE_SOURCE = Path("/n/groups/datta/john/projects/user-support/jahel-bad-extraction/cable_extract_patch/staging/"
-                    "_cable_extract_patch/weights/tethered_a1_convnext_med_5f_local128.onnx")
+# The modernization project's copy of the cable model, standing in for the download server.
+CABLE_SOURCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/scripts/"
+                    "2026-12-16_cabled_cpu_opt/weights/R2_std_attn_mid_128_kd.onnx")
 
 
 @pytest.fixture
@@ -88,6 +88,21 @@ def test_a_missing_shipped_file_names_the_install(tmp_path, monkeypatch):
         models.model_path("segmenter")
 
 
+def test_the_cable_model_is_the_full_precision_distilled_network():
+    model = models.MODELS["cable_refiner"]
+    assert model.filename == "R2_std_attn_mid_128_kd.onnx" and not model.packaged
+    assert model.size == 6_114_039
+    assert model.sha256 == "71aee3d3412a44e539bf6c5dada0e946e9cebc90589a242dd6461e601b2be231"
+    assert [m.key for m in models.MODELS.values() if m.filename.startswith("tethered_a1")] == []
+
+
+@pytest.mark.skipif(not CABLE_SOURCE.is_file(), reason=f"the cable model is not at {CABLE_SOURCE}")
+def test_the_cable_model_source_is_the_file_the_entry_names():
+    model = models.MODELS["cable_refiner"]
+    assert CABLE_SOURCE.stat().st_size == model.size
+    assert hashlib.sha256(CABLE_SOURCE.read_bytes()).hexdigest() == model.sha256
+
+
 def test_the_cable_model_downloads_once_into_the_cache(cache, fake_cable, monkeypatch):
     calls = []
 
@@ -98,7 +113,7 @@ def test_the_cable_model_downloads_once_into_the_cache(cache, fake_cable, monkey
     monkeypatch.setattr(models, "_download", download)
     path = models.model_path("cable_refiner")
     assert path == cache / models.MODELS["cable_refiner"].filename and path.read_bytes() == fake_cable.read_bytes()
-    assert calls == ["https://moseq-data.s3.amazonaws.com/extraction-models/tethered_a1_convnext_med_5f_local128.onnx"]
+    assert calls == ["https://moseq-data.s3.amazonaws.com/extraction-models/R2_std_attn_mid_128_kd.onnx"]
     assert models.model_path("cable_refiner") == path and len(calls) == 1
     assert _left_in(cache) == [path.name]
 
@@ -159,7 +174,7 @@ def test_a_failed_download_says_how_to_get_the_file_by_hand(cache, fake_cable, m
     with pytest.raises(ModelDownloadError) as raised:
         models.model_path("cable_refiner")
     assert "Network is unreachable" in raised.value.message
-    assert "extraction-models/tethered_a1_convnext_med_5f_local128.onnx" in raised.value.fix
+    assert "extraction-models/R2_std_attn_mid_128_kd.onnx" in raised.value.fix
     assert str(cache) in raised.value.fix
     assert _left_in(cache) == []
 
@@ -174,7 +189,10 @@ def test_without_download_an_uncached_file_does_not_reach_the_network(cache, mon
 def test_the_real_cable_model_meets_the_contract_after_download(cache, monkeypatch):
     monkeypatch.setattr(models, "_download", lambda url, destination: shutil.copyfile(CABLE_SOURCE, destination))
     session = models.session("cable_refiner", threads=1)
+    assert session.get_providers() == ["CPUExecutionProvider"]
     assert list(session.get_inputs()[0].shape[1:]) == [11, 128, 128]
+    assert list(session.get_outputs()[0].shape[1:]) == [3, 128, 128]
+    assert len(session.get_inputs()) == 1 and len(session.get_outputs()) == 1
 
 
 def _io(*shape):
