@@ -127,7 +127,7 @@ def test_running_the_cell_only_opens_the_gui(fitted, tmp_path, in_folder):
 def test_waits_for_fit_model_and_shows_nothing_else(tmp_path, in_folder):
     widget = _open(model_project(tmp_path / "project"), in_folder)
 
-    assert widget.status == {"state": "blocked", "blocked": True,
+    assert widget.status == {"state": "blocked", "blocked": True, "made": False,
                              "text": "Waiting for Fit model, which hasn't been run yet. Run it first."}
     assert (widget.page, widget.stages, widget.naming, widget.exportable) == ({}, [], False, False)
 
