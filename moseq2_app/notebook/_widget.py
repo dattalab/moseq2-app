@@ -269,16 +269,29 @@ class _Row:
                  last: bool = True):
         self._reporter, self._key, self._last = reporter, key, last
         self._done = 0
+        #: Steps done since the row's clock began, and a clock restarted since the row last went to the page.
+        self._since_clock = 0
+        self._clock: list | None = None
         begun = {"stage": stage} if stage is not None else {}
         reporter.update(key, state="running", **begun, done=0, total=total, step_times=mark_step([], 0))
 
     def advance(self, n: int = 1) -> None:
         self._done += n
-        self._reporter.advance(self._key, n)
+        self._since_clock += n
+        self._reporter.advance(self._key, n, clock=self._clock)
+        self._clock = None
 
     def start_clock(self) -> None:
-        """Time the row from now (``moseq2_common.report.start_clock``)."""
-        self._reporter.update(self._key, step_times=mark_step([], self._done))
+        """Time the row from now (``moseq2_common.report.start_clock``). A row with no step done since its clock
+        began reads the same timed from now, since its time left waits for steps, so the new clock goes to the
+        page with the row's next step rather than as an update of its own (an extraction's second pass starts
+        its clock before its first slab)."""
+        clock = mark_step([], self._done)
+        if self._since_clock:
+            self._reporter.update(self._key, step_times=clock)
+        else:
+            self._clock = clock
+        self._since_clock = 0
 
     def __enter__(self) -> _Row:
         return self
@@ -354,8 +367,10 @@ class GuiReporter:
     def update(self, key: str, **values) -> None:
         self._widget._update_item(key, values)
 
-    def advance(self, key: str, n: int) -> None:
-        self._widget._advance_item(key, n)
+    def advance(self, key: str, n: int, *, clock: list | None = None) -> None:
+        """``n`` more steps on the row of ``key``; ``clock``, when given, the row's step times from a clock
+        restarted since its last update (``_Row.start_clock``)."""
+        self._widget._advance_item(key, n, clock=clock)
 
 
 class RunningStep(StepWidget):
@@ -599,8 +614,9 @@ class RunningStep(StepWidget):
                 run["checked"] = checked_now()
             self.run = run
 
-    def _advance_item(self, key: str, n: int) -> None:
+    def _advance_item(self, key: str, n: int, *, clock: list | None = None) -> None:
         with self._lock:
             item = self.run.get("items", {}).get(key, {})
             done = item.get("done", 0) + n
-            self._update_item(key, {"done": done, "step_times": mark_step(item.get("step_times") or [], done)})
+            marks = clock if clock is not None else item.get("step_times") or []
+            self._update_item(key, {"done": done, "step_times": mark_step(marks, done)})

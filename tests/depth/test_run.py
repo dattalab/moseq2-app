@@ -7,7 +7,8 @@ real; the cable model stands in as ``cable_scenes.StubSession`` and the network 
 Checked here: the three files an extraction writes and the layout of ``results.h5`` (frames, masks,
 17 scalars, timestamps with their unit, flips False on every frame, even on the cabled track's frames
 whose heading points against the body axis, metadata, the record), that every per-frame dataset holds
-one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p), that two runs
+one row per frame extracted, that ``results.mp4`` plays in a browser (H.264, yuv420p, its index at the front)
+and is the same whatever the cores the extraction is given, that two runs
 write the same frames and scalars to the bit, that the recording's bar counts both passes and ends only
 when the outputs are written, and that a Stop (in either pass) or a failure leaves the folder's previous
 outputs as they were and no temporary file (each on both tracks), that a Stop ends the run with no
@@ -145,6 +146,21 @@ def test_the_movie_plays_in_a_browser(untethered):
         assert stream.codec_context.pix_fmt == "yuv420p"
         assert stream.codec_context.width % 2 == 0 and stream.codec_context.height % 2 == 0
         assert sum(1 for _ in container.decode(stream)) == N_FRAMES
+    data = Path(untethered).with_suffix(".mp4").read_bytes()
+    assert data.index(b"moov") < data.index(b"mdat"), "the index is at the front"
+
+
+def test_the_movie_is_the_same_whatever_the_cores_the_extraction_is_given(recording, tmp_path):
+    import av
+
+    def movie(threads):
+        h5 = extract(recording, tmp_path / str(threads), num_frames=20, threads=threads)
+        with av.open(str(Path(h5).with_suffix(".mp4"))) as container:
+            return np.stack([frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)])
+
+    one = movie(1)
+    assert len(one) == 20
+    np.testing.assert_array_equal(one, movie(3))
 
 
 @pytest.mark.parametrize("tethered", [False, True], ids=["untethered", "cabled"])

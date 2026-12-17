@@ -81,10 +81,15 @@ frames that matter; the results agree with the plain computation to rounding.
 - The stitch orders its unknowns along the window's shorter side and solves the banded system by
   Cholesky when its half-bandwidth is at most 50, and otherwise, or should that fail, by the sparse
   solver.
+- ``fit_repair_model`` and ``repair_slab`` hold numpy's and scipy's BLAS to one thread while they run
+  (``threadpoolctl``) and give it back its threads when they return: their systems are small, and more
+  threads cost more in handing out the work than they save. The rest of the extraction keeps BLAS's own
+  thread count.
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
@@ -135,6 +140,19 @@ _CROSS_3 = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
 _MAX_BAND = 50
 #: Frames per block when projecting onto a basis or reconstructing from it.
 _CHUNK = 256
+
+
+def _one_blas_thread(function: Callable) -> Callable:
+    """``function`` run with numpy's and scipy's BLAS held to one thread (module docstring, the last point)."""
+
+    @functools.wraps(function)
+    def held(*args, **kwargs):
+        from threadpoolctl import threadpool_limits
+
+        with threadpool_limits(limits=1, user_api="blas"):
+            return function(*args, **kwargs)
+
+    return held
 
 
 @dataclass(frozen=True)
@@ -654,6 +672,7 @@ def clean_frames(stats: FrameStats, constants: RepairConstants, n_components: in
     return clean
 
 
+@_one_blas_thread
 def fit_repair_model(stats: FrameStats, read: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
                      height_mm: float, n_components: int = COMPONENTS) -> RepairModel:
     """The recording's repair model (module docstring, the fit).
@@ -761,6 +780,7 @@ def _grow_cable(residual: np.ndarray, body: np.ndarray, current: np.ndarray, see
     return extra
 
 
+@_one_blas_thread
 def repair_slab(heights: np.ndarray, prior_heights: np.ndarray, flags: np.ndarray, found: np.ndarray,
                 model: RepairModel) -> tuple[np.ndarray, np.ndarray]:
     """``(repaired, cable)`` for one slab of crops facing ``+x`` (module docstring, the repair).

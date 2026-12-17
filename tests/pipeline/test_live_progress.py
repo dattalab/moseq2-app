@@ -136,6 +136,31 @@ def test_a_row_whose_clock_is_started_is_timed_from_then(tmp_path):
     assert marks[2][0][0] > marks[1][-1][0], "the clock starts when it is started, not when the bar began"
 
 
+def test_a_clock_started_before_any_step_reaches_the_page_with_the_first_step(tmp_path):
+    """An extraction's second pass starts its clock before its first slab: the row reads the same timed from then,
+    so it is not sent again; its first step carries the new clock."""
+    import time
+
+    from moseq2_common.report import start_clock
+
+    def work(reporter):
+        with working_on("a"):
+            with reporter.stage_progress("a", "Pass 2 of 2", 4, unit="frames", last=True) as bar:
+                time.sleep(0.05)
+                start_clock(bar)
+                bar.advance(4)
+
+    widget = _step(tmp_path, work)
+    seen = _watch(widget, "a")
+    widget.start()
+    run = widget.wait(30)
+
+    assert run["state"] == "finished", widget.problem
+    running = [item for item in seen if item.get("state") == "running"]
+    assert [(item["done"], [done for _, done in item["step_times"]]) for item in running] == [(0, [0]), (4, [0, 4])]
+    assert running[1]["step_times"][0][0] > running[0]["step_times"][0][0], "timed from when the clock started"
+
+
 def test_a_row_whose_work_fails_before_its_bar_shows_the_problem(tmp_path):
     def work(reporter):
         try:
