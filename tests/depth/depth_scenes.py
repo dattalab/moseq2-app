@@ -14,8 +14,9 @@ opaque wall, away from any animal, as a reflection on a glossy wall is.
 
 The writers put frames in a ``.dat`` (with or without ``metadata.json``), an FFV1 ``.avi``, an
 Azure-Kinect-like ``.mkv`` (a ``COLOR`` track before a titled ``DEPTH`` track, ``K4A_DEPTH_MODE`` and a
-calibration attachment; FFV1, since PyAV's Matroska muxer takes no raw 16-bit video), a ``.tar.gz``
-holding a ``depth.dat``, and a timestamp file.
+calibration attachment; the depth FFV1, or the raw 16-bit samples an Azure Kinect stores), a ``.tar.gz``
+holding a ``depth.dat``, and a timestamp file. ``log_depth_reads`` records how far into a video the
+depth reader reads.
 """
 
 from __future__ import annotations
@@ -282,18 +283,26 @@ def azure_calibration(fx_n=0.4929, fy_n=0.4930, cx_n=0.5162, cy_n=0.5007) -> byt
     return json.dumps({"CalibrationInformation": {"Cameras": [colour, depth]}}).encode()
 
 
-def write_mkv(path, frames, fps=30, calibration=None, depth_mode="NFOV_UNBINNED", gap_after=None):
-    """An Azure-Kinect-like ``.mkv``; ``gap_after`` drops one frame's time after that frame, as a dropped frame."""
+def write_mkv(path, frames, fps=30, calibration=None, depth_mode="NFOV_UNBINNED", gap_after=None, raw=False):
+    """An Azure-Kinect-like ``.mkv``; ``gap_after`` drops one frame's time after that frame, as a dropped frame.
+
+    The depth track is FFV1, or with ``raw`` the raw big-endian 16-bit samples an Azure Kinect stores, one
+    frame per packet under the ``b16g`` FourCC. FFmpeg's Matroska muxer writes no FourCC for raw 16-bit grey
+    (its bitmap header says plain RGB, which reads back as 15-bit colour), so the header is given ``b16g``
+    after writing.
+    """
+    import struct
+
     import av
 
     frames = np.asarray(frames, dtype=np.uint16)
     height, width = frames.shape[1:]
-    with av.open(str(path), "w", format="matroska") as out:
+    with av.open(str(path), "w", format="matroska", options={"allow_raw_vfw": "1"} if raw else {}) as out:
         colour = out.add_stream("ffv1", rate=fps)
         colour.width, colour.height, colour.pix_fmt = width, height, "gray"
         colour.metadata["title"] = "COLOR"
-        depth = out.add_stream("ffv1", rate=fps)
-        depth.width, depth.height, depth.pix_fmt = width, height, "gray16le"
+        depth = out.add_stream("rawvideo" if raw else "ffv1", rate=fps)
+        depth.width, depth.height, depth.pix_fmt = width, height, "gray16be" if raw else "gray16le"
         depth.metadata["title"] = "DEPTH"
         depth.metadata["K4A_DEPTH_MODE"] = depth_mode
         for stream in (colour, depth):
@@ -306,12 +315,18 @@ def write_mkv(path, frames, fps=30, calibration=None, depth_mode="NFOV_UNBINNED"
             if gap_after is not None and i == gap_after:
                 skip += 1
             grey = av.VideoFrame.from_ndarray(np.full((height, width), 128, np.uint8), format="gray")
-            deep = av.VideoFrame.from_ndarray(sample, format="gray16le")
+            deep = av.VideoFrame.from_ndarray(sample, format=depth.pix_fmt)
             for frame, stream in ((grey, colour), (deep, depth)):
                 frame.pts, frame.time_base = pts, stream.time_base
                 out.mux(stream.encode(frame))
         out.mux(colour.encode())
         out.mux(depth.encode())
+    if raw:
+        data = bytearray(Path(path).read_bytes())
+        header = struct.pack("<IiiHHI", 40, width, -height, 1, 16, 0)  # BITMAPINFOHEADER, top-down, no FourCC
+        at = data.index(header)
+        data[at + 16:at + 20] = b"b16g"
+        Path(path).write_bytes(bytes(data))
     return Path(path)
 
 
@@ -338,3 +353,59 @@ def write_tar(path, frames, timestamps=True, metadata=True):
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return Path(path)
+
+
+def log_depth_reads(monkeypatch, *, sampling: bool = True) -> list:
+    """The time of every packet the depth reader reads from a video from here on, in the stream's time base: how
+    far into the file it read. Without ``sampling``, packets read by ``Recording.sample``, which reads across
+    the whole recording by design, are left out."""
+    from moseq2_extract.depth import reader
+
+    read, inside_sample = [], [False]
+    real_open, real_sample = reader._open, reader.Recording.sample
+
+    class Logged:
+        def __init__(self, container):
+            self._container = container
+
+        def __getattr__(self, name):
+            return getattr(self._container, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._container.__exit__(*exc)
+
+        def demux(self, *streams):
+            for packet in self._container.demux(*streams):
+                if packet.pts is not None and packet.size and (sampling or not inside_sample[0]):
+                    read.append(int(packet.pts))
+                yield packet
+
+        def decode(self, *streams):  # as PyAV decodes, through the logged demux
+            for packet in self.demux(*streams):
+                yield from packet.decode()
+
+    def sample(self, *args, **kwargs):
+        inside_sample[0] = True
+        try:
+            return real_sample(self, *args, **kwargs)
+        finally:
+            inside_sample[0] = False
+
+    monkeypatch.setattr(reader, "_open", lambda path: Logged(real_open(path)))
+    monkeypatch.setattr(reader.Recording, "sample", sample)
+    return read
+
+
+def sample_without_counting(monkeypatch) -> None:
+    """``Recording.sample`` reads through a copy of the recording from here on, so it counts nothing on the
+    recording itself. A recording as short as these is sampled by reading it whole, which counts its frames before
+    any pass; a long one is sampled by seeking, which counts nothing."""
+    import dataclasses
+
+    from moseq2_extract.depth import reader
+
+    real = reader.Recording.sample
+    monkeypatch.setattr(reader.Recording, "sample", lambda self, *a, **k: real(dataclasses.replace(self), *a, **k))

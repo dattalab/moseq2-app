@@ -57,9 +57,8 @@ def grids(stage1):
     return cable_grid(stage1, CabledTrack.coarse_grid(stage1))
 
 
-def _tracker(stage1, grids, n):
-    return CableTracker(stage1, grids, StubSegmenter(), CableRefiner(grids, session=StubSession(keep_inputs=False)),
-                        n - 1)
+def _tracker(stage1, grids):
+    return CableTracker(stage1, grids, StubSegmenter(), CableRefiner(grids, session=StubSession(keep_inputs=False)))
 
 
 def _frames(path, seed=0):
@@ -97,7 +96,7 @@ STILL = Animal(CX - 20.0, CY + 10.0, angle=0.3)
 
 def test_the_coarse_locator_runs_until_the_lock_then_every_sixty_frames(stage1, grids):
     n = 150
-    tracker = _tracker(stage1, grids, n)
+    tracker = _tracker(stage1, grids)
     out = _run(tracker, _frames([STILL] * n))
     assert [t.index for t in out] == list(range(n))
     coarse = [t.index for t in out if t.full_arena]
@@ -119,7 +118,7 @@ def test_between_heartbeats_a_frame_is_packed_only_around_the_prediction(stage1,
         return frame
 
     monkeypatch.setattr(track_module.CableTracker, "_local", spy)
-    _run(_tracker(stage1, grids, 40), _frames([STILL] * 40))
+    _run(_tracker(stage1, grids), _frames([STILL] * 40))
     assert packed and all(f.local for f in packed)
     u, v = _on_grid(grids, STILL.x, STILL.y)
     for f in packed:
@@ -145,7 +144,7 @@ def dart(stage1, grids):
     """An animal still for 20 frames that darts 54 pixels in one frame, in the middle of a batch of targets, and
     stays there; with a record of every pack and every run of the cable model."""
     n = 40
-    tracker = _tracker(stage1, grids, n)
+    tracker = _tracker(stage1, grids)
     packs, runs = [], []
     real_local, real_run = tracker._local, tracker.refiner.run
 
@@ -174,7 +173,7 @@ def test_the_retry_fires_when_the_animal_darts_to_the_window_edge(dart, grids):
 
 def test_without_the_retry_the_dart_would_have_been_cut_at_the_window_edge(stage1, grids, monkeypatch):
     monkeypatch.setattr(track_module.CableTracker, "_at_edge", lambda self, mask, origin: False)
-    out = _run(_tracker(stage1, grids, 30), _frames([STILL] * DART_AT + [FAR] * 10))
+    out = _run(_tracker(stage1, grids), _frames([STILL] * DART_AT + [FAR] * 10))
     cut = out[DART_AT].selection.mask
     assert not out[DART_AT].full_arena
     assert cut[:, -track_module.RETRY_EDGE_PX:].any()
@@ -204,7 +203,7 @@ def test_a_locally_packed_frame_that_loses_the_animal_retries_on_the_whole_arena
     n = 60
     gone = list(range(30, 44))
     path = [None if k in gone else STILL for k in range(n)]
-    out = _run(_tracker(stage1, grids, n), _frames(path))
+    out = _run(_tracker(stage1, grids), _frames(path))
     assert [t.index for t in out] == list(range(n))
     for t in out:
         assert (t.selection.mask.sum() == 0) == (t.index in gone), t.index
@@ -240,7 +239,7 @@ def test_every_frame_is_handed_back_once_in_order_with_empty_frames_in_place(sta
     out = Pass1(columns, cache, Writer())
     flips = FlipBatch(FlipNetwork(1, session=_FlipSession()), columns)
     cabled = CabledTrack(stage1, probe(), out, flips, StubSegmenter(), CableRefiner(grids, session=StubSession()),
-                         grids, n)
+                         grids)
     cabled.run(enumerate(_frames(path)))
     out.writer.close()
     assert out.committed == n and len(cache.items) == n

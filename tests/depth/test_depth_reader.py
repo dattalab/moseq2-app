@@ -2,7 +2,10 @@
 
 Each kind is written in the test from a synthetic scene and read back: in order from the start and
 from a later frame, and sampled across the recording, and ended early by the stop event a reader
-thread is handed. A real recording of each kind on durable storage is read too, when it is there.
+thread is handed. An ``.mkv``, with its depth stored as an Azure Kinect stores it (raw samples) and as
+FFV1, is read and counted no further than a read asks, and read by time; reading its frames counts
+them and keeps each one's time, and a count goes on from the last frame counted. A real recording of
+each kind on durable storage is read too, when it is there.
 """
 
 from __future__ import annotations
@@ -13,7 +16,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from depth_scenes import Animal, Scene, write_avi, write_dat, write_mkv, write_tar, azure_calibration
+from depth_scenes import (Animal, Scene, azure_calibration, log_depth_reads, write_avi, write_dat, write_mkv,
+                          write_tar)
 from moseq2_extract.depth.reader import RecordingError, open_recording
 
 GROUP = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization")
@@ -101,9 +105,10 @@ def test_an_avi_reads_back_every_frame_from_any_start(tmp_path, frames):
     assert _indices(recording, 40) == []
 
 
-def test_an_mkv_reads_the_depth_track_and_its_calibration(tmp_path, frames):
+@pytest.mark.parametrize("raw", [True, False], ids=["raw-samples", "ffv1"])
+def test_an_mkv_reads_the_depth_track_and_its_calibration(tmp_path, frames, raw):
     calibration = azure_calibration()
-    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, calibration=calibration))
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, calibration=calibration, raw=raw))
     assert recording.kind == "mkv" and recording.depth_mode == "NFOV_UNBINNED"
     assert recording.calibration == calibration
     np.testing.assert_array_equal(_read(recording), frames)
@@ -116,6 +121,96 @@ def test_an_mkv_frame_after_a_dropped_one_is_still_found_by_its_index(tmp_path, 
     np.testing.assert_array_equal(_read(recording, 11, 14), frames[11:14])
     times = recording.container_timestamps_ms()
     assert len(times) == 40 and np.diff(times)[10] == pytest.approx(66.0, abs=1)
+
+
+def _pts(i, fps=30):
+    """The time ``write_mkv`` stamps on frame ``i`` of a recording that dropped none, ms."""
+    return round(i * 1000 / fps)
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["raw-samples", "ffv1"])
+def test_an_mkv_is_read_and_counted_only_as_far_as_asked(tmp_path, frames, monkeypatch, raw):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, raw=raw))
+    read = log_depth_reads(monkeypatch)
+    assert recording.n_frames_known is None
+
+    np.testing.assert_allclose(recording.container_timestamps_ms(0, 12), [_pts(i) for i in range(12)])
+    np.testing.assert_array_equal(_read(recording, 0, 12), frames[:12])
+    np.testing.assert_array_equal(_read(recording, 20, 25), frames[20:25])
+    if raw:  # one packet a frame, so a read that stops at its last frame reads not one packet more
+        assert max(read) == _pts(24)
+    else:  # the decoder's threads take a packet or two ahead of the frame they hand back
+        assert max(read) <= _pts(24 + 2)
+    assert recording.n_frames_known is None
+
+    assert recording.n_frames == 40 and recording.n_frames_known == 40
+    assert max(read) == _pts(39)
+
+
+def test_an_mkv_s_frame_count_is_exact_once_a_read_reaches_its_end(tmp_path, frames):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, raw=True))
+    assert len(recording.container_timestamps_ms(0, 100)) == 40
+    assert recording.n_frames_known == 40
+
+
+def _stamped(i, dropped_after=10):
+    """The time ``write_mkv`` stamps on frame ``i`` of a recording that dropped one frame after ``dropped_after``."""
+    return _pts(i if i <= dropped_after else i + 1)
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["raw-samples", "ffv1"])
+def test_reading_an_mkv_s_frames_to_its_end_counts_them_and_keeps_each_one_s_time(tmp_path, frames, monkeypatch, raw):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=raw))
+    np.testing.assert_array_equal(_read(recording), frames)
+    read = log_depth_reads(monkeypatch)
+
+    assert recording.n_frames_known == 40 and recording.n_frames == 40
+    times = recording.container_timestamps_ms()
+    assert read == []
+    np.testing.assert_allclose(times, [_stamped(i) for i in range(40)])
+    assert [recording.frame_time_ms(i) for i in range(40)] == list(times)
+
+
+def test_a_read_that_stops_early_counts_what_it_read_and_a_count_goes_on_from_there(tmp_path, frames, monkeypatch):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=True))
+    _read(recording, 0, 25)
+    read = log_depth_reads(monkeypatch)
+
+    assert recording.count(25) == 25 and read == [] and recording.n_frames_known is None
+    assert recording.count(30) == 30 and recording.n_frames_known is None
+    assert recording.count() == 40 and recording.n_frames_known == 40
+    assert _pts(0) not in read and max(read) == _stamped(39)  # on from the last frame counted, not from the start
+    np.testing.assert_allclose(recording.container_timestamps_ms(), [_stamped(i) for i in range(40)])
+
+
+def test_a_count_asked_for_more_frames_than_an_mkv_holds_is_exact(tmp_path, frames):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, raw=True))
+    assert recording.count(10) == 10 and recording.n_frames_known is None
+    assert recording.count(100) == 40 and recording.n_frames_known == 40
+
+
+def test_an_mkv_placed_by_time_reads_the_frame_at_that_time(tmp_path, frames):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=True))
+    recording.place_interval_ms = 1000 / 30
+    # Frame k is the one k intervals after the first: frame k itself up to the dropped frame, frame k - 1 after it.
+    np.testing.assert_array_equal(_read(recording, 5, 8), frames[5:8])
+    np.testing.assert_allclose(recording.container_timestamps_ms(5, 8), [_pts(i) for i in range(5, 8)])
+    np.testing.assert_array_equal(_read(recording, 20, 23), frames[19:22])
+    np.testing.assert_allclose(recording.container_timestamps_ms(20, 23), [_pts(i) for i in range(20, 23)])
+    assert recording.n_frames_known is None
+
+
+def test_an_mkv_placed_by_time_counts_on_from_the_last_frame_counted(tmp_path, frames, monkeypatch):
+    recording = open_recording(write_mkv(tmp_path / "rec.mkv", frames, gap_after=10, raw=True))
+    counted = recording.container_timestamps_ms(0, 12)  # frames 0 to 11, past the dropped frame
+    recording.place_interval_ms = 1000 / 30
+    read = log_depth_reads(monkeypatch)
+
+    np.testing.assert_array_equal(_read(recording, 20, 23), frames[20:23])
+    np.testing.assert_allclose(recording.container_timestamps_ms(20, 23), [_pts(i + 1) for i in range(20, 23)])
+    np.testing.assert_allclose(recording.container_timestamps_ms(8, 14),
+                               list(counted[8:]) + [_pts(13), _pts(14)])
+    assert max(read) == _pts(23) and recording.n_frames_known is None
 
 
 def test_a_tarball_reads_its_depth_dat_in_one_pass(tmp_path, frames):

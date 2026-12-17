@@ -3,18 +3,33 @@
 **Extracting a recording** (``extract``) runs in four parts.
 
 1. *What the passes read* (``prepare``): the recording opened (``reader.open_recording``); its
-   timestamps read and matched to its frames before any frame is read (``timestamps.find``,
-   ``timestamps.match``): extra timestamps are left unused, up to a second of frames past the last
-   timestamp are left out, and more stops the extraction (``timestamps.TimestampCountError``); the
-   frame interval the passes use from the timestamps' median interval
-   (``timestamps.nominal_interval_ms``) and the frame rate written for the steps after from the same
-   median to the nearest whole frame per second (``moseq2_common.timestamps.rate_from_timestamps``, else
-   the rate the video declares); its lens (``intrinsics.resolve``); ``SAMPLE_FRAMES`` frames spread across
-   it and Stage 1 built from them (``stage1.build_stage1``); the startup probe, measured on those frames
-   (``probe.probe_recording``) or the one a project cached, and the background switched as the probe found
-   the recording (``probe.apply_probe``). The frames extracted are ``[first, last)`` of the frames with a
-   timestamp (``frame_range``): ``num_frames`` takes the first of those, and ``frame_trim``'s end trim
-   counts back from the last of them.
+   timestamps read and matched to its frames (``timestamps.find``, ``timestamps.match``): extra
+   timestamps are left unused, up to a second of frames past the last timestamp are left out, and more
+   stops the extraction (``timestamps.TimestampCountError``); the frame interval the passes use from the
+   median interval of the timestamps read (``timestamps.nominal_interval_ms``) and the frame rate
+   written for the steps after from the same median to the nearest whole frame per second
+   (``moseq2_common.timestamps.rate_from_timestamps``, else the rate the video declares); its lens
+   (``intrinsics.resolve``); ``SAMPLE_FRAMES`` frames spread across it and Stage 1 built from them
+   (``stage1.build_stage1``); the startup probe, measured on those frames (``probe.probe_recording``) or
+   the one a project cached, and the background switched as the probe found the recording
+   (``probe.apply_probe``). The frames extracted are ``[first, last)`` of the frames with a timestamp
+   (``frame_range``): ``num_frames`` takes the first of those, and ``frame_trim``'s end trim counts back
+   from the last of them.
+
+   A recording whose size or header gives its frame count has its timestamps matched before any frame
+   is read. An ``.mkv`` states only its length in time, so its frames are counted by reading them, and
+   an extraction counts them in its streaming pass (``prepare``'s ``count_in_pass``) rather than
+   reading the file once beforehand: without a timestamp file, it carries one time per frame
+   (``timestamps.own_times``), the times of its first ``TIMED_FRAMES`` frames are read for the interval
+   and rate the pass starts from, the pass keeps each frame's time as it reads it, and the interval and
+   rate are taken again from every time read once it ends; with one, the pass reads up to its last
+   timestamp and the rule is applied once it ends, counting at most one frame more than the rule allows
+   past it, so a timestamp file that stops too early stops the extraction at the end of the pass, with
+   nothing written. The pass's bar and per-frame arrays work from the length the file states until the
+   pass reaches the end, and the outputs hold exactly the frames read (``_settle``). An end trim needs the
+   count first, and so does ``num_frames`` stopping before a timestamp file's last timestamp, since the
+   rule looks past it; those count an ``.mkv`` before the pass as far as they need: without a timestamp
+   file to its end (or to ``num_frames``), with one no further than the rule looks.
 2. *The streaming pass* (``loop.stream``) over those frames through the track ``tethered`` picks
    (``loop.UntetheredTrack``, ``loop.CabledTrack``), each frame's crop written to the pass-one cache
    (``output.FrameCache``) and its picture to ``results.mp4`` (``output.Movie``). The cabled track
@@ -48,7 +63,8 @@ memory; crops are on disk between the passes and in slabs after.
 pixel: the recording's own probe's, or the project's (``moseq2_extract.project``), the largest over
 every included recording, so every session of a project shares one scale.
 
-**The record.** The recording (its frame count, frame size, frame rate and lens), the timestamp file and
+**The record.** The recording (its frame count, or ``frame_count_at_least`` for an ``.mkv`` read only as
+far as ``num_frames``; its frame size, frame rate and lens), the timestamp file and
 ``metadata.json`` are the run's inputs; what the run found goes in its options (``Record.ran_with``): the
 SHA-256 of each model file it ran on (``model_fingerprints``), the probe as measured, the background mode,
 the lens's source, the output crop, the heights the movie colours from first colour to last
@@ -62,8 +78,10 @@ for the project's probe cache.
 memory: the timeline's points, a few seconds each spread across the recording, each saying how sure the
 passes were there (``Previewer.point``); and a clip of ``seconds`` from a frame, with ``margin`` seconds
 more on each side so the heading model and the smoother see what they see in the full extraction
-(``Previewer.clip``, ``PreviewClip``), with the full-frame view drawn over it (``_overlay``).
-``preview_clip`` opens a recording for one clip.
+(``Previewer.clip``, ``PreviewClip``), with the full-frame view drawn over it (``_overlay``). It reads
+only the frames it shows: an ``.mkv`` without a timestamp file has the times of its first
+``TIMED_FRAMES`` frames read, and a frame past them is found by its time
+(``reader.Recording.place_interval_ms``). ``preview_clip`` opens a recording for one clip.
 """
 
 from __future__ import annotations
@@ -109,9 +127,10 @@ from moseq2_extract.depth.stage1 import build_stage1
 from moseq2_extract.depth.types import Intrinsics, Probe, Stage1
 
 __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS", "SAMPLE_FRAMES",
-           "SLAB_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS", "FrameRangeError", "Prepared",
-           "PreviewClip", "Previewer", "Trajectory", "extract", "frame_range", "measure_probe", "model_fingerprints",
-           "model_keys", "prepare", "preview_clip", "second_pass", "timeline_order", "trajectory"]
+           "SLAB_FRAMES", "TIMED_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS",
+           "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract", "frame_range",
+           "measure_probe", "model_fingerprints", "model_keys", "prepare", "preview_clip", "second_pass",
+           "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
 SAMPLE_FRAMES = 200
@@ -125,6 +144,10 @@ SLAB_FRAMES = 3000
 #: The preview's clip: how long it shows, and the margin extracted on each side of it, in seconds.
 PREVIEW_SECONDS = 10.0
 PREVIEW_MARGIN_S = 5.0
+#: Frames from the first whose times are read from an ``.mkv`` without a timestamp file before any frame is
+#: extracted, for the frame interval and rate: the extraction's streaming pass starts from them and reads the
+#: rest, and the preview finds a frame past them by its time (``reader.Recording.place_interval_ms``).
+TIMED_FRAMES = 300
 #: The frame rate assumed for a recording whose timestamps give none, frames a second.
 _DEFAULT_FPS = 30.0
 
@@ -141,11 +164,18 @@ class Prepared:
     """What every pass over a recording reads (module docstring, part 1).
 
     ``timestamps_ms`` holds one time per frame that can be extracted: every frame of the recording, or those up
-    to its last timestamp. ``timestamp_count`` is how many the timestamps held; ``frames_left_out`` counts the
-    recording's frames past its last timestamp and ``timestamps_left_out`` the timestamps past its last frame.
+    to its last timestamp; for an ``.mkv`` read only as far as ``prepare``'s ``frames``, its first frames, and
+    ``complete`` is False until the times read reach its end (``times`` reads past them). ``timestamp_count``
+    is how many the timestamps held; ``frames_left_out`` counts the recording's frames past its last timestamp
+    and ``timestamps_left_out`` the timestamps past its last frame.
     ``nominal_ms`` is the frame interval the passes use; ``fps`` the frame rate the outputs are written at.
     ``probe`` is the probe as measured; ``output`` the same with the output crop the frames are cut at.
     ``stage1`` is Stage 1 with the probe applied.
+
+    ``counted`` is False while the streaming pass is still to count an ``.mkv``'s frames (``prepare``'s
+    ``count_in_pass``): ``timestamps_ms`` then holds the times read before the pass (a timestamp file's, not yet
+    matched, or an ``.mkv``'s own for its first frames), ``nominal_ms`` and ``fps`` come from them, and
+    ``_settle`` matches them to the frames once the pass has read them.
     """
 
     recording: object
@@ -163,10 +193,46 @@ class Prepared:
     timestamps_left_out: int = 0
     nominal_ms: float = 1000.0 / _DEFAULT_FPS
     fps: float = _DEFAULT_FPS
+    complete: bool = True
+    counted: bool = True
 
     @property
     def n_frames(self) -> int:
+        """The frames that can be extracted, as far as their times were read (``complete``)."""
         return int(len(self.timestamps_ms)) if self.timestamps_ms is not None else int(self.recording.n_frames)
+
+    @property
+    def own_times(self) -> bool:
+        """The times are an ``.mkv``'s own, one per frame (``timestamps.own_times``)."""
+        return self.timestamp_source == ts.own_times(self.recording)
+
+    def times(self, first: int, last: int) -> np.ndarray:
+        """The times of frames ``[first, last)``, ms: those read, or past them, an ``.mkv``'s own times read now
+        for the frames ``recording.frames(first, last)`` reads, which are fewer than asked for past its end."""
+        if self.complete or last <= len(self.timestamps_ms):
+            return self.timestamps_ms[first:last]
+        return self.recording.container_timestamps_ms(first, last)
+
+    def pass_times(self, first: int):
+        """The times of frames ``first + k``, by ``k``, for a streaming pass that counts the recording
+        (``counted`` False): a timestamp file's, or an ``.mkv``'s own as the reader reads each frame
+        (``_CountedTimes``)."""
+        if self.own_times:
+            return _CountedTimes(self.recording, first)
+        return self.timestamps_ms[first:]
+
+
+class _CountedTimes:
+    """Frame ``first + k``'s time in ms at index ``k``, as the reader counted it when it read the frame
+    (``reader.Recording.frame_time_ms``). The streaming pass asks for a frame's time only after the reader has
+    handed the frame over, so the time is always there."""
+
+    def __init__(self, recording, first: int):
+        self._recording = recording
+        self._first = int(first)
+
+    def __getitem__(self, k: int) -> float:
+        return self._recording.frame_time_ms(self._first + int(k))
 
 
 def _scene(recording, name: str, segmenter, *, probe: Probe | None, pixel_size_mm: float | None,
@@ -184,22 +250,67 @@ def _scene(recording, name: str, segmenter, *, probe: Probe | None, pixel_size_m
 
 
 def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, pixel_size_mm: float | None = None,
-            crop_size_px: int | None = None) -> Prepared:
+            crop_size_px: int | None = None, frames: int | None = None, count_in_pass: bool = False) -> Prepared:
     """What every pass over the recording at ``path`` reads (module docstring, part 1).
 
     ``segmenter`` is the segmenter's session (``models.session("segmenter", threads)``). ``probe`` is the probe a
     project cached, None to measure it; ``pixel_size_mm`` and ``crop_size_px`` the output crop, None for the
-    probe's. The timestamps are matched to the frames first, so a recording whose timestamps stop too early
-    raises ``timestamps.TimestampCountError`` before any frame is read; warns when frames or timestamps are left
-    out.
+    probe's. ``frames`` is the most frames from the first the passes read, None for every frame: an ``.mkv``
+    without a timestamp file is counted, and its frames' times read, only that far, and nothing else is read
+    past the frames passed over. Unless ``count_in_pass`` leaves it to the pass, the timestamps are matched to the
+    frames here, so a recording whose timestamps stop too early raises ``timestamps.TimestampCountError`` before
+    any frame is read; warns when frames or timestamps are left out. An ``.mkv`` with a timestamp file is counted
+    no further than the rule needs (``_match``).
+
+    ``count_in_pass`` leaves an ``.mkv`` whose frames are not counted yet to be counted by the streaming pass
+    (``Prepared.counted`` False): without a timestamp file only its first ``TIMED_FRAMES`` frames' times are read
+    here, and with one, when ``frames`` reaches its last timestamp, the timestamps are matched only after the
+    pass (``_settle``).
     """
     recording = open_recording(path)
     name = str(path)
-    found, source = ts.find(recording)
-    n_total = int(recording.n_frames)
+    in_pass = bool(count_in_pass) and recording.n_frames_known is None
+    ahead = frames
+    if in_pass:
+        ahead = TIMED_FRAMES if frames is None else min(int(frames), TIMED_FRAMES)
+    found, source = ts.find(recording, ahead)
     fps = rate_from_timestamps(found, ts.TIMESTAMP_UNIT) or float(recording.fps or _DEFAULT_FPS)
-    matched, frames_left_out, timestamps_left_out = ts.match(found, n_total, fps, recording=name, source=source,
-                                                             in_tarball=recording.kind == "tar")
+    own = source == ts.own_times(recording)
+    counted = True
+    frames_left_out = timestamps_left_out = 0
+    if own:  # a recording no longer than the frames timed is counted already
+        matched, counted = found, not in_pass or recording.n_frames_known is not None
+    elif in_pass and (frames is None or int(frames) >= found.size):
+        matched, counted = found, False
+    else:
+        matched, frames_left_out, timestamps_left_out = _match(recording, found, fps, name=name, source=source)
+    prepared = _scene(recording, name, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
+                      crop_size_px=crop_size_px)
+    prepared.timestamps_ms = matched
+    prepared.timestamp_source = source
+    prepared.timestamp_count = int(found.size)
+    prepared.frames_left_out = int(frames_left_out)
+    prepared.timestamps_left_out = int(timestamps_left_out)
+    prepared.nominal_ms = ts.nominal_interval_ms(matched, recording.fps)
+    prepared.fps = fps
+    prepared.complete = not own or recording.n_frames_known is not None
+    prepared.counted = counted
+    return prepared
+
+
+def _match(recording, found: np.ndarray, fps: float, *, name: str, source: str,
+           after_pass: bool = False) -> tuple[np.ndarray, int, int]:
+    """``timestamps.match`` for the timestamps ``found`` in ``source``, warning when frames or timestamps are left
+    out. A recording whose frames are not all counted yet (an ``.mkv``) is counted only to one frame more than the
+    rule allows past the last timestamp, which is as far as the rule looks; ``after_pass`` says the streaming pass
+    counted it up to the last timestamp (``_settle``)."""
+    if recording.n_frames_known is None:
+        n_total = recording.count(int(found.size) + ts.short_frames_allowed(fps) + 1)
+    else:
+        n_total = int(recording.n_frames_known)
+    matched, frames_left_out, timestamps_left_out = ts.match(
+        found, n_total, fps, recording=name, source=source, in_tarball=recording.kind == "tar",
+        at_least=recording.n_frames_known is None, after_pass=after_pass)
     if frames_left_out:
         current().warning(
             f"{name} has {n_total} frames but {source} holds {found.size} timestamps, so "
@@ -211,16 +322,30 @@ def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, p
             f"{source} holds {found.size} timestamps for the {n_total} frames of {name}, so the last "
             f"{timestamps_left_out} are not used. If {source} belongs to another recording, put the recording's own "
             "timestamp file beside it and extract it again.")
-    prepared = _scene(recording, name, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                      crop_size_px=crop_size_px)
-    prepared.timestamps_ms = matched
-    prepared.timestamp_source = source
-    prepared.timestamp_count = int(found.size)
-    prepared.frames_left_out = int(frames_left_out)
-    prepared.timestamps_left_out = int(timestamps_left_out)
-    prepared.nominal_ms = ts.nominal_interval_ms(matched, recording.fps)
-    prepared.fps = fps
-    return prepared
+    return matched, int(frames_left_out), int(timestamps_left_out)
+
+
+def _settle(prepared: Prepared, read_to: int) -> None:
+    """The times of a recording the streaming pass counted (``Prepared.counted`` False), once it has read up to
+    frame ``read_to``: an ``.mkv``'s own times, every one the pass read, with the frame interval and rate taken
+    again from them; or the timestamp file's matched to the frames (``_match``), which may raise
+    ``timestamps.TimestampCountError`` now."""
+    recording = prepared.recording
+    if prepared.own_times:
+        found = recording.container_timestamps_ms(0, read_to)
+        prepared.timestamps_ms = found
+        prepared.timestamp_count = int(found.size)
+        prepared.fps = rate_from_timestamps(found, ts.TIMESTAMP_UNIT) or float(recording.fps or _DEFAULT_FPS)
+        prepared.complete = recording.n_frames_known is not None
+    else:
+        matched, frames_left_out, timestamps_left_out = _match(
+            recording, prepared.timestamps_ms, prepared.fps, name=prepared.name, source=prepared.timestamp_source,
+            after_pass=True)
+        prepared.timestamps_ms = matched
+        prepared.frames_left_out = frames_left_out
+        prepared.timestamps_left_out = timestamps_left_out
+    prepared.nominal_ms = ts.nominal_interval_ms(prepared.timestamps_ms, recording.fps)
+    prepared.counted = True
 
 
 def _last_frames(n: int) -> str:
@@ -249,6 +374,21 @@ def frame_range(n_total: int, frame_trim: Sequence[int] = (0, 0), num_frames: in
     so is an end trim reaching the frames the start trim leaves. A negative trim or a ``num_frames`` under 1
     raises ``FrameRangeError``.
     """
+    trim = _checked_trim(frame_trim, num_frames, recording)
+    n = int(n_total)
+    if num_frames is not None:
+        if int(num_frames) > n:
+            current().warning(f"{recording} has {n} frames, fewer than the {num_frames} `extract.num_frames` asks "
+                              f"for, so all {n} are extracted.")
+        n = min(n, int(num_frames))
+    first = trim[0] if 0 < trim[0] < n else 0
+    last = n - trim[1] if trim[1] > 0 and first < n - trim[1] else n
+    return first, last
+
+
+def _checked_trim(frame_trim: Sequence[int], num_frames: int | None, recording: str) -> tuple[int, int]:
+    """``frame_trim`` as two whole numbers, raising ``FrameRangeError`` for a trim or ``num_frames`` that
+    ``frame_range`` cannot take."""
     trim = tuple(int(value) for value in frame_trim)
     if len(trim) != 2 or min(trim) < 0:
         raise FrameRangeError(
@@ -262,15 +402,32 @@ def frame_range(n_total: int, frame_trim: Sequence[int] = (0, 0), num_frames: in
             "every frame.",
             fix="set `extract.num_frames` to 1 or more, or delete the value to extract every frame, and extract "
                 "the recording again.")
-    n = int(n_total)
-    if num_frames is not None:
-        if int(num_frames) > n:
-            current().warning(f"{recording} has {n} frames, fewer than the {num_frames} `extract.num_frames` asks "
-                              f"for, so all {n} are extracted.")
-        n = min(n, int(num_frames))
-    first = trim[0] if 0 < trim[0] < n else 0
-    last = n - trim[1] if trim[1] > 0 and first < n - trim[1] else n
-    return first, last
+    return trim
+
+
+def _open_range(prepared: Prepared, frame_trim: Sequence[int], num_frames: int | None) -> tuple[int, int | None]:
+    """``(first, stop)`` for a streaming pass that counts the recording (``Prepared.counted`` False, ``frame_trim``
+    without an end trim): it reads from frame ``first`` until frame ``stop``, or to the end of the file when that
+    comes first or ``stop`` is None. ``num_frames`` and a timestamp file's last timestamp bound it, and the start
+    trim is left out as ``frame_range`` leaves it out, which counts the recording up to it."""
+    trim = _checked_trim(frame_trim, num_frames, prepared.name)
+    stop = None if num_frames is None else int(num_frames)
+    if not prepared.own_times:
+        stop = len(prepared.timestamps_ms) if stop is None else min(stop, len(prepared.timestamps_ms))
+    start = trim[0]
+    kept = 0 < start and (stop is None or start < stop) and prepared.recording.count(start + 1) > start
+    return (start if kept else 0), stop
+
+
+def _stated_frames(prepared: Prepared, first: int, stop: int | None) -> int | None:
+    """The frames a pass from ``first`` to ``stop`` reads by the length the recording's file states
+    (``reader.Recording.n_frames_hint``), for its bar and the first size of its columns; None when the file states
+    no length and ``stop`` is None."""
+    hint = prepared.recording.n_frames_hint
+    if hint is None:
+        return None if stop is None else max(stop - first, 0)
+    end = int(hint) if stop is None else min(int(hint), stop)
+    return max(end - first, 0)
 
 
 def model_keys(tethered: bool) -> tuple[str, ...]:
@@ -289,13 +446,18 @@ def _arena_box(mask: np.ndarray) -> tuple[int, int, int, int]:
     return int(ys.min()), int(xs.min()), int(ys.max()) + 1, int(xs.max()) + 1
 
 
-def _first_pass(prepared: Prepared, first: int, last: int, cache, movie, *, tethered: bool, threads: int,
-                segmenter) -> Columns:
-    """The streaming pass over frames ``[first, last)``: the per-frame columns, with every crop in ``cache``."""
+def _first_pass(prepared: Prepared, first: int, last: int | None, cache, movie, *, tethered: bool, threads: int,
+                segmenter, times_ms=None, counting: bool = False) -> Columns:
+    """The streaming pass over frames ``[first, last)``, whose times are ``times_ms`` (``prepared.times`` when
+    None): the per-frame columns, with every crop in ``cache``. With ``counting``, the pass counts the recording
+    as it reads it (``Prepared.counted`` False): it reads to the end of the file when that comes before ``last``
+    (or ``last`` is None), and the columns hold exactly the frames read."""
     from moseq2_extract.depth.heading.flip import FlipNetwork
 
-    n = last - first
-    columns = Columns(n)
+    if times_ms is None:
+        times_ms = prepared.times(first, last)
+    total = _stated_frames(prepared, first, last) if counting else last - first
+    columns = Columns(total or 0)
     writer = Writer()
     out = Pass1(columns, cache, writer, movie)
     flips = FlipBatch(FlipNetwork(threads), columns)
@@ -305,12 +467,14 @@ def _first_pass(prepared: Prepared, first: int, last: int, cache, movie, *, teth
 
         grid = CabledTrack.coarse_grid(stage1)
         grids = cable_grid(stage1, grid)
-        track = CabledTrack(stage1, output, out, flips, segmenter, CableRefiner(grids, threads), grids, n)
+        track = CabledTrack(stage1, output, out, flips, segmenter, CableRefiner(grids, threads), grids)
     else:
         track = UntetheredTrack(stage1, prepared.probe, out, flips, segmenter,
-                                timestamps_ms=prepared.timestamps_ms[first:last], nominal_ms=prepared.nominal_ms,
+                                timestamps_ms=times_ms, nominal_ms=prepared.nominal_ms,
                                 pixel_size_mm=output.pixel_size_mm)
-    stream(prepared.recording, first, last, track, out)
+    read = stream(prepared.recording, first, last, track, out, counting=counting, total=total)
+    if counting:
+        columns.resize(read)
     cache.close_writing()
     return columns
 
@@ -405,6 +569,7 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         return written
 
     from moseq2_extract.depth.cable.frame import FLAG_BODY, HEIGHT_CAP_MM
+    from moseq2_extract.depth.cable.repair import SLAB_FRAMES as CABLE_SLAB_FRAMES
     from moseq2_extract.depth.cable.repair import FrameStats, fit_repair_model, repair_slab, slabs
     from moseq2_extract.depth.cable.striation import HALO, clean_striation_slab, kernels
 
@@ -416,7 +581,7 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     held_masks = np.zeros((0, output.crop_size_px, output.crop_size_px), bool)
     held_from = 0  # the frame the held warped frames start at
     cleaned_to = 0  # the next frame to clean and write
-    for s0, s1, h0, h1 in slabs(n):
+    for s0, s1, h0, h1 in slabs(n, CABLE_SLAB_FRAMES):
         heights, flags, priors = cache.slab(h0, h1)
         turn = path.flips[h0:h1]
         if np.any(turn):
@@ -437,11 +602,11 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         held_masks = np.concatenate([held_masks, kept])
         clean_to = s1 if s1 == n else s1 - HALO
         if clean_to > cleaned_to:
-            cleaned, _, stubs = clean_striation_slab(held_frames, held_masks, cleaned_to - held_from,
-                                                     clean_to - held_from, k)
-            masks = held_masks[cleaned_to - held_from:clean_to - held_from] & ~stubs[cleaned_to - held_from:
-                                                                                     clean_to - held_from]
-            emit(cleaned_to, np.where(masks, cleaned[cleaned_to - held_from:clean_to - held_from], 0.0), masks)
+            # The cleaner returns the frames it cleaned, [a, b) of the held frames, and nothing else.
+            a, b = cleaned_to - held_from, clean_to - held_from
+            cleaned, _, stubs = clean_striation_slab(held_frames, held_masks, a, b, k)
+            masks = held_masks[a:b] & ~stubs
+            emit(cleaned_to, np.where(masks, cleaned, 0.0), masks)
             cleaned_to = clean_to
         keep_from = max(0, cleaned_to - HALO)
         held_frames = held_frames[keep_from - held_from:]
@@ -463,7 +628,9 @@ def _scalars(prepared: Prepared, columns: Columns, path: Trajectory, written: _W
 
 def _describe(record: Record, prepared: Prepared, acquisition_source, tethered: bool) -> None:
     recording = prepared.recording
-    facts = {"path": str(recording.path), "frame_count": int(recording.n_frames),
+    count = recording.n_frames_known
+    facts = {"path": str(recording.path),
+             **({"frame_count": int(count)} if count is not None else {"frame_count_at_least": prepared.n_frames}),
              "resolution": [int(recording.width), int(recording.height)], "frame_rate": round(prepared.fps, 6),
              "camera": prepared.intrinsics.source}
     inputs: list = [facts]
@@ -510,27 +677,34 @@ def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, reco
     tethered = bool(options.tethered)
     if record is None:
         record = start_record("extract", options, [])
+    trim = tuple(options.frame_trim)
     with models.limit_library_threads():
         segmenter = models.session("segmenter", threads)
-        prepared = prepare(path, segmenter, probe=probe, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px)
+        prepared = prepare(path, segmenter, probe=probe, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px,
+                           frames=options.num_frames, count_in_pass=len(trim) == 2 and trim[1] == 0)
         if tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
             require_mouse_scale(prepared.probe, prepared.name)
-        first, last = frame_range(prepared.n_frames, options.frame_trim, options.num_frames, prepared.name)
+        if prepared.counted:
+            first, last = frame_range(prepared.n_frames, options.frame_trim, options.num_frames, prepared.name)
+        else:
+            first, last = _open_range(prepared, options.frame_trim, options.num_frames)
         acquisition, acquisition_source = acquisition_metadata(prepared.recording)
-        _describe(record, prepared, acquisition_source, tethered)
-        record.ran_with(_ran_with(prepared, first, last, tethered))
         folder.mkdir(parents=True, exist_ok=True)
         with atomic_outputs(folder / OUTPUT_NAME, OUTPUT_SUFFIXES) as stem:
-            _extract_into(prepared, first, last, folder, stem, record, uuid, acquisition, tethered=tethered,
-                          threads=threads, segmenter=segmenter)
+            _extract_into(prepared, first, last, folder, stem, record, uuid, acquisition, options,
+                          acquisition_source=acquisition_source, tethered=tethered, threads=threads,
+                          segmenter=segmenter)
     return folder / f"{OUTPUT_NAME}.h5"
 
 
-def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem: Path, record: Record, uuid: str,
-                  acquisition: dict, *, tethered: bool, threads: int, segmenter) -> None:
-    n = last - first
+def _extract_into(prepared: Prepared, first: int, last: int | None, folder: Path, stem: Path, record: Record,
+                  uuid: str, acquisition: dict, options, *, acquisition_source, tethered: bool, threads: int,
+                  segmenter) -> None:
+    """The passes and the outputs, from frame ``first`` to ``last``; for a recording the streaming pass counts
+    (``Prepared.counted`` False), ``last`` is where ``_open_range`` stops it, and the frames extracted are settled
+    once it ends (``_settle``)."""
     output = prepared.output
     stage1 = prepared.stage1
     cache = FrameCache(folder / CACHE_NAME, output.crop_size_px, cabled=tethered)
@@ -538,11 +712,24 @@ def _extract_into(prepared: Prepared, first: int, last: int, folder: Path, stem:
     try:
         movie = Movie(f"{stem}.mp4", _arena_box(stage1.arena.mask), stage1.effective_background_mm,
                       stage1.height_background_valid, prepared.fps)
-        columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
-                              segmenter=segmenter)
+        if prepared.counted:
+            timestamps_ms = prepared.times(first, last)
+            columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
+                                  segmenter=segmenter, times_ms=timestamps_ms)
+        else:
+            columns = _first_pass(prepared, first, last, cache, movie, tethered=tethered, threads=threads,
+                                  segmenter=segmenter, times_ms=prepared.pass_times(first), counting=True)
+            _settle(prepared, first + columns.n)
+            first, last = frame_range(prepared.n_frames, options.frame_trim, options.num_frames, prepared.name)
+            if last - first != columns.n:
+                raise RuntimeError(f"the streaming pass read {columns.n} frames of {prepared.name}, but the frames "
+                                   f"to extract are [{first}, {last})")
+            timestamps_ms = prepared.times(first, last)
         movie.close()
         movie = None
-        timestamps_ms = prepared.timestamps_ms[first:last]
+        n = last - first
+        _describe(record, prepared, acquisition_source, tethered)
+        record.ran_with(_ran_with(prepared, first, last, tethered))
         path = trajectory(columns, timestamps_ms, prepared.nominal_ms)
         results = ResultsFile(f"{stem}.h5", n, output.crop_size_px)
         shown = sheet_indices(n)
@@ -789,6 +976,14 @@ class Previewer:
     ``TIMELINE_EVERY_S`` seconds within the track's fewest and most ``TIMELINE_POINTS``, each extracting
     ``TIMELINE_FRAMES`` frames from its start through the streaming pass and the heading model, as ``extract``
     does.
+
+    **An .mkv without a timestamp file** has the times of its first ``TIMED_FRAMES`` frames read, for its
+    frame rate; past them, frame ``k`` is found by its time, one frame at that rate after the last frame read for
+    each frame between (``reader.Recording.place_interval_ms``), and ``n_frames`` is how many such frames the
+    length the container states holds, less one. The rate rather than the median interval places them, since a
+    few hundred intervals are only as fine as the container's time base, and an error that small adds up over
+    an hour. A frame found that way is a frame earlier than its number says for each frame the camera dropped
+    between.
     """
 
     def __init__(self, recording: str | os.PathLike, *, tethered: bool = False, probe: Probe | None = None,
@@ -798,7 +993,7 @@ class Previewer:
         with models.limit_library_threads():
             self.segmenter = models.session("segmenter", self.threads)
             prepared = prepare(recording, self.segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                               crop_size_px=crop_size_px)
+                               crop_size_px=crop_size_px, frames=TIMED_FRAMES)
         if self.tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
@@ -806,6 +1001,18 @@ class Previewer:
         self.still = _still(prepared)
         prepared.samples = prepared.samples[:0]
         self.prepared = prepared
+        self._n_frames = prepared.n_frames
+        if not prepared.complete:
+            length_s = prepared.recording.duration_s
+            if length_s:
+                times, interval = prepared.timestamps_ms, 1000.0 / prepared.fps
+                after = (float(times[0]) + 1000.0 * float(length_s) - float(times[-1])) / interval
+                self._n_frames = len(times) + max(0, int(math.floor(after)) - 1)
+                prepared.recording.place_interval_ms = interval
+            else:  # nothing states how long it is: count it
+                prepared.timestamps_ms = prepared.recording.container_timestamps_ms()
+                prepared.complete = True
+                self._n_frames = prepared.n_frames
 
     @property
     def name(self) -> str:
@@ -818,28 +1025,52 @@ class Previewer:
 
     @property
     def n_frames(self) -> int:
-        return self.prepared.n_frames
+        """The frames the preview can show (class docstring)."""
+        return self._n_frames
 
     @property
     def fps(self) -> float:
         return self.prepared.fps
 
     def time_s(self, frame: int) -> float:
-        """Seconds from the recording's first frame to ``frame``, by its timestamps."""
+        """Seconds from the recording's first frame to ``frame``, by its timestamps; past the times read, by the
+        frame rate (class docstring)."""
         times = self.prepared.timestamps_ms
         frame = min(max(0, int(frame)), self.n_frames - 1)
-        return float(times[frame] - times[0]) / 1000.0
+        if frame < len(times):
+            return float(times[frame] - times[0]) / 1000.0
+        interval = self.prepared.recording.place_interval_ms
+        return (float(times[-1] - times[0]) + (frame - len(times) + 1) * interval) / 1000.0
 
     @property
     def duration_s(self) -> float:
         return self.time_s(self.n_frames - 1) + 1.0 / self.fps
 
     def frame_at(self, seconds: float) -> int:
-        """The first frame at or after ``seconds`` from the recording's first frame, by its timestamps; the last
-        frame past the end."""
+        """The first frame at or after ``seconds`` from the recording's first frame, by its timestamps (past the times
+        read, by the frame rate: class docstring); the last frame past the end."""
         times = self.prepared.timestamps_ms
-        at = int(np.searchsorted(times - times[0], float(seconds) * 1000.0 - 1e-6))
+        target = float(seconds) * 1000.0 - 1e-6
+        if self.prepared.complete or target <= float(times[-1] - times[0]):
+            at = int(np.searchsorted(times - times[0], target))
+        else:
+            interval = self.prepared.recording.place_interval_ms
+            at = len(times) - 1 + int(math.ceil((target - float(times[-1] - times[0])) / interval))
         return min(max(0, at), self.n_frames - 1)
+
+    def _times(self, first: int, last: int) -> tuple[np.ndarray, int]:
+        """The times of frames ``[first, last)`` and the frame after the last of them, which is ``last`` unless the
+        recording ends sooner."""
+        times = self.prepared.times(first, last)
+        if not len(times):
+            from moseq2_extract.depth.reader import RecordingError
+
+            raise RecordingError(
+                f"{self.name} holds no frame from {self.time_s(first):.1f} s on, though the length its file states "
+                f"goes on to {self.duration_s:.1f} s.",
+                fix="check that the file finished copying. If it is damaged or was cut short, copy it again from "
+                    "where it was recorded.")
+        return times, first + len(times)
 
     def timeline_starts(self) -> np.ndarray:
         """The first frame of each timeline point, in time order (class docstring)."""
@@ -863,11 +1094,11 @@ class Previewer:
         prepared = self.prepared
         length = TIMELINE_FRAMES[self.tethered]
         first = min(max(0, int(start_frame)), max(0, self.n_frames - length))
-        last = min(self.n_frames, first + length)
+        times, last = self._times(first, min(self.n_frames, first + length))
         with models.limit_library_threads():
             columns = _first_pass(prepared, first, last, _NoCache(), None, tethered=self.tethered,
-                                  threads=self.threads, segmenter=self.segmenter)
-            path = trajectory(columns, prepared.timestamps_ms[first:last], prepared.nominal_ms)
+                                  threads=self.threads, segmenter=self.segmenter, times_ms=times)
+            path = trajectory(columns, times, prepared.nominal_ms)
         found = np.asarray(columns.found, bool)
         steps = _steps_mm(columns)
         point = {"frame": first, "time_s": self.time_s(first), "frames": last - first,
@@ -891,12 +1122,14 @@ class Previewer:
 
         prepared = self.prepared
         tethered = self.tethered
-        n_total = prepared.n_frames
+        n_total = self.n_frames
         fps = prepared.fps
         start = min(max(0, int(start_frame)), max(0, n_total - 1))
         stop = min(n_total, start + max(1, int(round(seconds * fps))))
         pad = int(round(margin * fps))
-        first, last = max(0, start - pad), min(n_total, stop + pad)
+        first = max(0, start - pad)
+        times, last = self._times(first, min(n_total, stop + pad))
+        start, stop = min(start, last - 1), min(stop, last)
         size = prepared.output.crop_size_px
         box = _arena_box(prepared.stage1.arena.mask)
         y0, x0, y1, x1 = box
@@ -920,8 +1153,8 @@ class Previewer:
 
         with models.limit_library_threads():
             columns = _first_pass(prepared, first, last, cache, _Keep(), tethered=tethered, threads=self.threads,
-                                  segmenter=self.segmenter)
-            path = trajectory(columns, prepared.timestamps_ms[first:last], prepared.nominal_ms)
+                                  segmenter=self.segmenter, times_ms=times)
+            path = trajectory(columns, times, prepared.nominal_ms)
             finals = np.zeros((last - first, size, size), np.uint8)
 
             def write(at, frames, masks):

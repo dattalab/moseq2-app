@@ -8,7 +8,9 @@ Checked here: the order the timeline's points are worked through, the points spr
 a point says, the local window the untethered tracker searched (``loop.Columns``' window columns), the
 full-frame view's marks (the arena's outline, marked on a frame that searched the whole arena, the tracking
 window, the animal's outline and centroid, pixels without depth), the cabled track's crops turned back to the
-image's axes, the rat-sized refusal on the cabled track and the timestamps' refusal, each before any clip.
+image's axes, the rat-sized refusal on the cabled track and the timestamps' refusal, each before any clip, and
+that the preview of an Azure Kinect ``.mkv`` reads only the frames it shows, and says so when a file holds fewer
+frames than the length it states.
 """
 
 from __future__ import annotations
@@ -217,3 +219,71 @@ def test_timestamps_that_stop_too_early_are_refused_before_the_preview_opens(rec
 
     with pytest.raises(TimestampCountError):
         depth_run.Previewer(folder / Path(recording).name)
+
+
+# ------------------------------------------------------------------------------- an .mkv without a timestamp file
+
+
+@pytest.fixture(scope="module")
+def azure_recording(tmp_path_factory):
+    """The walking recording as an Azure Kinect ``.mkv``: raw depth samples, one frame a packet, so how far a read
+    went is exact, and its own frame times with no timestamp file."""
+    return walking_recording(tmp_path_factory.mktemp("azure") / "session", "mkv", N_FRAMES, raw=True)
+
+
+def _pts(i, fps=30):
+    """The time ``depth_scenes.write_mkv`` stamps on frame ``i``, ms."""
+    return round(i * 1000 / fps)
+
+
+def test_the_preview_of_an_mkv_reads_only_the_frames_it_shows(azure_recording, monkeypatch):
+    """Its first 20 frames' times are read, for its frame rate; a point and a clip past them read their own frames,
+    found by their times, and nothing past them, and show what a preview that read every frame's time shows."""
+    from depth_scenes import log_depth_reads, sample_without_counting
+
+    sample_without_counting(monkeypatch)
+    monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 1000)
+    whole = depth_run.Previewer(azure_recording)
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 20)
+    read = log_depth_reads(monkeypatch, sampling=False)
+
+    previewer = depth_run.Previewer(azure_recording)
+
+    assert max(read) == _pts(19)
+    assert whole.n_frames == N_FRAMES and N_FRAMES - 1 <= previewer.n_frames <= N_FRAMES
+    assert previewer.time_s(40) == pytest.approx(whole.time_s(40), abs=1e-3)
+    assert previewer.frame_at(1.51) == whole.frame_at(1.51) == 46
+
+    read.clear()
+    point, expected = previewer.point(40), whole.point(40)
+    assert max(read) == _pts(49)
+    assert point.pop("time_s") == pytest.approx(expected.pop("time_s"), abs=1e-3)
+    assert point == expected
+
+    read.clear()
+    clip = previewer.clip(30, seconds=0.5, margin=0.2)
+    assert max(read) == _pts(50)
+    assert list(clip.frames) == list(range(30, 45))
+    np.testing.assert_array_equal(clip.final, whole.clip(30, seconds=0.5, margin=0.2).final)
+
+
+def test_a_preview_past_the_frames_an_mkv_holds_says_it_was_cut_short(azure_recording, monkeypatch):
+    """A file that states a longer length than the frames it holds, as one cut short in copying can."""
+    import dataclasses as dc
+
+    from depth_scenes import sample_without_counting
+    from moseq2_extract.depth.reader import RecordingError
+
+    sample_without_counting(monkeypatch)
+    real = depth_run.open_recording
+    monkeypatch.setattr(depth_run, "open_recording", lambda path: dc.replace(real(path), duration_s=10.0))
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 20)
+    monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
+    previewer = depth_run.Previewer(azure_recording)
+    assert previewer.n_frames > 250
+
+    with pytest.raises(RecordingError) as raised:
+        previewer.point(200)
+    assert str(azure_recording) in raised.value.message and "6.7 s" in raised.value.message
+    assert "copy it again" in raised.value.fix

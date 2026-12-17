@@ -105,20 +105,21 @@ class Tracked:
 
 
 class CableTracker:
-    """The cabled track's tracker (module docstring) over the recording's frames ``0`` to ``last``.
+    """The cabled track's tracker (module docstring) over a recording's frames from ``0``.
 
     ``grids``: the recording's ``refiner.CableGrid`` on the arena grid at scale 1.0. ``segmenter_session``:
-    the segmenter's onnxruntime session. ``refiner``: the cable model.
+    the segmenter's onnxruntime session. ``refiner``: the cable model. A window is clamped to the last frame
+    pushed: before ``finish`` a target waits for six frames past it, so no window reaches the clamp, and after
+    the last push the last frame pushed is the recording's last, so its length need not be known beforehand.
     """
 
-    def __init__(self, stage1: Stage1, grids: CableGrid, segmenter_session, refiner: CableRefiner, last: int):
+    def __init__(self, stage1: Stage1, grids: CableGrid, segmenter_session, refiner: CableRefiner):
         self.stage1 = stage1
         self.grids = grids
         self.grid = grids.grid
         self.session = segmenter_session
         self.input_name = segmenter_session.get_inputs()[0].name
         self.refiner = refiner
-        self.last = int(last)
         self.canvas = grid_canvas(stage1, self.grid)
         self.reference = ReferenceArea()
         self.locked = False
@@ -201,7 +202,7 @@ class CableTracker:
             if not force and available < BATCH_SIZE:
                 break
             targets = list(range(self._next, self._next + min(BATCH_SIZE, available)))
-            out.extend(self._batch(targets, min(self.last, self._end)))
+            out.extend(self._batch(targets, self._end))
             self._next = targets[-1] + 1
             for old in [i for i in self._ring if i < self._next - LOOK_AHEAD]:
                 del self._ring[old]
