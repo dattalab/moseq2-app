@@ -289,9 +289,8 @@ def _runs(labels: np.ndarray) -> list[tuple[int, int, int]]:
 
 
 def _scalars(path: Path) -> tuple[dict[str, np.ndarray], float | None, np.ndarray | None]:
-    """The extraction's scalars, in their current names; its frame rate; its arena mask, when it has one."""
+    """The extraction's scalars; its frame rate; its arena mask, when it has one."""
     from moseq2_common.timestamps import frame_rate
-    from moseq2_viz.scalars.util import convert_legacy_scalars, is_legacy
 
     with h5py.File(path, "r") as h5:
         found = {name: np.asarray(h5["scalars"][name][()], dtype=float) for name in h5.get("scalars", {})}
@@ -300,9 +299,6 @@ def _scalars(path: Path) -> tuple[dict[str, np.ndarray], float | None, np.ndarra
         except (KeyError, ValueError, TypeError):
             fps = None
         roi = np.asarray(h5["metadata/extraction/roi"][()]) if "metadata/extraction/roi" in h5 else None
-    if found and is_legacy(found):
-        found = {key: np.asarray(value, dtype=float)
-                 for key, value in convert_legacy_scalars(found, force=True).items()}
     return found, fps, roi
 
 

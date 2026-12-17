@@ -370,6 +370,57 @@ def check_frame_shapes(h5s, dicts, h5_path='/frames'):
     )
 
 
+#: Where an extraction records the scale its frames were cut at: an attribute of its startup probe's group.
+PROBE_GROUP = 'metadata/extraction/probe'
+
+
+def _pixel_sizes(h5s, dicts):
+    """Each session's pixel size in mm (None when its extraction records none), UUID and file."""
+    sizes = []
+    for h5, meta in zip(h5s, dicts):
+        with h5py.File(h5, 'r') as f:
+            group = f.get(PROBE_GROUP)
+            value = group.attrs.get('pixel_size_mm') if group is not None else None
+        uuid = (meta or {}).get('uuid', 'no uuid in its .h5')
+        sizes.append((None if value is None else float(value), uuid, h5))
+    return sizes
+
+
+def _pixel_size_rows(sizes):
+    """One line per session, its pixel size, UUID and file lined up in columns, for the list a message ends with."""
+    shown = [('not recorded' if size is None else f'{size:g} mm', uuid, h5) for size, uuid, h5 in sizes]
+    width = max(len(text) for text, _, _ in shown)
+    return [f'{text:<{width}}  {uuid}  {h5}' for text, uuid, h5 in sorted(shown)]
+
+
+def check_pixel_sizes(h5s, dicts):
+    """
+    Stop before PCA when the sessions' frames were not all cut at the same
+    scale (``pixel_size_mm`` in each extraction's ``/metadata/extraction/probe``).
+    Frames of one size cut at another scale show the animal at another size,
+    so the same pixel covers a different part of it and one set of components
+    cannot describe them all. A project extracts every session at one scale;
+    sessions extracted in another project, or by an earlier version of MoSeq2,
+    which records no scale, can be cut at another.
+
+    Args:
+    h5s (list): paths to the sessions' extracted h5 files.
+    dicts (list): the sessions' yaml contents, in the same order, for their UUIDs.
+    """
+    sizes = _pixel_sizes(h5s, dicts)
+    if len({size for size, _, _ in sizes}) <= 1:
+        return
+
+    raise FrameSizeError(
+        'The extracted sessions were not all cut at the same scale, so they cannot go into one PCA: the same '
+        'pixel would cover a different part of the animal in each. A project extracts all its sessions at one '
+        'scale, so a session cut at another was extracted in another project, or by an earlier version of '
+        'MoSeq2, which records no scale. Each session\'s scale in mm a pixel, UUID and file are listed below.',
+        fix=f'extract every session again in this project ({EXTRACT_AGAIN}), then run PCA again.',
+        items=_pixel_size_rows(sizes), table=True,
+    )
+
+
 def check_frames_match_pca(h5s, dicts, components, pca_file, h5_path='/frames'):
     """
     Stop before applying a PCA when sessions' frames are not the size its
@@ -401,57 +452,6 @@ def check_frames_match_pca(h5s, dicts, components, pca_file, h5_path='/frames'):
             f"(`moseq2 train-pca`, or the notebook's Train PCA step) and apply it.",
         items=_frame_size_rows(wrong), table=True,
     )
-
-
-def check_timestamps(h5s):
-    """
-    Helper function to determine whether timestamps and/or metadata is missing from
-    extracted files. Function will emit a warning if either pieces of data are missing.
-
-    Args:
-    h5s (list): List of paths to all extracted h5 files.
-    """
-
-    for h5 in h5s:
-        try:
-            with h5py.File(h5, 'r') as f:
-                h5_timestamp_path = timestamps_path(f)
-        except Exception:
-            h5_timestamp_path = None
-        if h5_timestamp_path is None:
-            warnings.warn(f'Autoload timestamps for session {h5} failed.')
-        try:
-            h5_metadata_path = get_metadata_path(h5)
-        except:
-            warnings.warn(f'Autoload metadata for session {h5} failed.')
-            h5_metadata_path = None
-
-        if h5_timestamp_path is None:
-            warnings.warn(f'Could not located timestamps in {h5}. \
-                          This may cause issues if PCA has been trained on missing data.')
-        if h5_metadata_path is None:
-            warnings.warn(f'Could not located metadata in {h5}. \
-                          This may cause issues if PCA has been trained on missing data.')
-
-
-def get_metadata_path(h5file):
-    """
-    Return path within h5 file that contains the kinect extraction metadata.
-
-    Args:
-    h5file (str): path to h5 file.
-
-    Returns:
-    (str): path to acquistion metadata within h5 file.
-    """
-
-    with h5py.File(h5file, 'r') as f:
-        if '/metadata/acquisition' in f:
-            return '/metadata/acquisition'
-        elif '/metadata/extraction' in f:
-            return '/metadata/extraction'
-        else:
-            raise KeyError('acquisition metadata not found')
 
 
 def set_dask_config(memory={'target': 0.85, 'spill': False, 'pause': False, 'terminate': 0.95}):

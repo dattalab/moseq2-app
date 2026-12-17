@@ -17,8 +17,11 @@ then every GUI open on the project reads it again. The probes' suggestion
 folder is not a project yet, and its message is the note under the setting:
 green on the suggested choice, amber on the other
 (``CableSuggestion.line``, which says the setting decides), amber on both when
-the recordings look mixed, and the cabled track's refusal on Cable or implant
-when recordings show rats.
+the recordings look mixed (``CableSuggestion.warns``), and the cabled track's
+refusal on Cable or implant when recordings show rats. A recording whose probe
+failed is measured once (``moseq2_extract.project.probe_failures``): the page
+lists it above the settings with the error's message and fix (``failures``),
+and the suggestion leaves it out.
 
 Save sends the page's settings; those that differ from the saved ones (all of
 them, for a folder that is not a project yet) go to
@@ -53,10 +56,6 @@ SETTINGS = ("tethered", "exclude")
 #: What each camera a recording shows is called.
 CAMERA_NAMES = {"kinect": "Kinect v2", "azure": "Azure Kinect or Orbbec Femto", "realsense": "RealSense"}
 
-#: The suggestions whose message is a caution on either choice: some recordings show a cable and most don't, or
-#: the project holds rats and mice.
-CAUTIOUS = ("mixed", "mixed species")
-
 
 def _meta(info) -> str:
     """A recording's camera and length, as its row shows them: "Kinect v2, 12 min", or in seconds when it is under
@@ -73,19 +72,26 @@ def _meta(info) -> str:
 def cable_field(field: dict, suggestion) -> dict:
     """The Animals field with the note ``suggestion`` (a ``CableSuggestion``, or None before any probe) puts under
     each choice (module docstring): its message as the hint, and ``CableSuggestion.line`` as the warning of a
-    choice that is not the suggestion, that the cabled track would refuse, or of either when it is ``CAUTIOUS``."""
+    choice ``CableSuggestion.warns`` of."""
     if suggestion is None:
         return field
     field = {**field, "hint": suggestion.message}
     choices = []
     for choice in field["choices"]:
         tethered = bool(choice["value"])
-        if (not suggestion.agrees(tethered) or suggestion.refuses(tethered)
-                or suggestion.confidence in CAUTIOUS):
+        if suggestion.warns(tethered):
             choice = {**choice, "warning": suggestion.line(tethered)}
         choices.append(choice)
     field["choices"] = choices
     return field
+
+
+def _failure(label: str, error) -> dict:
+    """A recording whose probe failed with ``error``, as its panel shows it (``failures``)."""
+    from moseq2_extract.project import PROBE_FAILED_NOTE, PROBE_FAILED_TITLE
+
+    return {"title": PROBE_FAILED_TITLE.format(key=label), "text": f"{error.headline} {PROBE_FAILED_NOTE}",
+            "fix": error.fix or "", "help": error.help_page or "", "items": list(error.items)}
 
 
 class _Quiet:
@@ -122,6 +128,9 @@ class SetupWidget(StepWidget):
     #: The probe measurement under way: ``done`` and ``total`` recordings and the ``current`` one's label; empty
     #: when none is.
     measuring = traitlets.Dict().tag(sync=True)
+    #: Each included recording whose probe failed, as a problem panel shows it: ``title`` (the recording),
+    #: ``text``, ``fix``, ``help`` and ``items``.
+    failures = traitlets.List().tag(sync=True)
     _esm = static_text("kit.js", "steps.js", "setup.js")
 
     def __init__(self, project=None):
@@ -162,6 +171,7 @@ class SetupWidget(StepWidget):
         included = [(key, path) for key, path in extraction.included_recordings(self.project) if path.is_file()]
         probes = {key: probe for key, path in included
                   if (probe := extraction.cached_probe(self.project, path)) is not None}
+        failed = extraction.probe_failures(self.project, recordings=[(k, p) for k, p in included if k not in probes])
         suggestion = extraction.suggest_cable(list(probes.values()))
         if suggestion is not None and not exists:
             saved["tethered"] = suggestion.tethered
@@ -172,9 +182,10 @@ class SetupWidget(StepWidget):
         fields["exclude"]["items"] = [{"id": info.key, "label": labels[info.key], "meta": _meta(info)}
                                       for info in recordings]
         self.sections = [{"title": "Project settings", "fields": [fields[name] for name in SETTINGS]}]
+        self.failures = [_failure(labels.get(key, key), error) for key, error in failed.items()]
         self.saved = saved
         self.project_exists = exists
-        self._measure([(key, path) for key, path in included if key not in probes], labels)
+        self._measure([(key, path) for key, path in included if key not in probes and key not in failed], labels)
 
     def _measure(self, missing: list, labels: Mapping) -> None:
         """Measure the probes of ``missing`` (session key, path) not asked for before, on a thread of its own, one

@@ -6,8 +6,9 @@ networks its track runs on (their SHA-256s), and the project's output crop,
 decided from the startup probes the project has cached. A rerun redoes only new
 recordings and those whose settings, networks, crop or recording changed; what
 extraction measures for itself (the probe, the background) never counts as a
-change, a recording moved away after extraction is not a change, and an
-extraction carrying no record is redone, saying why. Planning measures nothing.
+change, a recording moved away after extraction is kept as it is whatever
+changes, its probe still deciding the crop, and an extraction carrying no
+record is redone, saying why. Planning measures nothing.
 The records here are written by the test (``recorded_extraction``) and the
 probes by ``cache_probe``: no extraction runs except where a test names a recording
 to extract.
@@ -152,11 +153,38 @@ def test_a_recording_deleted_after_extraction_stays_up_to_date(tmp_path, raw_ses
     recorded_extraction(project, moved)
     shutil.rmtree(tmp_path / "project" / FOUR[1])
 
-    assert _plans(project) == {kept: ("done", ""), moved: ("done", "")}
+    assert _plans(project) == {kept: ("done", ""), moved: ("done", extraction.RECORDING_GONE)}
     run = extraction.extract(project)
     assert (run.extracted, run.failed) == ([], {})
     assert sorted(run.up_to_date) == [kept, moved]
     assert moved in load(project).sessions
+
+
+
+def test_moving_a_rats_recordings_away_redoes_none_of_the_mice(tmp_path, raw_sessions):
+    """A project of mice and a rat is cut at the rat's 4.5 mm pixel. Moving the rat's recording away after it
+    was extracted leaves its probe deciding the crop (from its extraction's record), so the mice stay done; a
+    changed setting redoes the mice and leaves the rat's extraction as it is, since nothing can redo it."""
+    project = small_project(tmp_path / "project", raw_sessions, FOUR[:3])
+    *mice, rat = _keys(FOUR[:3])
+    for key in mice:
+        cached(project, key)
+    cached(project, rat, grid_scale=0.45, pixel_size_mm=4.5)
+    assert extraction.project_crop(project) == extraction.Crop(pixel_size_mm=4.5, crop_size_px=80)
+    for key in mice:
+        recorded_extraction(project, key)
+    recorded_extraction(project, rat, options={"probe": {"pixel_size_mm": 4.5, "crop_size_px": 80}})
+
+    shutil.rmtree(tmp_path / "project" / FOUR[2])
+
+    assert extraction.project_crop(project) == extraction.Crop(pixel_size_mm=4.5, crop_size_px=80)
+    assert _plans(project) == {**{key: ("done", "") for key in mice}, rat: ("done", extraction.RECORDING_GONE)}
+
+    data = read_yaml(str(project.config_file))
+    data["extract"]["num_frames"] = 100
+    write_config(data, str(project.config_file))
+    assert _plans(project) == {**{key: ("redo", "num_frames changed") for key in mice},
+                               rat: ("done", extraction.RECORDING_GONE)}
 
 
 def test_naming_a_recording_extracts_it_even_when_up_to_date(tmp_path, raw_sessions):

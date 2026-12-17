@@ -145,7 +145,7 @@ def extract(ctx, recordings, wait, stop_jobs, quiet, debug, **_):
             return extraction.ExtractRun(extracted=[], failed={}, up_to_date=[], jobs={})
         try:
             run = extraction.extract(project, recordings=list(recordings) or None, settings=settings,
-                                     reporter=reporter)
+                                     reporter=reporter, command_line=True)
         except KeyboardInterrupt:
             click.echo(STOPPED_LINE, file=capture.terminal())
             raise click.exceptions.Exit(EXIT_EXPECTED) from None
@@ -223,11 +223,12 @@ def standalone_extract(ctx, recordings, list_file, config_file, output_dir, quie
         config = read_settings(config_file, ExtractOptions, stage_classes=EXTRACT_STAGE) if config_file else {}
         opts = ExtractOptions.resolve(config=config, explicit=typed)
         failed = {}
-        for recording in named:
+        for k, recording in enumerate(named, 1):
+            reporter.status(steps.EXTRACTING.format(k=k, n=len(named), name=recording))
             try:
                 steps.extract(recording, output_dir, opts, reporter=reporter)
             except Exception as error:  # noqa: BLE001 -- recorded, and the rest are extracted
-                for line in failure_lines(recording, error, recording):
+                for line in failure_lines(recording, error, recording, command_line=True):
                     reporter.status(line)
                 failed[recording] = error
         reporter.status(extraction_summary(len(named), 0, list(failed.items()), again=STANDALONE_AGAIN))

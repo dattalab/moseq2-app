@@ -357,7 +357,8 @@ def test_a_job_keeps_when_its_batches_began_and_its_latest_were_done(tmp_path, r
     steps = 20 + second_pass_steps(20, tethered=False)  # each frame, then each slab of the second pass
     assert (progress["state"], progress["counting"], progress["done"], progress["total"]) == ("finished", True, steps,
                                                                                               steps)
-    assert [done for _, done in progress["step_times"]] == list(range(steps - 3, steps + 1))[-KEPT_STEP_TIMES:]
+    assert [done for _, done in progress["step_times"]] == [0, *range(steps - KEPT_STEP_TIMES + 2, steps + 1)], \
+        "when the counting began, then the latest steps"
     stamps = [when for when, _ in progress["step_times"]]
     assert stamps == sorted(stamps)
 

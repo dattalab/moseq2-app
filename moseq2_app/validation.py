@@ -54,19 +54,27 @@ def count_frames_with_small_areas(scalar_df):
     return (scalar_df["area_px"] < scalar_df["area_px"].mean() - 2 * scalar_df["area_px"].std()).sum()
 
 
+#: The speed, in mm a frame, under which a frame counts as one where the animal barely moves. The extraction's
+#: centroid is smoothed, so a resting animal's speed is small but not zero. Over the 20 recordings of the
+#: walkthrough project (719,352 frames), 1.38% of frames were under 0.1 mm a frame in their 1.x extractions and
+#: 3.73% in the version 2 ones, flagging two ordinary recordings at five percent; 0.05 puts 1.10% of the version 2
+#: frames under it (0.057 matches the 1.x share), from 0.69% to 2.00% a recording.
+STILL_SPEED_MM = 0.05
+
+
 def count_stationary_frames(scalar_df):
     """
-    Count the number of frames where mouse is not moving.
+    Count the frames where the animal barely moves: its speed is under ``STILL_SPEED_MM``.
 
     Args:
     scalar_df (pd.DataFrame): dataframe that contains frame by frame scalar and syllable data (moseq_df/scalar_df)
 
     Returns:
-    motionless_frames (int): Number of frames where the mouse is not moving
+    motionless_frames (int): Number of frames where the animal barely moves
     """
-    
-    # the first frame has no previous position, so its speed is 0, or NaN when it has no mouse
-    return int((scalar_df["velocity_2d_mm"].iloc[1:] < 0.1).sum())
+
+    # the first frame has no previous position, so its speed is 0, or NaN when it has no animal
+    return int((scalar_df["velocity_2d_mm"].iloc[1:] < STILL_SPEED_MM).sum())
 
 
 def get_scalar_df(path_dict):

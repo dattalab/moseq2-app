@@ -6,9 +6,11 @@ one job per recording asking for 4 CPUs and running ``moseq2 run-job`` through
 the Python that submitted it (to the stand-ins in ``tests/fake_slurm``).
 ``moseq2 standalone extract`` reads and writes no project file, takes
 recordings on the command line or in a list file, and writes each one's
-outputs into ``proc/`` beside it. A recording that fails is named with its
-error and the rest are extracted; the run ends with a summary, and exits 1 when
-every failure was an expected one, 3 when one looks like a bug.
+outputs into ``proc/`` beside it. Each says which recording it is on and how
+many it has to do ("Extracting 1 of 2: saline_example_0"). A recording that
+fails is named with its error and the rest are extracted; the run ends with a
+summary, and exits 1 when every failure was an expected one, 3 when one looks
+like a bug.
 """
 
 from __future__ import annotations
@@ -65,6 +67,9 @@ def test_moseq2_extract_lists_every_session_then_extracts(tmp_path, raw_sessions
     keys = [f"{name}/depth.avi" for name in TWO]
     assert seen == [(TWO[0], keys, []), (TWO[1], keys, [])]
     assert "Extracted 2 of 2 recordings." in result.stderr
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if line.startswith("Extracting ")] == [
+        "Extracting 1 of 2: saline_example_0", "Extracting 2 of 2: saline_example_1"]
 
 
 def test_typed_settings_are_saved_before_the_run(tmp_path, raw_sessions, monkeypatch):
@@ -95,6 +100,8 @@ def test_standalone_extract_takes_a_list_and_reads_no_project_file(tmp_path, raw
 
     assert result.exit_code == 0, result.output
     assert trap.unchanged()
+    assert [line for line in result.stderr.splitlines() if line.startswith("Extracting ")] == [
+        f"Extracting {k} of 2: {name}/depth.avi" for k, name in enumerate(TWO, 1)]
     for name in TWO:
         h5 = folder / name / "proc" / "results.h5"
         record = read_record(h5)
@@ -167,8 +174,10 @@ def test_standalone_extract_names_an_expected_failure_its_fix_and_the_summary(tm
     assert result.exit_code == 1, result.output
     assert "Traceback" not in result.stderr and BUG_LINE not in result.stderr
     assert result.stderr == (
+        "Extracting 1 of 2: a/depth.avi\n"
         "a/depth.avi: the depth video in a/depth.avi is broken\n"
         "To fix it: record the session again.\n"
+        "Extracting 2 of 2: b/depth.avi\n"
         "Extracted 1 of 2 recordings; 1 failed.\n"
         "Fix the problem each error names, then extract the recordings that failed again with "
         "`moseq2 standalone extract`.\n"
@@ -177,12 +186,60 @@ def test_standalone_extract_names_an_expected_failure_its_fix_and_the_summary(tm
         "    BrokenRecording: the depth video in a/depth.avi is broken\n")
 
 
+#: A failure whose fix the notebook and the command line say in their own words, as the cabled track's refusal of a
+#: rat's recording does.
+TWO_FIXES = ExpectedError("a/depth.avi shows a rat, and the cable repair is for mice.",
+                          fix="in Setup, set Animals to No cable, then press Extract again.",
+                          command_line_fix="run `moseq2 setup --no-cable`, then `moseq2 extract` again.")
+
+
+def test_moseq2_extract_says_a_failures_fix_in_the_command_lines_words(tmp_path, raw_sessions, monkeypatch):
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
+    monkeypatch.setattr("moseq2_extract.project.measure_probes", lambda project, **kwargs: {})
+
+    def refuse(*args, **kwargs):
+        raise TWO_FIXES
+
+    monkeypatch.setattr("moseq2_extract.project.extract_recording", refuse)
+    result = _run(["extract"], project.folder)
+
+    assert result.exit_code == 1, result.output
+    assert f"To fix it: {TWO_FIXES.command_line_fix}" in result.stderr.splitlines()
+    assert TWO_FIXES.fix not in result.stderr
+
+
+def test_standalone_extract_says_a_failures_fix_in_the_command_lines_words(tmp_path, monkeypatch):
+    result = _standalone_failing(tmp_path, monkeypatch, TWO_FIXES)
+
+    assert result.exit_code == 1, result.output
+    assert f"To fix it: {TWO_FIXES.command_line_fix}" in result.stderr.splitlines()
+    assert TWO_FIXES.fix not in result.stderr
+
+
+def test_the_notebooks_run_says_its_own_fix(tmp_path, raw_sessions, monkeypatch):
+    from moseq2_extract import project as extraction
+    from reporting import CollectingReporter
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
+    monkeypatch.setattr("moseq2_extract.project.measure_probes", lambda project, **kwargs: {})
+
+    def refuse(*args, **kwargs):
+        raise TWO_FIXES
+
+    monkeypatch.setattr("moseq2_extract.project.extract_recording", refuse)
+    reporter = CollectingReporter()
+    extraction.extract(project, reporter=reporter)
+
+    assert f"To fix it: {TWO_FIXES.fix}" in reporter.statuses
+    assert not any(TWO_FIXES.command_line_fix in line for line in reporter.statuses)
+
+
 def test_standalone_extract_reports_a_failure_that_looks_like_a_bug(tmp_path, monkeypatch):
     result = _standalone_failing(tmp_path, monkeypatch, KeyError("a bug"))
 
     assert result.exit_code == 3, result.output
     lines = result.stderr.splitlines()
-    assert lines[:2] == ["Unexpected error: 'a bug'", "could not extract a/depth.avi"]
+    assert lines[:3] == ["Extracting 1 of 2: a/depth.avi", "Unexpected error: 'a bug'", "could not extract a/depth.avi"]
     assert "Extracted 1 of 2 recordings; 1 failed." in lines
     assert "Traceback (most recent call last):" in lines
     assert lines[-1] == BUG_LINE

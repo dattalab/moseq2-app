@@ -38,9 +38,10 @@ A run followed live says how far it has got and how long it has left. Its
 progress keeps ``counting``, whether its counted bar has begun (a run that has
 started and not yet begun counting is starting up: an extraction estimating
 the background before its first batch), and ``step_times``, ``[seconds, done]``
-marks (``mark_step``): when the counted bar began, then each of its latest
-steps, the last ``KEPT_STEP_TIMES`` of them, which is enough for the durations
-of the last three steps that a time left is estimated from. A notebook GUI's
+marks (``mark_step``): when the counted bar began, then its latest steps,
+``KEPT_STEP_TIMES`` marks in all. A time left is estimated from the steps done
+since the bar began over the time they took, which one slow or quick step
+moves little. A notebook GUI's
 reporter keeps the same in each row it draws; such a reporter also marks the
 work on each of a run's items (``working_on``), so a row reads as starting from
 when its item's work begins.
@@ -225,16 +226,16 @@ def working_on(key: str) -> Iterator[None]:
 
 # ------------------------------------------------------------------------------- how long the steps take
 
-#: How many step times a progress keeps: when its counted bar began, then its latest steps, enough for the
-#: durations of the last three steps.
+#: How many step times a progress keeps: when its counted bar began, then its latest steps.
 KEPT_STEP_TIMES = 4
 
 
 def mark_step(step_times: Iterable, done: int, *, when: float | None = None) -> list:
     """``step_times`` (``[seconds, done]`` marks, seconds since the epoch) with the mark of ``done`` steps at ``when``
-    (now when None) added, keeping the last ``KEPT_STEP_TIMES``."""
+    (now when None) added, keeping ``KEPT_STEP_TIMES``: the first, when the counting began, and the latest."""
+    marks = [list(m) for m in step_times]
     mark = [round(time.time() if when is None else when, 3), done]
-    return [*[list(m) for m in step_times][-(KEPT_STEP_TIMES - 1):], mark]
+    return [*marks[:1], *marks[1:][-(KEPT_STEP_TIMES - 2):], mark] if marks else [mark]
 
 
 # ------------------------------------------------------------------------------- a progress file

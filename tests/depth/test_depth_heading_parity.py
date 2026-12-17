@@ -18,7 +18,10 @@ session. The research code is never imported here.
 Everything is bit for bit except the centroid's Kalman filter, which the package computes in scalar
 arithmetic and the research code in 2x2 matrix products: they agree to 1e-9 mm.
 
-The tests skip when the saved arrays or the recording are not on this machine.
+The saved arrays were made under OpenCV 5.1, whose linear warp every crop passes through
+(``research_arrays``): under another OpenCV the comparisons skip, and
+``test_the_research_arrays_were_made_under_this_opencv`` fails saying which two versions differ. The tests
+skip when the saved arrays or the recording are not on this machine.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import research_arrays
 from research_inputs import research_samples
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth.grid import build_arena_grid
@@ -41,19 +45,28 @@ from moseq2_extract.depth.track import AxisOrientation
 from moseq2_extract.depth.types import Intrinsics
 
 REFERENCE = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
-                 "2026-12-16_extraction_integration/v5-depth-heading")
+                 "2026-12-16_extraction_integration/v5-fix-extract-steps/v5-depth-heading")
 
 
 def sha(array) -> str:
     return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
-def _load(name):
+def _load(name, *, any_opencv=False):
     path = REFERENCE / f"{name}.npz"
     if not path.is_file():
         pytest.skip(f"the research reference {path} is not on this machine")
     with np.load(path, allow_pickle=False) as saved:
-        return {name: saved[name] for name in saved.files}
+        arrays = {name: saved[name] for name in saved.files}
+    if not any_opencv and (reason := research_arrays.mismatch(arrays, path)):
+        pytest.skip(reason)
+    return arrays
+
+
+def test_the_research_arrays_were_made_under_this_opencv():
+    reason = research_arrays.mismatch(_load("flip_crops", any_opencv=True), REFERENCE / "flip_crops.npz")
+    assert reason is None, f"{reason} To fix it: " + research_arrays.REMAKE.format(
+        script="scripts/2026-12-16_extraction_integration/v5-depth-heading/make_heading_reference.py")
 
 
 def _calibration(ref):

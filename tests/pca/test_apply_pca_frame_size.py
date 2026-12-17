@@ -9,6 +9,13 @@ size the PCA expects.
 
 The changepoints use only each session's own frames, never the components,
 so they need no match.
+
+Frames of one size can still be cut at different scales (a rat project's
+4.5 mm pixel, a mouse project's 2.0 mm), and then the same pixel covers a
+different part of the animal in each. Training, scoring and the changepoints
+stop on sessions not all cut at one scale, naming each one's scale, UUID and
+file; an extraction recording no scale (an earlier version's) counts as a
+scale of its own.
 """
 
 from __future__ import annotations
@@ -20,14 +27,16 @@ import pytest
 import moseq2_pca.helpers.wrappers as wrappers
 from moseq2_pca.helpers.data import write_trained_settings
 from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions
-from moseq2_pca.util import check_frame_shapes
+from moseq2_pca.util import check_frame_shapes, check_pixel_sizes
 
 
 class ReachedDask(Exception):
     """Raised in place of starting dask: the run got past every check."""
 
 
-def make_sessions(root, shapes):
+def make_sessions(root, shapes, pixel_sizes=None):
+    """An extracted session per UUID, its frames of the shape given, and its scale in mm a pixel where
+    ``pixel_sizes`` gives one, as an extraction records it."""
     paths = {}
     for uuid, shape in shapes.items():
         folder = root / uuid
@@ -38,6 +47,8 @@ def make_sessions(root, shapes):
             f["timestamps"] = np.arange(5) * 33.3
         with h5py.File(folder / "results_00.h5", "a") as f:
             f["metadata/uuid"] = uuid
+            if (pixel_sizes or {}).get(uuid) is not None:
+                f.create_group("metadata/extraction/probe").attrs["pixel_size_mm"] = pixel_sizes[uuid]
         paths[uuid] = str(h5)
     return paths
 
@@ -139,3 +150,53 @@ def test_changepoints_do_not_read_the_components(tmp_path, no_dask):
 
     with pytest.raises(ReachedDask):
         wrappers.compute_changepoints_wrapper(str(tmp_path / "input"), cfg, str(tmp_path / "_pca"), "changepoints")
+
+
+def test_sessions_cut_at_different_scales_stop_before_training(tmp_path):
+    """Both sessions are 80 x 80, one cut at a mouse's 2 mm pixel and one at a rat's 4.5 mm."""
+    paths = make_sessions(tmp_path / "input", {"uuid-mouse": (80, 80), "uuid-rat": (80, 80)},
+                          {"uuid-mouse": 2.0, "uuid-rat": 4.5})
+
+    with pytest.raises(ValueError) as e:
+        wrappers.train_pca_wrapper(str(tmp_path / "input"), {"cluster_type": "local"}, str(tmp_path / "_pca"),
+                                   "pca")
+
+    assert e.value.message.startswith("The extracted sessions were not all cut at the same scale, so they cannot "
+                                      "go into one PCA")
+    assert list(e.value.items) == [f"2 mm    uuid-mouse  {paths['uuid-mouse']}",
+                                   f"4.5 mm  uuid-rat  {paths['uuid-rat']}"]
+    assert e.value.fix == ("extract every session again in this project (`moseq2 extract`, or the notebook's "
+                           "Extract step), then run PCA again.")
+
+
+@pytest.mark.parametrize("step", ["scores", "changepoints"])
+def test_scoring_and_changepoints_stop_on_a_session_recording_no_scale(tmp_path, no_dask, step):
+    """An extraction by an earlier version records no scale: it can't be told to match, so it counts as one of
+    its own."""
+    paths = make_sessions(tmp_path / "input", {"uuid-new": (80, 80), "uuid-old": (80, 80)}, {"uuid-new": 2.0})
+    pca_file = make_pca(tmp_path / "_pca", 80 * 80)
+    scores_file = tmp_path / "_pca" / "pca_scores.h5"
+    with h5py.File(scores_file, "w"):
+        pass
+
+    with pytest.raises(ValueError) as e:
+        if step == "scores":
+            wrappers.apply_pca_wrapper(str(tmp_path / "input"), config(pca_file), str(tmp_path / "_pca"),
+                                       "pca_scores")
+        else:
+            wrappers.compute_changepoints_wrapper(str(tmp_path / "input"),
+                                                  changepoints_config(pca_file, str(scores_file)),
+                                                  str(tmp_path / "_pca"), "changepoints")
+
+    assert "not all cut at the same scale" in e.value.message
+    assert list(e.value.items) == [f"2 mm          uuid-new  {paths['uuid-new']}",
+                                   f"not recorded  uuid-old  {paths['uuid-old']}"]
+
+
+def test_sessions_cut_at_one_scale_go_on(tmp_path):
+    paths = make_sessions(tmp_path / "input", {"uuid-a": (80, 80), "uuid-b": (80, 80), "uuid-c": (80, 80)},
+                          {"uuid-a": 4.5, "uuid-b": 4.5, "uuid-c": 4.5})
+    check_pixel_sizes(list(paths.values()), [{"uuid": uuid} for uuid in paths])
+
+    unrecorded = make_sessions(tmp_path / "older", {"uuid-d": (80, 80), "uuid-e": (80, 80)})
+    check_pixel_sizes(list(unrecorded.values()), [{"uuid": uuid} for uuid in unrecorded])

@@ -14,8 +14,9 @@ const SVG = "http://www.w3.org/2000/svg";
 const CH = { W: 760, L: 150, R: 16, T: 6, LANE: 46, GAP: 12, AXIS: 26 };
 // How near a click must come to a point, in drawing units, to take that point's moment.
 const SNAP = 10;
-// The certainty below which the head and tail call is unsure (`moseq2_extract.depth.qc.LOW_CONFIDENCE`), and the
-// jump at which the tracker stops trusting its speed (`moseq2_extract.depth.track.MIN_GATE_MM`).
+// The certainty below which the head and tail call is unsure (`moseq2_extract.depth.qc.LOW_CONFIDENCE`), dashed on
+// both certainty lanes as the caption says, and the jump at which the tracker stops trusting its speed
+// (`moseq2_extract.depth.track.MIN_GATE_MM`).
 const UNSURE = 0.6;
 const JUMP_MM = 45;
 
@@ -23,17 +24,19 @@ const JUMP_MM = 45;
 const SHARE = { max: 1, ticks: [0, 0.5, 1], text: (v) => `${Math.round(v * 100)}%` };
 const LANES = {
   point: (tethered) => [
-    { key: "segmentation", label: "Finding the animal", ...SHARE, tip: "how sure the segmenter was it found the animal" },
+    { key: "segmentation", label: "Finding the animal", ...SHARE, ref: UNSURE,
+      tip: "how sure the segmenter was it found the animal" },
     { key: "heading", label: "Telling head from tail", ...SHARE, ref: UNSURE, tip: "how sure the heading model was" },
     { key: "jump_mm", label: "Jumps", max: "auto", least: 60, ref: JUMP_MM, text: (v) => `${Math.round(v)} mm`,
       tip: "the largest step the animal took from one frame to the next" },
     tethered
       ? { key: "cable", label: "Cable over the body", ...SHARE, tip: "how much of the body the cable covered" }
       : { key: "whole_arena", label: "Whole-arena searches", ...SHARE,
-          tip: "how often the tracker lost the animal and searched the whole arena" },
+          tip: "how often the tracker searched the whole arena rather than near the animal: once every 120 frames "
+            + "as a routine check, and more when it lost the animal or was unsure of it" },
   ],
   frame: (tethered) => [
-    { key: "segmentation_probability", label: "Finding the animal", ...SHARE },
+    { key: "segmentation_probability", label: "Finding the animal", ...SHARE, ref: UNSURE },
     { key: "heading_confidence", label: "Telling head from tail", ...SHARE, ref: UNSURE },
     { key: "jump_mm", label: "Jumps", max: "auto", least: 60, ref: JUMP_MM, text: (v) => `${Math.round(v)} mm` },
     tethered
@@ -183,7 +186,7 @@ function render({ model, el }) {
     const s = stills[o.id] || {};
     const legend = o.legend || {};
     const flat = legend.within_5mm !== null && legend.within_5mm !== undefined
-      ? `Within 5 mm of flat over ${Math.round(legend.within_5mm * 100)}% of the arena.` : "";
+      ? `Within 5 mm of flat over ${Math.round(legend.within_5mm * 100)}% of the open floor.` : "";
     const wait = (text) => h("div", { class: "m2-still-wait" }, text);
     return h("div", { class: "m2-stills" },
       h("figure", { class: "m2-still" },
@@ -191,7 +194,8 @@ function render({ model, el }) {
         h("figcaption", {}, h("b", {}, "The empty arena. "), "The background heights are measured from, with the arena extraction found outlined in teal; magenta where the camera recorded no depth.")),
       h("figure", { class: "m2-still" },
         s.flatness ? h("img", { src: s.flatness, alt: "How far the empty floor sits above or below a flat plane" }) : wait("…"),
-        h("figcaption", {}, h("b", {}, "How flat the floor is. "), `White is flat; red is raised and blue is lower, up to ${legend.flatness_mm || 10} mm. ${flat}`),
+        h("figcaption", {}, h("b", {}, "How flat the floor is. "), `White is flat; red is raised and blue is lower, up to ${legend.flatness_mm || 10} mm. `
+          + `Grey is the floor within ${legend.wall_mm || 35} mm of the wall, where it curves up into the wall; it is left out. ${flat}`),
         h("div", { class: "m2-colorbar" },
           h("span", {}, `−${legend.flatness_mm || 10} mm`), h("span", { class: "m2-colorbar-ramp" }), h("span", {}, `+${legend.flatness_mm || 10} mm`))));
   }
@@ -244,7 +248,9 @@ function render({ model, el }) {
       let t = ((x - CH.L) / (CH.W - CH.L - CH.R)) * total;
       const near = points.map((p) => [Math.abs(X(p.time_s + stretch(p) / 2) - x), p]).sort((a, b) => a[0] - b[0])[0];
       if (near && near[0] <= SNAP) t = near[1].time_s;
-      chosen = Math.max(0, Math.min(total, t));
+      // a clip ends inside the recording, so a moment too near the end moves back as the clip's start does
+      // (`_make_clip` in moseq2_app/notebook/preview.py), and the button names where the clip starts
+      chosen = Math.max(0, Math.min(Math.max(0, total - limits.seconds), t));
       paint();
     });
     svg.append(hit);

@@ -500,32 +500,3 @@ def get_movie_info(
         metadata = {}
 
     return metadata
-
-
-def load_timestamps_from_movie(input_file, threads=8, mapping="DEPTH"):
-    """
-    Read the presentation timestamp of every frame in a movie.
-
-    An Azure Kinect recording carries no frame count, so the length of this
-    list is the only frame count there is for one.
-
-    Args:
-    input_file (str): path to input file to extract timestamps from.
-    threads (int): number of threads to use for decode
-    mapping (str): chooses the stream to read from mkv files.
-
-    Returns:
-    timestamps (list): list of float values representing timestamps for each frame.
-    """
-
-    current().status("Loading movie timestamps")
-
-    with _open(input_file) as container:
-        stream = _video_stream(container, mapping)
-        time_base = stream.time_base
-        index = stream.index
-
-    return [
-        float(pts * time_base)
-        for pts in _frame_timestamps(str(input_file), index, _fingerprint(input_file))
-    ]

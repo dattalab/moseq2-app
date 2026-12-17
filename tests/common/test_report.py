@@ -8,7 +8,7 @@ A ``ProgressFileReporter`` writes its progress file only while the file is still
 its own: once a newer run of the step has replaced or removed it, the run
 writes nothing more there, how it ended included. The file says whether the
 bar it counts has begun (``counting``) and when the latest steps of that bar
-were done (``step_times``, the last ``KEPT_STEP_TIMES`` marks), which a time
+were done (``step_times``, when it began and its latest steps), which a time
 left is estimated from; ``working_on`` marks a run's work on one of its items
 for a reporter that draws a row per item.
 """
@@ -132,8 +132,8 @@ def test_a_run_entering_takes_the_progress_file_it_finds(tmp_path):
 
 def test_a_progress_file_says_when_its_counted_bar_began_and_its_latest_steps_were_done(tmp_path, monkeypatch):
     """Before the counted bar begins the file says it is not counting yet, with no step times; once it begins, it
-    keeps when it began and when each step was done, the last four, so the last three steps' durations. A bar it
-    does not count changes neither."""
+    keeps when it began and when its latest three steps were done, so the steps done since it began and the time
+    they took. A bar it does not count changes neither."""
     clock = iter(range(100, 200))
     monkeypatch.setattr(report, "time", SimpleNamespace(time=lambda: float(next(clock))))
     path = tmp_path / "extract-progress.json"
@@ -157,7 +157,7 @@ def test_a_progress_file_says_when_its_counted_bar_began_and_its_latest_steps_we
     assert (before["counting"], before["step_times"], before["total"]) == (False, [], None)
     assert (still["counting"], still["step_times"], still["done"]) == (False, [], 0)
     assert (begun["counting"], begun["step_times"], begun["done"], begun["total"]) == (True, [[100.0, 0]], 0, 6)
-    assert counted["step_times"] == [[103.0, 3], [104.0, 4], [105.0, 5], [106.0, 6]]
+    assert counted["step_times"] == [[100.0, 0], [104.0, 4], [105.0, 5], [106.0, 6]]
     assert len(counted["step_times"]) == report.KEPT_STEP_TIMES
     assert json.loads(path.read_text())["state"] == "finished"
 
@@ -168,7 +168,9 @@ def test_a_step_advanced_several_at_once_is_one_mark():
     marks = report.mark_step(marks, 6, when=21.5)
 
     assert marks == [[10.0, 0], [20.0, 5], [21.5, 6]]
-    assert report.mark_step([[1, 1], [2, 2], [3, 3], [4, 4]], 5, when=5.0) == [[2, 2], [3, 3], [4, 4], [5.0, 5]]
+    assert report.mark_step([[1, 0], [2, 2], [3, 3], [4, 4]], 5, when=5.0) == [[1, 0], [3, 3], [4, 4], [5.0, 5]], \
+        "the first mark, when the counting began, is kept"
+    assert report.mark_step([[1, 0]], 1, when=2.0) == [[1, 0], [2.0, 1]]
 
 
 def test_working_on_marks_an_item_for_a_reporter_that_draws_rows_and_nothing_for_others():

@@ -14,6 +14,6 @@ Subpackages
 
 .. toctree::
 
-   moseq2_extract.extract
+   moseq2_extract.depth
    moseq2_extract.helpers
    moseq2_extract.io

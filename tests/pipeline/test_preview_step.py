@@ -5,8 +5,10 @@ Running the cell opens the GUI on the project in the notebook's folder and opens
 thread of the GUI's own: what the preview found about it, its still (sent as two PNGs), and its timeline, point
 by point. Asking for a clip extracts it and sends its three movies (H.264 in pieces) and its frames' traces.
 Picking another recording opens that one. A recording the extraction would refuse (timestamps that stop too
-early, a rat-sized animal on the cabled track) shows the extraction's own problem. The preview writes nothing
-but the startup probes Extract would cache. A message from the page reaches the widget as
+early, a rat-sized animal on the cabled track) shows the extraction's own problem, and one whose animal can't be
+measured shows the error measuring it failed with, without measuring it again. The preview writes nothing but
+the startup probes Extract would cache. The flatness map greys out the floor within 35 mm of the wall, where an
+arena's floor curves up into its wall, and its share within 5 mm of flat is the rest's. A message from the page reaches the widget as
 ``_handle_custom_msg``, the way ipywidgets hands it on.
 
 The recordings are ``extract_projects.walking_recording``'s synthetic animal walking a circle.
@@ -18,6 +20,7 @@ import io
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from extract_projects import cache_probe, walking_recording
@@ -84,7 +87,7 @@ def test_the_first_recording_opens_with_its_still_and_its_timeline(tmp_path, in_
     assert widget.opened["id"] == KEYS[0]
     assert facts["frames"] == N_FRAMES and facts["scale"] == "mice" and facts["tethered"] is False
     assert facts["crop_size_px"] == 80
-    assert set(widget.opened["legend"]) == {"flatness_mm", "typical_mm", "within_5mm"}
+    assert set(widget.opened["legend"]) == {"flatness_mm", "wall_mm", "typical_mm", "within_5mm"}
     stills = {content["kind"]: buffers[0] for content, buffers in sent if "still" in content}
     assert set(stills) == {"background", "flatness"}
     assert all(bytes(data[:8]) == b"\x89PNG\r\n\x1a\n" for data in stills.values())
@@ -203,6 +206,76 @@ def test_the_refusal_goes_once_setup_says_no_cable(tmp_path, in_folder, sent):
 
     assert widget.problem == {}
     assert widget.opened["facts"]["tethered"] is False
+
+
+
+def test_a_recording_whose_animal_cannot_be_measured_shows_why_and_is_not_measured_again(tmp_path, in_folder,
+                                                                                        sent, monkeypatch):
+    from moseq2_extract.depth import run as depth_run
+    from moseq2_extract.project import probe_failure
+
+    project = walking_project(tmp_path / "project", names=("s0",))
+    (Path(project.folder) / "s0" / "depth.avi").write_bytes(b"")
+    first = _open(project.folder, in_folder)
+    assert first.problem["kind"] == "expected"
+    assert str(Path(project.folder) / "s0" / "depth.avi") in first.problem["title"] + first.problem["text"]
+
+    measured = []
+    real = depth_run.measure_probe
+    monkeypatch.setattr(depth_run, "measure_probe", lambda recording, **kwargs: measured.append(recording)
+                        or real(recording, **kwargs))
+    again = _open(project.folder, in_folder)
+
+    assert measured == []
+    failed = probe_failure(project, Path(project.folder) / "s0" / "depth.avi")
+    assert again.problem["title"] == (failed.title or failed.message)
+    assert again.problem["fix"] == failed.fix == first.problem["fix"]
+    assert again.opened == {} and again.timeline == {}
+
+
+
+def _floor(flatness_of):
+    """A stand-in for an opened recording's still: a round arena 40 pixels across at 2 mm a pixel, its floor's
+    height above the fitted plane ``flatness_of(distance to the wall in mm, x in pixels)``."""
+    from types import SimpleNamespace
+
+    y, x = np.mgrid[:100, :100]
+    radius = np.hypot(y - 50, x - 50)
+    arena = radius < 40
+    dist = np.where(arena, (40 - radius) * 2.0, 0).astype(np.float32)
+    flat = np.where(arena, flatness_of(dist, x), np.nan).astype(np.float32)
+    return SimpleNamespace(still={"background_mm": np.full((100, 100), 600, np.float32), "arena_mask": arena,
+                                  "floor_flatness_mm": flat, "dist_to_wall_mm": dist,
+                                  "burnt_in_patch": np.zeros((100, 100), bool)}), arena, dist
+
+
+def test_the_floors_curve_into_the_wall_is_grey_and_left_out_of_how_flat_it_is():
+    """The walkthrough's arenas rise about 24 mm within 25 mm of the wall, which held a level floor to 92% within
+    5 mm of flat."""
+    import cv2
+
+    from moseq2_app.preview import FLATNESS_WALL_MM, still_images
+
+    previewer, arena, dist = _floor(lambda dist, x: np.where(dist < 25, 24 * (1 - dist / 25), 0.0))
+    still = still_images(previewer)
+
+    assert still["legend"]["within_5mm"] == 1.0 and still["legend"]["typical_mm"] == 0.0
+    assert still["legend"]["wall_mm"] == FLATNESS_WALL_MM == 35.0
+    image = cv2.imdecode(np.frombuffer(still["flatness"], np.uint8), cv2.IMREAD_UNCHANGED)
+    ys, xs = np.nonzero(arena)
+    big = image.shape[0] // (ys.max() + 1 - ys.min())
+    at = lambda y, x: tuple(int(v) for v in image[(y - ys.min()) * big, (x - xs.min()) * big])  # noqa: E731
+    assert at(50, 12) == (150, 150, 150, 255), "4 mm from the wall: grey"
+    assert at(50, 50)[3] == 255 and at(50, 50)[:3] != (150, 150, 150), "the open floor keeps its colour"
+
+
+def test_a_tilted_floor_still_shows():
+    """A floor sloping 1 mm a pixel across the arena: the open floor's middle is flat, its sides are not."""
+    from moseq2_app.preview import still_images
+
+    previewer, _, _ = _floor(lambda dist, x: (x - 50) * 1.0)
+
+    assert 0.1 < still_images(previewer)["legend"]["within_5mm"] < 0.5
 
 
 def test_outside_a_project_it_says_so(tmp_path, in_folder, sent):

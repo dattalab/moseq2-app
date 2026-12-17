@@ -4,8 +4,8 @@ Each row of a run (``moseq2_app.notebook._widget.RunningStep``) reads
 ``waiting`` until the work on its item begins (``moseq2_common.report.working_on``),
 ``starting`` until its bar begins, then ``running`` with the times of its latest
 steps (``step_times``), which the page turns into a time left
-(``timeLeft`` in ``static/kit.js``: the median of the last three steps'
-durations times the steps left, none until three steps are done). The run
+(``timeLeft`` in ``static/kit.js``: the steps left at the pace of the steps
+done since the bar began, none until three steps are done). The run
 carries ``checked``, when the page last heard how it stands, which its "Last
 updated" shows; every row change and every poll of a run going on moves it.
 A change to that time alone rewrites only the "Last updated" text, without
@@ -147,27 +147,31 @@ def _node(tmp_path, body: str):
     return json.loads(done.stdout)
 
 
-def test_time_left_is_the_median_of_the_last_three_steps_times_the_steps_left(tmp_path):
+def test_time_left_is_the_steps_left_at_the_pace_since_the_counting_began(tmp_path):
+    """The walkthrough's Extract read 9, 11, 7, 5, 4 and 6 minutes left 13 s apart when the time left followed the
+    last three steps; the pace since the counting began moves little with one slow or quick step."""
     left = _node(tmp_path, """
 const at = (...times) => times.map((t, done) => [t, done]);
 console.log(JSON.stringify([
   timeLeft({ done: 0, total: 12, step_times: at(100) }),
   timeLeft({ done: 2, total: 12, step_times: at(100, 120, 145) }),
   timeLeft({ done: 3, total: 12, step_times: at(100, 120, 145, 175) }),
-  timeLeft({ done: 4, total: 12, step_times: at(120, 145, 175, 195) }),
+  timeLeft({ done: 4, total: 12, step_times: [[100, 0], [145, 2], [175, 3], [195, 4]] }),
   timeLeft({ done: 5, total: 12, step_times: [[100, 0], [150, 5]] }),
   timeLeft({ done: 12, total: 12, step_times: at(100, 120, 145, 175) }),
   timeLeft({ done: 3, total: null, step_times: at(100, 120, 145, 175) }),
   timeLeft({ done: 0, total: 12 }),
+  timeLeft({ done: 9, total: 12, step_times: [[100, 0], [270, 7], [280, 8], [380, 9]] }),
 ]));
 """)
 
     assert left[:2] == [None, None], "no estimate until three steps are done"
-    assert left[2] == 25 * 9, "the steps took 20, 25 and 30 s: 25 s each for the 9 left"
-    assert left[3] == 25 * 8, "the last three, 25, 30 and 20 s"
+    assert left[2] == 25 * 9, "3 steps in 75 s: 25 s each for the 9 left"
+    assert left[3] == 23.75 * 8, "4 steps in 95 s"
     assert left[4] == 10 * 7, "five steps in one mark are five steps of 10 s"
     assert left[5] == 0
-    assert left[6:] == [None, None]
+    assert left[6:8] == [None, None]
+    assert abs(left[8] - 280 / 9 * 3) < 1e-9, "a 100 s step after 10 s ones: 9 steps in 280 s"
 
 
 def test_time_left_in_words(tmp_path):

@@ -736,7 +736,8 @@ def _still(prepared: Prepared) -> dict:
     stage1 = prepared.stage1
     flatness = np.where(stage1.arena.mask, stage1.arena.floor_plane_mm - stage1.background.depth_mm, np.nan)
     return {"background_mm": stage1.effective_background_mm, "arena_mask": stage1.arena.mask,
-            "floor_flatness_mm": flatness.astype(np.float32), "burnt_in_patch": stage1.burnt_in_patch}
+            "floor_flatness_mm": flatness.astype(np.float32), "dist_to_wall_mm": stage1.arena.dist_to_wall_mm,
+            "burnt_in_patch": stage1.burnt_in_patch}
 
 
 def _steps_mm(columns: Columns) -> np.ndarray:
@@ -857,7 +858,8 @@ class Previewer:
     track a rat-sized animal is refused here (``cable.refiner.require_mouse_scale``). ``threads`` is the cores
     the networks run on. ``still`` is what the preview shows once per recording: ``background_mm`` (the
     background heights are measured against), ``arena_mask``, ``floor_flatness_mm`` (the background's height
-    above the fitted floor plane inside the arena, NaN outside) and ``burnt_in_patch``.
+    above the fitted floor plane inside the arena, NaN outside), ``dist_to_wall_mm`` (the arena's, each floor
+    pixel's distance to the wall) and ``burnt_in_patch``.
 
     **The timeline** is the points ``timeline_starts`` spreads evenly across the recording, one every
     ``TIMELINE_EVERY_S`` seconds within the track's fewest and most ``TIMELINE_POINTS``, each extracting

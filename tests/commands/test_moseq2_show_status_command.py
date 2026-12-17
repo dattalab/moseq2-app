@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections import Counter
 from datetime import datetime
@@ -45,6 +46,8 @@ KEYS = [f"{name}/depth.avi" for name in RECORDINGS]
 #: Each step as the command names it, in the notebook's order.
 NAMES = ["Setup", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints", "Fit model",
          "Name syllables", "Assign groups", "Analysis"]
+#: Each step's number in the notebook's headers: the Extraction preview, step 2, has no line.
+NUMBERS = [1, 3, 4, 5, 6, 7, 8, 9, 10]
 #: Each step as ``--json`` keys it, in the same order.
 STEPS = ["setup", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
          "name-syllables", "assign-groups", "analyze"]
@@ -52,14 +55,14 @@ STEPS = ["setup", "extract", "check-extractions", "train-pca", "scores-and-chang
 #: What a new project shows: the recordings found, and every later step not run or waiting for the one before.
 NEW_PROJECT = [
     "1. Setup: Kinect v2 (detected), no cable; 4 recordings included, none left out.",
-    "2. Extract: 4 new.",
-    "3. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
-    "4. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
-    "5. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
-    "6. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
-    "7. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
-    "8. Assign groups: every recording is in group default.",
-    "9. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "3. Extract: 4 new.",
+    "4. Extraction diagnostics: Waiting for Extract, which hasn't been run yet. Run it first.",
+    "5. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
+    "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
+    "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
+    "8. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "9. Assign groups: every recording is in group default.",
+    "10. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
 ]
 
 
@@ -87,7 +90,7 @@ def _lines(project) -> dict:
     result = _run(project.folder)
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
-    assert [line.split(": ", 1)[0] for line in lines] == [f"{n}. {name}" for n, name in enumerate(NAMES, 1)]
+    assert [line.split(": ", 1)[0] for line in lines] == [f"{n}. {name}" for n, name in zip(NUMBERS, NAMES)]
     return {name: line.split(": ", 1)[1] for name, line in zip(NAMES, lines)}
 
 
@@ -376,7 +379,25 @@ def test_json_has_one_entry_per_step(tmp_path, raw_sessions):
     assert all(set(entry) == {"step", "state", "text"} for entry in entries)
     assert [entry["state"] for entry in entries] == ["current", "none", "blocked", "blocked", "blocked", "blocked",
                                                      "blocked", "none", "blocked"]
-    assert [f"{n}. {name}: {entry['text']}" for n, (name, entry) in enumerate(zip(NAMES, entries), 1)] == NEW_PROJECT
+    assert [f"{n}. {name}: {entry['text']}" for n, name, entry in zip(NUMBERS, NAMES, entries)] == NEW_PROJECT
+
+
+def test_each_step_is_numbered_as_the_notebook_header_numbers_it():
+    """Each line's number is the one the pipeline notebook's header gives its step ("Extract, step 3 of 10"), read
+    from the notebook itself, so a step added to or moved in the notebook moves the command's numbers with it."""
+    from moseq2_app.status import STEPS as SHOWN, step_number
+
+    notebook = json.loads((Path(__file__).parents[2] / "notebooks" / "MoSeq2-Pipeline.ipynb").read_text())
+    headers = {}
+    for cell in notebook["cells"]:
+        text = re.sub(r"<[^>]+>", "|", "".join(cell["source"]))
+        found = re.search(r"step (\d+) of \d+\|+\d+\|+([^|]+)\|", text)
+        if found:
+            headers[found.group(2)] = int(found.group(1))
+
+    numbers = {name: step_number(step) for step, name in SHOWN.items()}
+    assert numbers == {name: headers[name] for name in SHOWN.values()}
+    assert headers["Extraction preview"] == 2
 
 
 def test_outside_a_project_it_says_how_to_start_one(tmp_path):

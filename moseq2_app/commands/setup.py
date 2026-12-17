@@ -5,13 +5,17 @@
 there is none, making it a project, and saves the project settings typed
 (``--cable/--no-cable``; ``--exclude KEY`` leaves a recording
 out and ``--include KEY`` takes it back, each named by its path in the project).
-Then it prints the recordings found and how many are left out, what the
-recordings show about cables and whether the project's setting agrees
-(``moseq2_extract.project.cable_suggestion``, which measures each recording's
-animal the first time; a warning when Cable or implant would stop at
-rat-sized recordings), and the installation check (``moseq2_app.checks``), a
-problem as a warning. ``moseq2 standalone generate-config OUTPUT`` writes a
-settings file in ``config.yaml``'s shape at OUTPUT, reading no project.
+A new project given neither ``--cable`` nor ``--no-cable`` takes what its
+recordings show, as the notebook's Setup does. Then it prints the recordings
+found and how many are left out, each recording whose animal could not be
+measured with what to do, what the recordings show about cables and whether the
+project's setting agrees (``moseq2_extract.project.cable_suggestion``, which
+measures each recording's animal the first time; a warning when the setting is
+not the suggestion, when the recordings look mixed, or when Cable or implant
+would stop at rat-sized recordings), and the installation check
+(``moseq2_app.checks``), a problem as a warning. ``moseq2 standalone
+generate-config OUTPUT`` writes a settings file in ``config.yaml``'s shape at
+OUTPUT, reading no project.
 """
 
 from __future__ import annotations
@@ -55,6 +59,34 @@ SETTINGS = ("tethered", "exclude")
 #: The line saying what the recordings show about cables (Claude's draft, for John).
 CABLE_LINE = "Animals: {line}"
 
+#: The line starting a project, and the same when its cable setting was taken from what the recordings show
+#: (Claude's drafts, for John). ``{flag}`` is ``--cable`` or ``--no-cable``.
+STARTED = "Started a project in {folder}; its settings are in config.yaml."
+STARTED_FROM_RECORDINGS = ("Started a project in {folder}, set to {flag} from what its recordings show; its "
+                           "settings are in config.yaml.")
+
+
+def _flag(tethered) -> str:
+    """The flag that sets ``tethered``."""
+    return "--cable" if tethered else "--no-cable"
+
+
+def _saved_names(settings) -> list[str]:
+    """How the "Saved" line names each of ``settings`` saved, in ``SETTINGS`` order: the cable setting with the
+    flag saved ("the cable setting (--cable)"), and the recordings left out (Claude's drafts, for John)."""
+    names = {"tethered": lambda value: f"the cable setting ({_flag(value)})",
+             "exclude": lambda value: "the recordings left out"}
+    return [names[name](settings[name]) for name in SETTINGS if name in settings]
+
+
+def _probe_failed_line(key, error) -> str:
+    """The warning about a recording whose animal could not be measured: what was found, what it means, and the
+    fix in the command line's words, its list last."""
+    from moseq2_extract.project import PROBE_FAILED_NOTE, PROBE_FAILED_TITLE
+
+    return with_list(f"{PROBE_FAILED_TITLE.format(key=key)}. {error.headline} {PROBE_FAILED_NOTE}", error.items,
+                     fix=error.command_line_fix or error.fix)
+
 
 @click.command("setup", short_help="Start a project in this folder, or change its animals or recordings.")
 @settings_flags(ProjectOptions, names=SETTINGS)
@@ -67,10 +99,10 @@ def setup(ctx, include, quiet, debug, **_):
     """Start a MoSeq2 project in this folder, or change its animals or which recordings it includes.
 
     Run it in the folder holding your recordings. Without a config.yaml there, it writes one, which makes the
-    folder a project; the settings typed as options are saved to it. Then it says which recordings it found,
-    whether they show a cable or an implant and whether --cable/--no-cable agrees, and whether MoSeq2 is
-    installed correctly. The first time it sees a recording it measures the animal in it, which takes up to
-    half a minute a recording.
+    folder a project; the settings typed as options are saved to it, and without --cable or --no-cable the
+    project follows what its recordings show. Then it says which recordings it found, whether they show a cable
+    or an implant and whether --cable/--no-cable agrees, and whether MoSeq2 is installed correctly. The first
+    time it sees a recording it measures the animal in it, which takes up to half a minute a recording.
     """
     from moseq2_app.checks import installation_checks
     from moseq2_common.options import read_settings
@@ -92,21 +124,25 @@ def setup(ctx, include, quiet, debug, **_):
             exclude = [key for key in dict.fromkeys([*before, *added]) if key not in taken_back]
             if exclude != before:
                 settings["exclude"] = exclude
-        extraction.set_up(folder, settings=settings)
+        extraction.set_up(folder, settings=settings, reporter=reporter)
+        tethered = ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions,
+                                                        stage_classes=())).tethered
         if not existed:
-            reporter.status(f"Started a project in {folder}; its settings are in config.yaml.")
+            if "tethered" not in settings and extraction.cable_suggestion(project, measure=False) is not None:
+                reporter.status(STARTED_FROM_RECORDINGS.format(folder=folder, flag=_flag(tethered)))
+            else:
+                reporter.status(STARTED.format(folder=folder))
         elif settings:
-            names = [name for name in SETTINGS if name in settings]
-            reporter.status(with_list(f"Saved {in_sentence(names, below='the {n} settings listed below')} in "
-                                      f"{project.config_file}.", names))
+            names = _saved_names(settings)
+            reporter.status(f"Saved {in_sentence(names)} in {project.config_file}.")
         found = [info.key for info in extraction.recordings_info(project)]
         reporter.status(_left_out_line(len(found), [key for key in read_exclude(project) if key in found]))
         suggestion = extraction.cable_suggestion(project, reporter=reporter)
+        for key, error in extraction.probe_failures(project).items():
+            reporter.warning(_probe_failed_line(key, error))
         if suggestion is not None:
-            tethered = ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions,
-                                                            stage_classes=())).tethered
-            say = reporter.warning if suggestion.refuses(tethered) else reporter.status
-            say(CABLE_LINE.format(line=suggestion.line(tethered)))
+            say = reporter.warning if suggestion.warns(tethered) else reporter.status
+            say(CABLE_LINE.format(line=suggestion.line(tethered, command_line=True)))
         check_lines(reporter, installation_checks())
 
     run_step(work, quiet=quiet, debug=debug)

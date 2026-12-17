@@ -149,7 +149,8 @@ def test_the_clip_holds_the_seconds_asked_for(clip, previewer):
     y0, x0, y1, x1 = clip.overlay_box
     assert clip.overlay.shape[1:] == ((y1 - y0) * clip.overlay_scale, (x1 - x0) * clip.overlay_scale, 3)
     assert clip.unrotated.shape == clip.final.shape == (15, 80, 80)
-    assert set(previewer.still) == {"background_mm", "arena_mask", "floor_flatness_mm", "burnt_in_patch"}
+    assert set(previewer.still) == {"background_mm", "arena_mask", "floor_flatness_mm", "dist_to_wall_mm",
+                                    "burnt_in_patch"}
     assert len(clip.traces["jump_mm"]) == 15
 
 

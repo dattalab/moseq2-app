@@ -255,8 +255,8 @@ class ExtractWidget(RunningStep):
         self.poll()
 
     def stop(self) -> None:
-        """Stop the run: on this computer, at its next chunk; on a cluster, by cancelling its jobs that are queued
-        or running (W15). Jobs still being submitted are cancelled as soon as they are."""
+        """Stop the run: on this computer, at its next batch of frames; on a cluster, by cancelling its jobs that are
+        queued or running (W15). Jobs still being submitted are cancelled as soon as they are."""
         if not self._cluster_running() or not self._finished.is_set():
             super().stop()
             return

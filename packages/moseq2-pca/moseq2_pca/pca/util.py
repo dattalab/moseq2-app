@@ -127,6 +127,12 @@ def compute_explained_variance(s, nsamples, total_var):
 
     return explained_variance, explained_variance_ratio
 
+#: What scoring says of an extraction that holds no timestamps (Claude's draft, for John).
+MISSING_TIMESTAMPS = ("{h5} holds no timestamps, so its frames are timed from its frame rate and any frames the "
+                      "camera dropped can't be placed. To fix it: extract the recording again (`moseq2 extract`, or "
+                      "the notebook's Extract step), which saves its timestamps.")
+
+
 def get_timestamps(f, frames):
     """
     Read the timestamps from a given h5 file, in seconds.
@@ -144,7 +150,7 @@ def get_timestamps(f, frames):
     """
 
     if timestamps_path(f) is None:
-        report.current().warning('timestamps were not found. Using default frame series-ordering.')
+        report.current().warning(MISSING_TIMESTAMPS.format(h5=f.filename))
         return np.arange(frames.shape[0]) / frame_rate(f)
     return read_timestamps(f, 'seconds')[0]
 

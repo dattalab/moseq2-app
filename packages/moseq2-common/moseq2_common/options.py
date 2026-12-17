@@ -9,7 +9,8 @@ help text live together. From that class:
   explicitly (options the user typed, arguments a script passes).
 - ``read_settings`` reads a stage's section of ``config.yaml`` for ``resolve``,
   printing one message naming the keys no step of that stage reads, which it
-  ignores.
+  ignores. A setting this version of MoSeq2 no longer has (``REMOVED_SETTINGS``)
+  is named in a message of its own, which says to delete it.
 - ``click_options`` writes the command's ``click.option`` decorators, in the
   order the command's help lists them. A number setting's flag accepts exactly
   the range its GUI control declares (``flag_type``).
@@ -66,6 +67,7 @@ from moseq2_common.yaml import read_yaml, write_config
 
 __all__ = [
     "PROJECT_KEYS",
+    "REMOVED_SETTINGS",
     "SECTIONS",
     "TOP_LEVEL_KEYS",
     "AmountRange",
@@ -116,6 +118,33 @@ TOP_LEVEL_KEYS = ("tethered", "groups", "exclude", "job")
 #: The project's settings a stage class may declare: config.yaml holds them at its top level, Setup sets them,
 #: and every class that declares one reads it from there.
 PROJECT_KEYS = ("tethered",)
+
+#: The settings config.yaml held that this version of MoSeq2 no longer has, by where they sit in the file: ``""``
+#: for the top level, else a section's name. The extraction before the version 2 one read them; no step declares
+#: any of them now. A file holding one is told it is gone and to delete it (``REMOVED_MESSAGE``), with no
+#: suggestion of a setting it might have meant.
+REMOVED_SETTINGS: Mapping[str, tuple[str, ...]] = {
+    "": ("animals", "camera_type"),
+    "extract": ("angle_hampel_sig", "angle_hampel_span", "bg_roi_depth_range", "bg_roi_dilate", "bg_roi_erode",
+                "bg_roi_fill_holes", "bg_roi_gradient_filter", "bg_roi_gradient_kernel", "bg_roi_gradient_threshold",
+                "bg_roi_index", "bg_roi_shape", "bg_roi_weights", "bg_sort_roi_by_position",
+                "bg_sort_roi_by_position_max_rois", "cable_filter_iters", "cable_filter_shape", "cable_filter_size",
+                "centroid_hampel_sig", "centroid_hampel_span", "chunk_overlap", "chunk_size", "compute_raw_scalars",
+                "crop_size", "delete", "detected_true_depth", "dilate_iterations", "erode_iterations",
+                "flip_classifier", "flip_classifier_smoothing", "frame_dtype", "graduate_walls",
+                "manual_set_depth_range", "mapping", "max_height", "min_height", "model_smoothing_clips",
+                "movie_dtype", "noise_tolerance", "pixel_format", "spatial_filter_size", "tail_filter_iters",
+                "tail_filter_shape", "tail_filter_size", "temporal_filter_size", "tracking_model_init",
+                "tracking_model_ll_clip", "tracking_model_segment", "use_cc", "use_plane_bground",
+                "use_tracking_model", "widen_radius", "write_movie"),
+    "pca": ("gaussfilter_space", "gaussfilter_time", "max_height", "medfilter_space", "medfilter_time", "min_height",
+            "tailfilter_shape", "tailfilter_size"),
+}
+
+#: What a file holding settings of ``REMOVED_SETTINGS`` is told (Claude's draft, for John): ``{where}`` is "in its
+#: `extract` section" or "at its top level".
+REMOVED_MESSAGE = ("{config_file} has settings {where} that this version of MoSeq2 no longer has, so they are "
+                   "ignored: {names}. Delete those lines to silence this message.")
 
 O = TypeVar("O", bound="Options")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -465,16 +494,18 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
     """The keys of ``section`` no step reads, and the messages that name them.
 
     The keys no class of ``stage_classes`` declares share one message, each
-    with the declared setting closest to it; a one-run switch
-    (``setting=False``) and a project setting (``PROJECT_KEYS``), which is read
-    from the top level only, each get a message of their own.
+    with the declared setting closest to it, except those this version no
+    longer has (``REMOVED_SETTINGS``), which share one of their own
+    (``REMOVED_MESSAGE``); a one-run switch (``setting=False``) and a project
+    setting (``PROJECT_KEYS``), which is read from the top level only, each get
+    a message of their own.
     """
     fields = {}
     for cls in stage_classes:
         for field in dataclasses.fields(cls):
             fields.setdefault(field.name, field)
     settings_names = {name for name, field in fields.items() if _spec(field)["setting"]}
-    ignored, unknown, messages = [], [], []
+    ignored, unknown, removed, messages = [], [], [], []
     for key in settings:
         if key in settings_names and key not in PROJECT_KEYS:
             continue
@@ -487,14 +518,22 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
             )
         elif key in fields:
             messages.append(_switch_message(config_file, section, key, fields[key]))
+        elif key in REMOVED_SETTINGS.get(section, ()):
+            removed.append(f"`{key}`")
         else:
             closest = _closest(key, settings_names - set(PROJECT_KEYS))
             unknown.append(f"`{key}`" + (f" (did you mean `{closest}`?)" if closest else ""))
+    if removed:
+        messages.insert(0, _removed_message(config_file, f"in its `{section}` section", removed))
     if unknown:
         messages.insert(0, with_list(
             f"{config_file} has settings in its `{section}` section that no {section} step reads, so they "
             f"are ignored: {in_sentence(unknown)}. Correct or delete those lines to silence this message.", unknown))
     return ignored, messages
+
+
+def _removed_message(config_file, where: str, names: list[str]) -> str:
+    return with_list(REMOVED_MESSAGE.format(config_file=config_file, where=where, names=in_sentence(names)), names)
 
 
 def _stray_message(config_file, stray: list[str]) -> str:
@@ -536,7 +575,8 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
     top-level ``PROJECT_KEYS`` ``cls`` declares are added. A key no step
     of the stage reads (``_ignored_settings``) and a setting at the top level
     outside the sections are left out, and a message naming them is shown
-    (``_tell``).
+    (``_tell``); a top-level setting this version no longer has
+    (``REMOVED_SETTINGS``) is named in a message of its own.
     A class with no section, or no ``config_file``, reads nothing. A computing
     class (``SECTION`` ``computing``) reads its step's block, ``computing.<STEP>``,
     checked against its own fields; a class whose ``SECTION`` is ``""`` reads the
@@ -551,6 +591,10 @@ def read_settings(config_file: str | os.PathLike | None, cls: type[Options], *,
     data = read_config(config_file)
     check_top_level(config_file, data)
     stray = _stray_keys(data)
+    removed = [f"`{key}`" for key in stray if key in REMOVED_SETTINGS[""]]
+    if removed:
+        _tell(_removed_message(config_file, "at its top level", removed))
+    stray = [key for key in stray if key not in REMOVED_SETTINGS[""]]
     if stray:
         _tell(_stray_message(config_file, stray))
     names = {f.name for f in dataclasses.fields(cls)}

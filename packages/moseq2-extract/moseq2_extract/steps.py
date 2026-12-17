@@ -30,9 +30,11 @@ it writes into ``proc/`` beside the recording.
 Before any work, ``extract`` stops on a recording that does not exist, is empty
 or cannot be read (``moseq2_common.records.check_inputs``).
 
-``extraction_summary`` is the last line of a run of several extractions
-(``moseq2_extract.project.extract``, ``moseq2 standalone extract``), and
-``failure_lines`` what such a run says when one recording fails.
+Such a run of several extractions (``moseq2_extract.project.extract``,
+``moseq2 standalone extract``) says each recording as it begins on it
+(``EXTRACTING``, "Extracting 3 of 20: amphetamine_example_2"), which
+``extract`` leaves to it; ``extraction_summary`` is its last line, and
+``failure_lines`` what it says when one recording fails.
 """
 
 from __future__ import annotations
@@ -53,8 +55,8 @@ from moseq2_extract.recordings import outputs_in, standalone_outputs
 from moseq2_extract.setup import computing_blocks, defaults, stages
 from moseq2_extract.util import convert_raw_to_avi_function
 
-__all__ = ["PROJECT_AGAIN", "RECORDING_ADVICE", "STANDALONE_AGAIN", "ExtractResult", "extract", "extraction_summary",
-           "failure_lines", "generate_config"]
+__all__ = ["EXTRACTING", "EXTRACTING_ONE", "PROJECT_AGAIN", "RECORDING_ADVICE", "SKIPPED", "STANDALONE_AGAIN",
+           "ExtractResult", "extract", "extraction_summary", "failure_lines", "generate_config"]
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,13 @@ class ExtractResult:
     #: The extraction's ``results.h5``; None when the recording was skipped as already extracted.
     h5_file: Path | None
 
+
+#: What a run of several extractions says as it begins on each, ``{name}`` the recording as the run names it; what
+#: a cluster job, which extracts one, says; and what ``extract`` says of a recording it skips as extracted already
+#: (Claude's drafts, for John).
+EXTRACTING = "Extracting {k} of {n}: {name}"
+EXTRACTING_ONE = "Extracting {name}"
+SKIPPED = "Skipping {recording}: it is extracted already."
 
 #: What to do about a recording that is missing, empty or unreadable.
 RECORDING_ADVICE = ("Check that it is the recording you meant and that it was copied completely, or copy it again "
@@ -102,10 +111,9 @@ def _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, c
     from moseq2_extract.depth import run
 
     folder = _output_folder(input_file, output_dir)
-    current().status(f"Processing: {input_file}")
     # a recording already extracted is skipped before anything about it is checked
     if opts.skip_completed and outputs_in(folder).h5.is_file():
-        current().status("Skipping...")
+        current().status(SKIPPED.format(recording=input_file))
         return ExtractResult(h5_file=None)
     check_inputs("extract", {input_file: RECORDING_ADVICE})
     if record is None:
@@ -182,7 +190,7 @@ def extraction_summary(n_recordings, n_skipped, failures, *, again=PROJECT_AGAIN
     return "\n".join(lines)
 
 
-def failure_lines(name, error, recording):
+def failure_lines(name, error, recording, *, command_line=False):
     """What a batch of extractions says the moment one recording fails: an expected error (``ExpectedError``) as
     what it found and what to do, any other as unexpected.
 
@@ -190,11 +198,14 @@ def failure_lines(name, error, recording):
     name (str): the recording as the run names it (its session key in a project, its path as given otherwise).
     error (Exception): what it failed with.
     recording (str): the recording's path, for a failure that looks like a bug.
+    command_line (bool): say the fix in the command line's words (``ExpectedError.command_line_fix``, its
+        ``fix`` when it has none), as a command does; the notebook's words (``fix``) otherwise.
 
     Returns:
     (list): ``{name}: {message}`` and ``To fix it: {fix}`` for an expected error, ``Unexpected error: {error}``
     and ``could not extract {recording}`` for any other.
     """
     if isinstance(error, ExpectedError):
-        return [f"{name}: {error}", *([f"To fix it: {error.fix}"] if error.fix else [])]
+        fix = (error.command_line_fix or error.fix) if command_line else error.fix
+        return [f"{name}: {error}", *([f"To fix it: {fix}"] if fix else [])]
     return [f"Unexpected error: {error}", f"could not extract {recording}"]

@@ -5,8 +5,13 @@
 installation checks, the recordings found, and what the recordings show about
 cables with whether ``--cable/--no-cable`` agrees: the first time it sees a
 recording it measures the animal in it and caches that in the project
-(``moseq2_extract.project.measure_probes``); Cable or implant over rat-sized
-recordings is a warning, since extracting them stops. ``--exclude KEY`` leaves a
+(``moseq2_extract.project.measure_probes``). A new project given neither
+``--cable`` nor ``--no-cable`` takes what the recordings show. A setting the
+recordings disagree with, recordings that look mixed, and ``--cable`` over
+rat-sized recordings (extracting them stops) are warnings, and so is each
+recording whose animal could not be measured, with what to do. What it says
+names its own flags (``moseq2 setup --cable``), where the notebook's Setup names
+the page's choices. ``--exclude KEY`` leaves a
 recording out and ``--include KEY`` takes it back, each named by its session
 key; a key that is no recording of the project stops before anything is
 written. ``moseq2 standalone generate-config`` writes the one file named and
@@ -31,8 +36,8 @@ from layers import listing, trap_project
 TWO = ("saline_example_0", "saline_example_1")
 KEYS = tuple(f"{name}/depth.avi" for name in TWO)
 #: What ``moseq2 setup`` says about cables in the two fixture recordings, which show none.
-NO_CABLE = ("Animals: No cable or implant shows in any of the 2 recordings. A thin dark cable can go unseen; pick "
-            "Cable or implant if your animals wear one.")
+NO_CABLE = ("Animals: No cable or implant shows in any of the 2 recordings. A thin dark cable can go unseen; if your "
+            "animals wear one, run `moseq2 setup --cable`.")
 
 
 def _run(args, cwd):
@@ -62,7 +67,8 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     assert "camera_type" not in data
     assert {"extract", "pca", "computing"} <= set(data)
     lines = result.stderr.splitlines()
-    assert f"Started a project in {folder}; its settings are in config.yaml." in lines
+    assert (f"Started a project in {folder}, set to --no-cable from what its recordings show; its settings are in "
+            "config.yaml.") in lines
     assert "Recordings: 2 found, all included." in lines
     assert [line for line in lines if "measuring the animal" in line] == [
         f"{key}: measuring the animal (first time only)…" for key in KEYS]
@@ -77,9 +83,86 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     data = read_yaml(str(folder / "config.yaml"))
     assert data["tethered"] is True
     lines = again.stderr.splitlines()
-    assert f"Saved tethered in {folder / 'config.yaml'}." in lines
+    assert f"Saved the cable setting (--cable) in {folder / 'config.yaml'}." in lines
     assert not any("measuring the animal" in line for line in lines), "the probes are cached"
-    assert f"{NO_CABLE} Animals is set to Cable or implant, so the recordings are extracted as that says." in lines
+    assert f"Warning: {NO_CABLE} The project is set to --cable, so the recordings are extracted as that says." in lines
+
+
+def test_a_new_project_takes_what_its_recordings_show(tmp_path, raw_sessions):
+    """With neither ``--cable`` nor ``--no-cable``, a new project's cable setting is the detector's suggestion, as
+    the notebook's Setup defaults to it, measured before ``config.yaml`` is written."""
+    from extract_projects import cache_probe
+    from moseq2_common.project import Project
+
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    for key in KEYS:
+        cache_probe(Project.at(folder), key, cable_score=0.9)
+
+    result = _run(["setup"], folder)
+
+    assert result.exit_code == 0, result.output
+    assert read_yaml(str(folder / "config.yaml"))["tethered"] is True
+    lines = result.stderr.splitlines()
+    assert (f"Started a project in {folder}, set to --cable from what its recordings show; its settings are in "
+            "config.yaml.") in lines
+    assert "Animals: A cable or implant shows in 2 of the 2 recordings." in lines
+
+
+def test_a_setting_typed_against_the_recordings_is_kept_with_a_warning(tmp_path, raw_sessions):
+    from extract_projects import cache_probe
+    from moseq2_common.project import Project
+
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    for key in KEYS:
+        cache_probe(Project.at(folder), key, cable_score=0.9)
+
+    result = _run(["setup", "--no-cable"], folder)
+
+    assert result.exit_code == 0, result.output
+    assert read_yaml(str(folder / "config.yaml"))["tethered"] is False
+    lines = result.stderr.splitlines()
+    assert f"Started a project in {folder}; its settings are in config.yaml." in lines
+    assert ("Warning: Animals: A cable or implant shows in 2 of the 2 recordings. The project is set to --no-cable, "
+            "so the recordings are extracted as that says.") in lines
+
+
+def test_mixed_recordings_are_a_warning_whichever_the_setting(tmp_path, raw_sessions):
+    from extract_projects import cache_probe
+    from moseq2_common.project import Project
+
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    cache_probe(Project.at(folder), KEYS[0], grid_scale=0.45, pixel_size_mm=4.5)
+    cache_probe(Project.at(folder), KEYS[1], cable_score=0.0)
+
+    result = _run(["setup"], folder)
+
+    assert result.exit_code == 0, result.output
+    assert read_yaml(str(folder / "config.yaml"))["tethered"] is False
+    assert ("Warning: Animals: 1 of the 2 recordings shows a rat and the rest mice. The cable repair is for mice "
+            "only, so the project is extracted without it. A project holding rats and mice is cut at the rats' "
+            "scale, which shows the mice in less than half the detail. To keep the mice's detail, extract the rats "
+            "in a separate project.") in result.stderr.splitlines()
+
+
+def test_a_recording_whose_animal_cannot_be_measured_is_named_with_its_fix(tmp_path, raw_sessions):
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    (folder / "empty").mkdir()
+    (folder / "empty" / "depth.avi").write_bytes(b"")
+
+    result = _run(["setup"], folder)
+
+    assert result.exit_code == 0, result.output
+    (line,) = [line for line in result.stderr.splitlines() if line.startswith("Warning: empty/depth.avi")]
+    assert line.startswith(f"Warning: empty/depth.avi: measuring the animal failed. {folder / 'empty' / 'depth.avi'} "
+                           "could not be opened as a video")
+    assert line.endswith("Extract stops at this recording, and the Animals suggestion leaves it out. To fix it: "
+                         "check that the file finished copying and plays in a video player such as VLC. If it is "
+                         "damaged, copy it again from where it was recorded.")
+    assert "Recordings: 3 found, all included." in result.stderr.splitlines()
+
+    again = _run(["setup"], folder)
+    assert not any("measuring the animal (first time only)" in line for line in again.stderr.splitlines())
+    assert [line for line in again.stderr.splitlines() if line.startswith("Warning: empty/depth.avi")] == [line]
 
 
 def test_cable_or_implant_with_rats_is_a_warning(tmp_path, raw_sessions):
@@ -96,8 +179,8 @@ def test_cable_or_implant_with_rats_is_a_warning(tmp_path, raw_sessions):
 
     assert result.exit_code == 0, result.output
     assert ("Warning: Animals: The recordings show rats, and the cable repair was trained on mice and can't be used "
-            "on a rat's recording, so with Animals set to Cable or implant, extracting them stops with an error. Set "
-            "Animals to No cable to extract them without the cable repair.") in result.stderr.splitlines()
+            "on a rat's recording, so with the project set to --cable, extracting them stops with an error. Run "
+            "`moseq2 setup --no-cable` to extract them without the cable repair.") in result.stderr.splitlines()
 
 
 #: One command of each module of ``moseq2_app.commands``, as typed.

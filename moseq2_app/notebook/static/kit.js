@@ -313,21 +313,16 @@ function onRunChange(model, root, paint) {
   });
 }
 
-// How many seconds a counted run has left: the median of its last three steps' durations, times the steps still
-// to do; null until three steps are done. `item.step_times` holds [seconds, steps done] marks, the first when the
-// counting began (moseq2_common.report.mark_step); a mark several steps after the one before counts as that many
-// steps of equal length.
+// How many seconds a counted run has left: the steps still to do at the pace of those done so far, the time since
+// the counting began over the steps done since; null until three steps are done. `item.step_times` holds
+// [seconds, steps done] marks, the first when the counting began (moseq2_common.report.mark_step), and the last
+// the latest step.
 function timeLeft(item) {
   const marks = item && item.step_times;
-  if (!marks || item.total === null || item.total === undefined) return null;
-  const durations = [];
-  for (let i = 1; i < marks.length; i++) {
-    const steps = marks[i][1] - marks[i - 1][1];
-    for (let k = 0; k < Math.min(steps, 3); k++) durations.push((marks[i][0] - marks[i - 1][0]) / steps);
-  }
-  if (durations.length < 3) return null;
-  const last = durations.slice(-3).sort((a, b) => a - b);
-  return last[1] * Math.max(0, item.total - item.done);
+  if (!marks || marks.length < 2 || item.total === null || item.total === undefined) return null;
+  const [began, steps0] = marks[0], [latest, steps] = marks[marks.length - 1];
+  if (steps - steps0 < 3 || latest <= began) return null;
+  return ((latest - began) / (steps - steps0)) * Math.max(0, item.total - item.done);
 }
 
 // The time a counted run has left, in words: "About 3 min left", "About 1 h 20 min left", "Less than a minute
