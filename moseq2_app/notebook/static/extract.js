@@ -1,8 +1,9 @@
 // Step 3, Extract: what this run will do (one row per recording), where it runs, more settings
 // folded away, and a footer with the button that starts it. While it runs, the rows show progress,
 // each extracting row the time it has left, and the list when the page last heard how the run stands.
-// State from Python: `recordings` (each with its plan), `facts` (what the recordings decide for every
-// extraction, shown as facts), `sections`, `saved`, `run` and `problem`.
+// State from Python: `recordings` (each with its plan; a failing one, whose animal could not be measured, with
+// its `problem`), `facts` (what the recordings decide for every extraction, shown as facts), `sections`, `saved`,
+// `run` and `problem`.
 // While a run is shown going on, the page asks Python every few seconds where it stands.
 
 // How often, in milliseconds, the page asks where a run going on stands.
@@ -13,6 +14,7 @@ const PLAN = {
   redo: { cls: "redo", label: "Redo" },
   done: { cls: "done", label: "Up to date" },
   "in progress": { cls: "muted", label: "In progress" },
+  failing: { cls: "failed", label: "Can't be extracted" },
 };
 
 function planSummary(recordings) {
@@ -21,6 +23,7 @@ function planSummary(recordings) {
     n("new") ? h("span", { class: "m2-chip new" }, `${n("new")} new`) : null,
     n("redo") ? h("span", { class: "m2-chip redo" }, `${n("redo")} to redo`) : null,
     n("in progress") ? h("span", { class: "m2-chip muted" }, `${n("in progress")} in progress`) : null,
+    n("failing") ? h("span", { class: "m2-chip failed" }, `${n("failing")} can't be extracted`) : null,
     h("span", { class: "m2-chip done" }, `${n("done")} up to date`));
 }
 
@@ -68,12 +71,13 @@ function planRow(r, item) {
       h("span", { class: "m2-check-meta" }, r.meta || ""),
       extracting ? h("span", { class: "m2-check-meta" }, timeLeftText(item)) : null) : null,
     running ? h("div", { class: "m2-bar" }, h("span", { style: `width: ${item.state === "done" ? 100 : percent(item)}%` })) : null,
-    item && item.problem && item.problem.title ? problemPanel(item.problem, "m2-in-row") : null);
+    item && item.problem && item.problem.title ? problemPanel(item.problem, "m2-in-row")
+      : !item && r.problem && r.problem.title ? problemPanel(r.problem, "m2-in-row") : null);
 }
 
 // Sorting the list: by name, or by what happens to each recording (problems and work first).
 const STATE_ORDER = { failed: 0, running: 1, starting: 1, queued: 2, waiting: 2, stopped: 2, cancelled: 2,
-  "in progress": 2, new: 3, redo: 4, done: 5 };
+  "in progress": 2, failing: 0, new: 3, redo: 4, done: 5 };
 
 function sortRows(rows, run, sort) {
   const key = (r) => {
@@ -140,9 +144,11 @@ function render({ model, el }) {
             : null));
     }
     const busy = model.get("recordings").some((r) => r.plan === "in progress");
+    const failing = model.get("recordings").filter((r) => r.plan === "failing").length;
     return h("div", { class: "m2-footer" },
       h("div", { class: "m2-footer-text m2-saved" },
         targets.length ? "The settings above are saved when extraction starts."
+          : failing ? `Fix the ${failing === 1 ? "recording" : "recordings"} that can't be extracted, then run this cell again.`
           : busy ? "Every recording is up to date or being extracted on the cluster." : "Every recording is up to date."),
       h("div", { class: "m2-buttons" },
         h("button", { class: "m2-button primary", type: "button", disabled: targets.length === 0, onclick: start },

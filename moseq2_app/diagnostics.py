@@ -20,10 +20,10 @@ exports included.
 
 The tests are in ``moseq2_app.validation``: an outlier
 test across the recordings' mean scalars, and for each recording the share of
-its frames the camera dropped, with no mouse, where the mouse barely moves,
+its frames the camera dropped, with no animal, where the animal barely moves,
 where it measures very small and whose scalars could not be measured, each
 named at five percent. A recording whose first frames average no more than
-``DiagnosticsOptions.mouse_threshold`` holds no mouse there. Each reason is a
+``DiagnosticsOptions.mouse_threshold`` holds no animal there. Each reason is a
 plain sentence (``reasons``); a recording that stands out from the others is
 said to look bigger, smaller, longer, shorter, taller or flatter, or to move
 faster or slower, on the measure of ``MEASURES`` it stands out on most.
@@ -51,7 +51,7 @@ every frame, the numbers the GUI's timeline draws.
 A clip (``write_clip``) shows a stretch of one recording's extraction in two
 panels side by side and in step: on the left each frame of its extraction movie
 (``results.mp4``) as extraction drew it, the arena coloured by height; on the
-right the cropped mouse the extraction saved
+right the cropped animal the extraction saved
 (``results.h5``'s ``frames``), turned to face the same way in every frame,
 enlarged, in the movie's colours. That is what the steps after extraction use.
 It is H.264 in 4:2:0 with its index first and an even width and height, so a
@@ -100,7 +100,7 @@ CLIP_SECONDS = 20
 #: The longest stretch a clip the GUI asks for may cover, in seconds: four recordings' clips of it take about
 #: 15 s to make on a shared cluster node, and about 0.8 MB each to send to the page.
 LONGEST_STRETCH = 30
-#: A clip's height in pixels: the whole frame is scaled to it, and the cropped mouse enlarged to a square of it.
+#: A clip's height in pixels: the whole frame is scaled to it, and the cropped animal enlarged to a square of it.
 CLIP_HEIGHT = 320
 #: The gap between a clip's two panels, in pixels.
 CLIP_GAP = 4
@@ -114,11 +114,11 @@ EXPORT_RECORDINGS, EXPORT_REASONS, EXPORT_RANGES, EXPORT_FRAMES = ("recordings",
 #: The measures the recordings are compared on: each scalar, how it is shown, and how a recording that stands
 #: out on it is described. Speed is a scalar in mm per frame, shown per second.
 MEASURES: tuple[dict, ...] = (
-    {"key": "area_mm", "label": "Mouse area", "unit": "mm²", "per_second": False,
+    {"key": "area_mm", "label": "Animal area", "unit": "mm²", "per_second": False,
      "high": "Looks bigger", "low": "Looks smaller"},
-    {"key": "length_mm", "label": "Mouse length", "unit": "mm", "per_second": False,
+    {"key": "length_mm", "label": "Animal length", "unit": "mm", "per_second": False,
      "high": "Looks longer", "low": "Looks shorter"},
-    {"key": "height_ave_mm", "label": "Mouse height", "unit": "mm", "per_second": False,
+    {"key": "height_ave_mm", "label": "Animal height", "unit": "mm", "per_second": False,
      "high": "Looks taller", "low": "Looks flatter"},
     {"key": "velocity_2d_mm", "label": "Speed", "unit": "mm/s", "per_second": True,
      "high": "Moves faster", "low": "Moves slower"},
@@ -126,16 +126,16 @@ MEASURES: tuple[dict, ...] = (
 
 #: The per-frame measures the GUI's timeline offers, in its menu's order, and the exports hold: every measure the
 #: outlier test reads (the four the chart compares, and width and speed counting up and down), then how fast the
-#: mouse turns, where it is, and the time between frames, which show a lost mouse, a head-and-tail flip and dropped
+#: animal turns, where it is, and the time between frames, which show a lost animal, a head-and-tail flip and dropped
 #: frames. ``source`` is the extraction's scalar each is read from; ``per_second`` turns a value per frame into one
-#: per second; ``turning`` is the change in the mouse's heading (``angle``) since the frame before, the shorter way
+#: per second; ``turning`` is the change in the animal's heading (``angle``) since the frame before, the shorter way
 #: round, in degrees per second, and ``frame_gap`` the time since the frame before, from the timestamps. The first
 #: frame has neither.
 FRAME_MEASURES: tuple[dict, ...] = (
-    {"key": "area_mm", "label": "Mouse area", "unit": "mm²"},
-    {"key": "length_mm", "label": "Mouse length", "unit": "mm"},
-    {"key": "width_mm", "label": "Mouse width", "unit": "mm"},
-    {"key": "height_ave_mm", "label": "Mouse height", "unit": "mm"},
+    {"key": "area_mm", "label": "Animal area", "unit": "mm²"},
+    {"key": "length_mm", "label": "Animal length", "unit": "mm"},
+    {"key": "width_mm", "label": "Animal width", "unit": "mm"},
+    {"key": "height_ave_mm", "label": "Animal height", "unit": "mm"},
     {"key": "velocity_2d_mm", "label": "Speed", "unit": "mm/s", "per_second": True},
     {"key": "velocity_3d_mm", "label": "Speed, counting up and down", "unit": "mm/s", "per_second": True},
     {"key": "turning", "label": "Turning speed", "unit": "°/s"},
@@ -150,13 +150,13 @@ TYPICAL_TAILS = (5, 95)
 #: ``moseq2_app.validation`` sets, and its sentence (W24).
 _SHARES = (
     ("dropped_frames", "{}% of its frames are missing"),
-    ("missing", "The mouse isn't found in {}% of its frames"),
-    ("stationary", "The mouse barely moves in {}% of its frames"),
-    ("size_anomaly", "The mouse looks very small in {}% of its frames"),
+    ("missing", "The animal isn't found in {}% of its frames"),
+    ("stationary", "The animal barely moves in {}% of its frames"),
+    ("size_anomaly", "The animal looks very small in {}% of its frames"),
     ("corrupted", "{}% of its frames couldn't be measured"),
 )
-#: The reason for a recording whose first frames hold no mouse (W24).
-NO_MOUSE = "No mouse in its first frames"
+#: The reason for a recording whose first frames hold no animal (W24).
+NO_ANIMAL = "No animal in its first frames"
 
 #: The chart's colours: the GUI's amber for a flagged recording, a grey for the rest.
 _FLAGGED_COLOUR, _OTHER_COLOUR = "#fab219", "#8c8c8c"
@@ -228,7 +228,7 @@ def reasons(flags: Mapping, *, standing_out: str | None = None, higher: bool = T
     ``flags`` is its status from ``moseq2_app.validation``: ``scalar_anomaly`` True when the outlier test
     flagged it, and each share flag a share of its frames, or False. ``standing_out`` is the key of the measure
     (``MEASURES``) it stands out on most, above the others when ``higher``; ``no_mouse`` says its first frames
-    hold no mouse.
+    hold no animal.
     """
     found = []
     if flags.get("scalar_anomaly") and standing_out is not None:
@@ -240,12 +240,12 @@ def reasons(flags: Mapping, *, standing_out: str | None = None, higher: bool = T
             continue
         found.append(sentence.format(_percent(float(share))))
     if no_mouse:
-        found.append(NO_MOUSE)
+        found.append(NO_ANIMAL)
     return found
 
 
 #: The per-frame measure that shows each share reason (``_SHARES``) along a recording: dropped frames as gaps
-#: between frames, a missing or very small mouse and unmeasured frames in its area, a still mouse in its speed.
+#: between frames, a missing or very small animal and unmeasured frames in its area, a still animal in its speed.
 _SHARE_MEASURES = {"dropped_frames": "frame_gap", "missing": "area_mm", "stationary": "velocity_2d_mm",
                    "size_anomaly": "area_mm", "corrupted": "area_mm"}
 
@@ -253,7 +253,7 @@ _SHARE_MEASURES = {"dropped_frames": "frame_gap", "missing": "area_mm", "station
 def measure_behind(reason: str) -> str | None:
     """The per-frame measure (a key of ``FRAME_MEASURES``) along which ``reason``, a sentence of ``reasons``, shows:
     the measure a recording stands out on, or the one each share of its frames is counted on; its height for one
-    whose first frames hold no mouse; None for a sentence ``reasons`` does not write."""
+    whose first frames hold no animal; None for a sentence ``reasons`` does not write."""
     for measure in MEASURES:
         if reason.startswith((f"{measure['high']} ", f"{measure['low']} ")):
             return measure["key"]
@@ -261,7 +261,7 @@ def measure_behind(reason: str) -> str | None:
         head, _, tail = sentence.partition("{}")
         if reason.startswith(head) and reason.endswith(tail):
             return _SHARE_MEASURES[name]
-    return "height_ave_mm" if reason == NO_MOUSE else None
+    return "height_ave_mm" if reason == NO_ANIMAL else None
 
 
 def _standing_out(values: Mapping[str, Mapping[str, float]], key: str) -> tuple[str, bool]:
@@ -601,7 +601,7 @@ def _colours() -> np.ndarray:
 
 
 def _mouse_panels(crops: np.ndarray, low: float, high: float) -> np.ndarray:
-    """The cropped mice ``crops`` (heights in mm) in the movie's colours, each enlarged to fit a square of
+    """The cropped animals ``crops`` (heights in mm) in the movie's colours, each enlarged to fit a square of
     ``CLIP_HEIGHT`` and centred on the colour of the floor."""
     import cv2
 
@@ -624,7 +624,7 @@ def write_clip(h5: str | Path, clip: str | Path, *, start: float | None = None, 
     """Write ``seconds`` of the extraction ``h5`` to ``clip``, from ``start`` seconds into it (frame ``i`` lies
     ``i / fps`` seconds in), its middle when ``start`` is None, all of it when it is shorter, in two panels
     (module docstring): each frame of its movie (``results.mp4`` beside it) scaled to ``CLIP_HEIGHT``, then the
-    cropped mouse it saved enlarged to a square of that height. ``stop`` is asked between frames; once it says so,
+    cropped animal it saved enlarged to a square of that height. ``stop`` is asked between frames; once it says so,
     the clip is abandoned (``ClipStopped``) and ``clip`` is not written. Returns where the clip starts, in seconds."""
     import av
     import cv2
@@ -792,7 +792,7 @@ def export_paths(project: Project, keys: Sequence[str]) -> list[Path]:
 
 
 def _column(measure: Mapping, mean: bool = False) -> str:
-    """An export's column for ``measure``: its label and unit, "Mean mouse area (mm²)" for a recording's mean."""
+    """An export's column for ``measure``: its label and unit, "Mean animal area (mm²)" for a recording's mean."""
     label = measure["label"]
     return f"Mean {label[0].lower()}{label[1:]} ({measure['unit']})" if mean else f"{label} ({measure['unit']})"
 

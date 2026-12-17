@@ -239,7 +239,7 @@ def normalize_usages(usage_dict):
 
 def get_mouse_syllable_slices(syllable: int, labels: np.ndarray) -> Iterator[slice]:
     """
-    Return a list containing slices of `syllable` indices for a mouse.
+    Return a list containing slices of `syllable` indices for an animal.
 
     Args:
     syllable (list): list of syllables to get slices from.
@@ -403,7 +403,7 @@ def syll_onset(labels: np.ndarray) -> np.ndarray:
     Find indices of syllable onsets.
 
     Args:
-    labels (np.ndarray): array of syllable labels for a mouse.
+    labels (np.ndarray): array of syllable labels for an animal.
 
     Returns:
     indices (np.ndarray): an array of indices denoting the beginning of each syllables.
@@ -437,7 +437,7 @@ def syll_id(labels: np.ndarray) -> np.ndarray:
     Return the syllable label at each onset of a syllable transition.
 
     Args:
-    labels (np.ndarray): array of syllable labels for a mouse.
+    labels (np.ndarray): array of syllable labels for an animal.
 
     Returns:
     labels[onsets] (np.ndarray): an array of compressed labels.

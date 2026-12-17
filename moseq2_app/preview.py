@@ -13,7 +13,7 @@ project except the startup probes ``open_previewer`` measures and caches, as Ext
   animal's size class, the share of the probe's frames that showed an animal, whether an animal was burnt into
   the background, and the output crop.
 - ``project_facts(project)``: what Extract shows about the project: its output crop and the animals' size class
-  over the included recordings' cached probes.
+  over the included recordings' cached probes, and how many recordings' probes failed.
 - ``still_images(previewer)``: the still, as two PNGs: the background with the arena outlined, and the floor's
   flatness (the background's height above the fitted floor plane, ``FLATNESS_MM`` either side of 0 at the ends
   of its colours), with the numbers its legend reads out. The floor within ``FLATNESS_WALL_MM`` of the wall,
@@ -39,9 +39,9 @@ from moseq2_common.errors import ExpectedError
 from moseq2_common.project import Project
 from moseq2_common.report import Reporter, reporting
 
-__all__ = ["CROP_ENLARGED", "FLATNESS_MM", "FLATNESS_WALL_MM", "PREVIEW_THREADS", "RecordingNotFound", "clip_movies", "clip_traces",
-           "open_previewer", "plain_point", "preview_recordings", "project_facts", "recording_facts", "scale_class",
-           "still_images"]
+__all__ = ["CROP_ENLARGED", "FLATNESS_MM", "FLATNESS_WALL_MM", "PREVIEW_THREADS", "RecordingNotFound", "clip_movies",
+           "clip_traces", "open_previewer", "plain_point", "preview_recordings", "project_facts", "recording_facts",
+           "scale_class", "still_images"]
 
 #: The most cores the preview's networks run on.
 PREVIEW_THREADS = 4
@@ -133,17 +133,19 @@ def recording_facts(previewer) -> dict:
 def project_facts(project: Project) -> dict:
     """What Extract shows about ``project`` (module docstring): ``crop`` (``pixel_size_mm``, ``crop_size_px``; None
     while no included recording has a cached probe), ``scales`` (each size class and how many recordings show it)
-    and ``measured``/``recordings``, how many included recordings have a cached probe of how many."""
-    from moseq2_extract.project import cached_probe, project_crop
+    and ``measured``/``failed``/``recordings``, how many included recordings have a cached probe, and a kept
+    probe failure (``moseq2_extract.project.probe_failure``), of how many."""
+    from moseq2_extract.project import cached_probe, probe_failure, project_crop
 
     recordings = preview_recordings(project)
     probes = {key: probe for key, path in recordings if (probe := cached_probe(project, path)) is not None}
+    failed = sum(1 for key, path in recordings if key not in probes and probe_failure(project, path) is not None)
     crop = project_crop(project, probes)
     scales: dict[str, int] = {}
     for probe in probes.values():
         scales[scale_class(probe)] = scales.get(scale_class(probe), 0) + 1
     return {"crop": {"pixel_size_mm": crop.pixel_size_mm, "crop_size_px": crop.crop_size_px} if crop else None,
-            "scales": scales, "measured": len(probes), "recordings": len(recordings)}
+            "scales": scales, "measured": len(probes), "failed": failed, "recordings": len(recordings)}
 
 
 # ------------------------------------------------------------------------------- the still

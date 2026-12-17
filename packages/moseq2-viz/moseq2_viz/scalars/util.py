@@ -202,12 +202,12 @@ def process_scalars(scalar_map: dict, include_keys: list, zscore: bool = False) 
 
 def compute_mouse_dist_to_center(roi, centroid_x_px, centroid_y_px):
     """
-    Compute the distance between the mouse and arena centroid.
+    Compute the distance between the animal and arena centroid.
 
     Args:
     roi (tuple): Tuple of session's arena dimensions.
-    centroid_x_px (np.array): x-coordinate of the mouse centroid throughout the recording
-    centroid_y_px (np.array): y-coordinate of the mouse centroid throughout the recording
+    centroid_x_px (np.array): x-coordinate of the animal's centroid throughout the recording
+    centroid_y_px (np.array): y-coordinate of the animal's centroid throughout the recording
 
     Returns:
     dist_to_center (np.array): array of distance to the arena center in pixels.
@@ -354,7 +354,7 @@ def compute_all_pdf_data(scalar_df, normalize=False, centroid_vars=['centroid_x_
     Args:
     scalar_df (pandas.DataFrame): DataFrame containing all scalar data + uuid columns for all stacked sessions
     normalize (bool): boolean flag that ndicates whether normalize the pdfs.
-    centroid_vars (list): list of strings for column values to use when computing mouse position.
+    centroid_vars (list): list of strings for column values to use when computing the animal's position.
     key (str): metadata column to return info from.
 
     Returns:
@@ -502,7 +502,7 @@ def compute_syllable_position_heatmaps(scalar_df, syllable_key='labels (usage so
     scalar_df (pandas.DataFrame): dataframe containing scalar data & labels for all sessions
     syllable_key (str): dataframe column to access syllable labels
     syllables (list): List of syllables to compute heatmaps for.
-    centroid_keys (list): list of column names containing the centroid values used to compute mouse position.
+    centroid_keys (list): list of column names containing the centroid values used to compute the animal's position.
     normalize (bool): boolean flag for whether normalizes the histogram to be a probability density
     bins (int): number of bins to cut the position data into
 

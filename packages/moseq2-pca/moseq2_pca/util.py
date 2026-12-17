@@ -1051,7 +1051,7 @@ def get_changepoints(scores, k=5, sigma=3, peak_height=.5, peak_neighbors=1,
                      baseline=True, timestamps=None, session=None):
     """
     Compute changepoints and its corresponding distribution. Changepoints describe
-    the magnitude of frame-to-frame changes of mouse pose.
+    the magnitude of frame-to-frame changes of the animal's pose.
 
     Args:
     scores (numpy.ndarray): nframes * rows * columns

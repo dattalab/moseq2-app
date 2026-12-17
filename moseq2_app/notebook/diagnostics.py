@@ -5,10 +5,11 @@ any recording's measures frame by frame, clips of any stretch of it, and leaving
 runs ``moseq2_app.diagnostics.check_extractions``, the step ``moseq2
 check-extractions`` runs, which compares every extracted recording and saves its
 chart, its list, a clip of each recording it flags and its exports in the
-project; while what it saved is up to date with the extractions and the mouse
-threshold, opening the GUI again, or reading the project again after any GUI
-saves, shows that without comparing anything. When an included recording has
-not finished extracting, the panel says so instead (W25).
+project; while what it saved is up to date with the extractions and the
+``mouse_threshold`` setting, opening the GUI again, or reading the project
+again after any GUI saves, shows that without comparing anything. When an
+included recording has not finished extracting, the panel says so instead
+(W25).
 
 The page shows, top to bottom:
 

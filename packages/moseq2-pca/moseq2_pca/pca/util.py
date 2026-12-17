@@ -9,7 +9,7 @@ step asked to stop stops there, at the next recording, and while dask computes,
 at the bar's next redraw. Training, the scores and the changepoints all read
 each frame as extraction saved it, as float32: nothing here filters the frames,
 cuts them to a height range, trims the tail, or masks or fills in parts of the
-mouse.
+animal.
 """
 
 import dask

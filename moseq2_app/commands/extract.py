@@ -121,7 +121,7 @@ def _end(failed: dict) -> None:
 @common_options
 @click.pass_context
 def extract(ctx, recordings, wait, stop_jobs, quiet, debug, **_):
-    """Extract the project's recordings: the mouse in every frame, centered and facing the same way.
+    """Extract the project's recordings: the animal in every frame, centered and facing the same way.
 
     Run it in the project folder. Every included recording that is new, or whose settings changed since it was
     extracted, is extracted; one named as RECORDING is extracted whatever its state. Settings typed as options

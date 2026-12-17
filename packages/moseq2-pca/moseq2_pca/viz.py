@@ -153,4 +153,4 @@ def changepoint_dist(cps, headless=False):
 
         return plt, ax
     else:
-        warnings.warn('No changepoints detected - check if mouse is present or moving')
+        warnings.warn('No changepoints detected - check if the animal is present or moving')

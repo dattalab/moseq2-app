@@ -99,7 +99,7 @@ def interrupted_line(run, *, labelling: bool = False) -> str:
 # ------------------------------------------------------------------------------- in a project
 
 
-@click.command("fit-model", short_help="Fit the model that splits the mouse's behavior into syllables.")
+@click.command("fit-model", short_help="Fit the model that splits the animal's behavior into syllables.")
 @settings_flags(*FIT_CLASSES)
 @click.option("--wait", is_flag=True, default=False,
               help="On a cluster, follow the fit until it ends, round by round; with a fit already queued or "

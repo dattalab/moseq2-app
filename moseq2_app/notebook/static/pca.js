@@ -1,5 +1,5 @@
 // Step 5, Train PCA: its status (up to date or not, and why), the results once trained (how much of
-// the mouse's shape changes the first components capture, and the components themselves, with the
+// the animal's shape changes the first components capture, and the components themselves, with the
 // Export button), where it runs, more settings folded away, and the button. While it trains, the status
 // says how far along it is, with the time left, and the footer holds Stop; on a cluster the training is
 // a job that outlives the notebook, and the page asks Python every few seconds where it stands. State
@@ -30,7 +30,7 @@ function captureChart(results) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("class", "m2-chart");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Share of the mouse's shape change captured by the first components");
+  svg.setAttribute("aria-label", "Share of the animal's shape change captured by the first components");
   for (const v of [0, 0.25, 0.5, 0.75, 1]) {
     svgEl(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "m2-grid" });
     svgEl(svg, "text", { x: L - 8, y: y(v) + 4, class: "m2-tick", "text-anchor": "end" }, `${v * 100}%`);
@@ -141,11 +141,11 @@ function render({ model, el }) {
       results.cumulative ? h("div", { class: "m2-section" },
         resultsTitle(model),
         h("div", { class: "m2-section-lead" },
-          `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the mouse's `
+          `The first ${results.n_for_90} components capture ${(results.share_at_n * 100).toFixed(0)}% of how the animal's `
           + "shape changes from frame to frame."),
         captureChart(results),
         h("div", { class: "m2-section-lead", style: "margin-top: 16px" },
-          "Each component is one way the mouse's shape changes, most important first."),
+          "Each component is one way the animal's shape changes, most important first."),
         componentsGrid(results)) : null,
       ...noteSections(model.get("sections"), draft, folds, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
       run.state === "running"

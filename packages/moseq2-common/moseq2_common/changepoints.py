@@ -1,12 +1,12 @@
-"""A changepoints file read back: when the mouse switched movement, and how long it held each one.
+"""A changepoints file read back: when the animal switched movement, and how long it held each one.
 
 Scores and changepoints (``moseq2_pca.steps.compute_changepoints``) writes, for
-each recording, the moments the mouse switched from one movement to the next:
+each recording, the moments the animal switched from one movement to the next:
 ``cps/<uuid>``, in seconds from the recording's first frame, with the
 recording's frame rate as that dataset's ``fps`` attribute, and one frame rate
 for the file as ``metadata/fps``. ``read_changepoints`` reads them
 back; the time between consecutive changepoints (``Changepoints.durations``) is
-how long the mouse held a movement, and its median (``Changepoints.median``) is
+how long the animal held a movement, and its median (``Changepoints.median``) is
 the length the Scores and changepoints step shows, and the syllable length Fit
 model aims for by default.
 """
@@ -38,7 +38,7 @@ class Changepoints:
         return self.rates.get(uuid) or self.shared_rate
 
     def durations(self) -> np.ndarray:
-        """How long the mouse held each movement, in seconds: the time between consecutive changepoints of every
+        """How long the animal held each movement, in seconds: the time between consecutive changepoints of every
         recording, one recording after another."""
         if not self.times:
             return np.array([])

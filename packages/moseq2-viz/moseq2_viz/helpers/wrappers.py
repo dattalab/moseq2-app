@@ -255,7 +255,7 @@ def plot_verbose_pdfs_wrapper(
     index_file, output_file, normalize=False, norm_color=mpl.colors.LogNorm()
 ):
     """
-    Compute the PDF for the mouse position for each session in the index file.
+    Compute the PDF for the animal's position for each session in the index file.
 
     Args:
     index_file (str): path to index file.

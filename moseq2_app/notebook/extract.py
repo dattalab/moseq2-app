@@ -2,8 +2,10 @@
 
 ``extract()`` opens it on the project in the notebook's folder. Opening it reads
 the project and writes nothing: "What this run will do" is
-``moseq2_extract.project.plan`` (new, to redo and why, up to date), "Where it
-runs" and "More settings" show the project's saved settings. Pressing the
+``moseq2_extract.project.plan`` (new, to redo and why, up to date, or failing:
+its startup probe failed, shown in its row with the error and the fix, and left
+out of the button's count), "Where it runs" and "More settings" show the
+project's saved settings. Pressing the
 button runs ``moseq2_extract.project.extract`` in the background with the
 settings changed on the page, which it saves first, as ``moseq2 extract`` saves
 the options typed. While it runs, each recording's row follows its extraction:
@@ -25,8 +27,9 @@ is queued or running, or after one failed, shows that submission's rows again.
 "This project" shows, as facts rather than settings, what the included
 recordings' cached startup probes decide for every extraction
 (``moseq2_app.preview.project_facts``): the output crop, the same for every
-recording, and the animals' size class. Before any recording has a probe it
-says they are measured when extraction starts (or when Setup opens).
+recording, and the animals' size class, with how many recordings are measured
+so far and how many failed to be. Before any recording has a probe it says
+they are measured when extraction starts (or when Setup opens).
 
 Above the rows, a run going on shows when the page last heard how it stands
 (``run["checked"]``): the page asks every few seconds while it shows a run going
@@ -74,6 +77,8 @@ CROP_HELP = ("The square each frame of the animal is cut to: the same for every 
              "animal the recordings show.")
 ANIMALS_HELP = "The animals' size, which picks the networks extraction uses, measured in each recording."
 NOT_MEASURED = "Measured when extraction starts, or when Setup opens."
+#: The title of a failing recording's panel in its row, above the error and its fix (Claude's draft, for John).
+FAILING_TITLE = "Measuring the animal failed, so it can't be extracted"
 
 
 def project_facts(facts: Mapping) -> list[dict]:
@@ -95,8 +100,10 @@ def project_facts(facts: Mapping) -> list[dict]:
                      for scale, n in sorted(scales.items(), key=lambda item: -item[1])]
             animals_text = ", ".join(parts)
             animals_text = animals_text[0].upper() + animals_text[1:]
-        if facts["measured"] < facts["recordings"]:
-            so_far = f" ({facts['measured']} of {facts['recordings']} recordings measured so far)"
+        measured, failed, n = facts["measured"], facts.get("failed", 0), facts["recordings"]
+        if measured < n:
+            so_far = f"{measured} of {n} recordings measured" + (" so far" if measured + failed < n else "")
+            so_far = f" ({so_far}; measuring {failed} failed)" if failed else f" ({so_far})"
             crop_text += so_far
             animals_text += so_far
     return [{"label": "Crop", "help": CROP_HELP, "value": crop_text},
@@ -114,6 +121,12 @@ def _item(run) -> dict:
     state = "starting" if run.state == "running" and not run.counting else run.state
     return {"state": state, "done": done or 0, "total": run.total, "step_times": [list(m) for m in run.step_times],
             "problem": problem_of(run.problem) if run.problem is not None else {}}
+
+
+def _failing(error) -> dict:
+    """A failing recording's panel in its row (``FAILING_TITLE``): the error its startup probe failed with, and its
+    fix."""
+    return {**problem_of(error), "title": FAILING_TITLE, "text": error.headline}
 
 
 def _last(stamps: Iterable[str | None]) -> str:
@@ -167,7 +180,7 @@ class ExtractWidget(RunningStep):
                 pass
         labels = session_labels([p.key for p in planned])
         self.recordings = [{"id": p.key, "label": labels[p.key], "plan": p.plan, "reason": p.reason,
-                            "changed": list(p.changed),
+                            "changed": list(p.changed), "problem": _failing(p.failure) if p.failure else {},
                             "meta": _length(seconds[p.key]) if p.key in seconds else ""} for p in planned]
         computing, extraction = self._settings()
         saved = to_gui(computing, WHERE_IT_RUNS)

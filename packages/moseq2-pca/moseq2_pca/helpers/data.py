@@ -97,7 +97,7 @@ def read_trained_settings(pca_file):
     The settings the components in ``pca_file`` were trained with (``TRAINED_SETTINGS``).
 
     Components trained by an earlier version cannot be used when they were trained on frames it prepared in a way
-    this version does not: with missing-data PCA, which filled in the parts of the mouse a mask hid, or on frames it
+    this version does not: with missing-data PCA, which filled in the parts of the animal a mask hid, or on frames it
     cleaned first (``CLEANING_SETTINGS``). This version trains and scores on the frames as extraction saved them.
 
     Args:
@@ -118,7 +118,7 @@ def read_trained_settings(pca_file):
     if stored.get('missing_data'):
         raise TrainedSettingsError(
             f'The PCA components in {pca_file} were trained with missing-data PCA, which filled in the parts of '
-            'the mouse that cables or implants hid. This version has no missing-data PCA: it takes the extracted '
+            'the animal that cables or implants hid. This version has no missing-data PCA: it takes the extracted '
             'frames as they are, so these components cannot score them the way they were trained.',
             fix=TRAIN_AGAIN)
     cleaned = [f'{key} {stored[key]}' for key in CLEANING_SETTINGS if key in stored]
