@@ -145,12 +145,14 @@ def walking_frames(n_frames: int = 60, seed: int = 0):
     return np.stack(frames), np.array(positions)
 
 
-def walking_recording(folder: Path, kind: str = "avi", n_frames: int = 60, *, timestamps: bool | None = None) -> Path:
+def walking_recording(folder: Path, kind: str = "avi", n_frames: int = 60, *, timestamps: bool | None = None,
+                      raw: bool = False) -> Path:
     """``folder/depth.<kind>`` (``dat``, ``avi``, ``mkv`` or ``tar.gz``): ``walking_frames``, with a
     ``depth_ts.txt`` beside it when ``timestamps`` (by default for a ``.dat`` or ``.avi``; a ``.tar.gz`` holds its
     own inside, and an ``.mkv`` carries its own frame times) and a ``metadata.json``. An ``.mkv``'s calibration is
     the scene's own lens (``depth_scenes.FX``, ``CX``, ``CY``) as the Azure Kinect's NFOV unbinned mode states it,
-    so its heights and sizes come out as the other kinds'. Returns the recording."""
+    so its heights and sizes come out as the other kinds', and with ``raw`` its depth is stored as the raw
+    samples an Azure Kinect stores (``depth_scenes.write_mkv``). Returns the recording."""
     import json
 
     sys.path.insert(0, str(Path(__file__).parent / "depth"))
@@ -168,7 +170,7 @@ def walking_recording(folder: Path, kind: str = "avi", n_frames: int = 60, *, ti
     elif kind == "mkv":
         # normalized by the 1024-pixel sensor, on which the NFOV image starts 192 pixels across and 180 down
         lens = azure_calibration(fx_n=FX / 1024, fy_n=FX / 1024, cx_n=(CX + 192) / 1024, cy_n=(CY + 180) / 1024)
-        write_mkv(path, frames, calibration=lens)
+        write_mkv(path, frames, calibration=lens, raw=raw)
     elif kind == "tar.gz":
         write_tar(path, frames)
     else:

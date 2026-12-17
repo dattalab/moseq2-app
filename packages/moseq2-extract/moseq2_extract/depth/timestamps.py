@@ -3,8 +3,8 @@
 ``find`` reads a recording's timestamps: its timestamp file (``depth_ts.txt``,
 ``<name>_ts.txt``, ``timestamps.csv``, or another ``*depth*_ts.txt`` that is not an infrared
 one, beside the recording or inside its ``.tar.gz``), or for an ``.mkv`` without one, the time the
-container stamps on each frame. A recording with neither stops with the error every extraction
-gives for it.
+container stamps on each frame (``own_times``), read only as far as the frames asked for. A
+recording with neither stops with the error every extraction gives for it.
 
 ``parse`` reads the first column of a timestamp file. Columns are separated by whitespace (by
 commas in a ``.csv``), a field with one comma and no point is a decimal comma, a first line that is
@@ -30,7 +30,7 @@ from moseq2_common.errors import in_sentence
 from moseq2_common.records import InputError, StepInputError
 
 __all__ = ["GAP_INTERVALS", "SHORT_SECONDS", "TIMESTAMP_UNIT", "TimestampCountError", "TimestampsError", "find",
-           "gaps", "match", "nominal_interval_ms", "parse", "short_frames_allowed"]
+           "gaps", "match", "nominal_interval_ms", "own_times", "parse", "short_frames_allowed"]
 
 #: The unit ``results.h5``'s ``/timestamps`` are in, as its ``unit`` attribute names it.
 TIMESTAMP_UNIT = "milliseconds"
@@ -126,9 +126,17 @@ def _beside(path: Path) -> list[Path]:
     return list(dict.fromkeys(named + others))
 
 
-def find(recording) -> tuple[np.ndarray, str]:
+def own_times(recording) -> str:
+    """The ``source`` ``find`` names for an ``.mkv``'s own frame times: they are the times of its frames, one per
+    frame, so nothing needs matching to the frames."""
+    return f"the frame timestamps inside {recording.path}"
+
+
+def find(recording, stop: int | None = None) -> tuple[np.ndarray, str]:
     """``(timestamps_ms, source)`` for an open ``reader.Recording``; ``source`` names where they were read.
 
+    A timestamp file is read whole. An ``.mkv``'s own frame times (``source`` is ``own_times(recording)``) are
+    read for its first ``stop`` frames only (every frame when None), so a recording that holds fewer gives fewer.
     Raises the extraction's ``TimestampsError`` when no source holds any.
     """
     path = recording.path
@@ -150,8 +158,8 @@ def find(recording) -> tuple[np.ndarray, str]:
                 raise _no_timestamps_error(path, looked_in, empty=candidate)
             return found, str(candidate)
     if recording.kind == "mkv":
-        place = f"the frame timestamps inside {path}"
-        found = recording.container_timestamps_ms()
+        place = own_times(recording)
+        found = recording.container_timestamps_ms(0, None if stop is None else max(1, int(stop)))
         if found is not None and found.size:
             return found, place
         looked_in.append(place)
