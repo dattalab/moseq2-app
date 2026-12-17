@@ -719,14 +719,14 @@ def _frame_measure(key: str) -> dict:
     raise ValueError(with_list(f"{key!r} is not a per-frame measure; the measures are {in_sentence(keys)}.", keys))
 
 
-#: Where an extraction marks, frame by frame, whether the mouse was found (``moseq2_extract.depth.qc``).
+#: Where an extraction marks, frame by frame, whether the animal was found (``moseq2_extract.depth.qc``).
 FOUND = "metadata/extraction/qc/found"
 
 
 def _series(f, measure: Mapping, fps: float) -> np.ndarray:
     """``measure`` (one of ``FRAME_MEASURES``) at every frame of the open extraction ``f``, in its unit, float32;
     NaN throughout when the extraction lacks what it is read from, and, but for the time between frames, at every
-    frame where the mouse was not found (``FOUND``), whose area and height the extraction stores as 0."""
+    frame where the animal was not found (``FOUND``), whose area and height the extraction stores as 0."""
     from moseq2_common.timestamps import read_timestamps
 
     key = measure["key"]

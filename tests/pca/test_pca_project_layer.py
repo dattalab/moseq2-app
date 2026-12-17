@@ -182,11 +182,11 @@ def test_each_step_says_last_what_it_made_and_what_runs_next(root, monkeypatch):
     share = round(100 * results["share_at_n"])
     components = project_steps.components_path(project)
     assert trained.statuses[-1].startswith("Trained PCA: ")
-    assert f" capture {share}% of how the mouse's shape changes from frame to frame" in trained.statuses[-1]
+    assert f" capture {share}% of how the animal's shape changes from frame to frame" in trained.statuses[-1]
     assert trained.statuses[-1].endswith(f"Saved them as {components}. Next: `moseq2 scores-and-changepoints`.")
     median = project_steps.scores_results(project)["median"]
     assert scored.statuses[-1] == (
-        f"Computed the scores and changepoints: the mouse switches movement every {median:.2f} s at the median, "
+        f"Computed the scores and changepoints: the animal switches movement every {median:.2f} s at the median, "
         "the syllable length Fit model aims for. Saved them as "
         f"{project_steps.scores_path(project)} and {project_steps.changepoints_path(project)}. "
         "Next: `moseq2 fit-model`.")

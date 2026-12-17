@@ -398,7 +398,7 @@ def test_each_per_frame_measure_is_in_its_unit(tmp_path):
 
 
 def test_frames_where_the_mouse_was_lost_have_no_value(tmp_path):
-    """The extraction stores the area and height of a frame where it lost the mouse as 0: the timeline leaves those
+    """The extraction stores the area and height of a frame where it lost the animal as 0: the timeline leaves those
     frames out, as the typical range does, and only the time between frames keeps a value there."""
     from moseq2_app.diagnostics import FOUND, frame_series, typical_range
 

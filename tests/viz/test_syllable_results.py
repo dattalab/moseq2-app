@@ -483,8 +483,8 @@ def test_angular_velocity_takes_each_turn_the_short_way_round():
     assert np.isnan(measures["angular_velocity_deg_s"][0])
 
 
-def test_distance_from_the_arenas_center_is_in_mm_at_the_mouses_depth():
-    """The pixel distance from the centre of the arena's bounding box, times each frame's mm per pixel (the mouse's
+def test_distance_from_the_arenas_center_is_in_mm_at_the_animals_depth():
+    """The pixel distance from the centre of the arena's bounding box, times each frame's mm per pixel (the animal's
     width in mm over its width in pixels), so it doesn't depend on how high the camera hangs."""
     from moseq2_viz import syllable_results
 
@@ -496,7 +496,7 @@ def test_distance_from_the_arenas_center_is_in_mm_at_the_mouses_depth():
     measures = syllable_results._measures(scalars, 30.0, roi)
 
     np.testing.assert_allclose(measures["distance_to_center_mm"][:2], [0.0, np.hypot(5.5, 2.5) * 3.0])
-    assert np.isnan(measures["distance_to_center_mm"][2])  # the mouse wasn't found
+    assert np.isnan(measures["distance_to_center_mm"][2])  # the animal wasn't found
     assert ("distance_to_center_mm", "Distance from the arena's center", "mm") in syllable_results.MEASURES
 
 

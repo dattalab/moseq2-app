@@ -308,6 +308,22 @@ def test_the_plan_shows_a_recording_whose_probe_failed_as_failing(project):
     assert step_status(project, "extract").text == "2 new."
 
 
+def test_a_recording_whose_probe_failed_is_failing_while_a_run_elsewhere_extracts_the_others(project):
+    """A run of Extract another process holds counts every recording still to do as in it, except one whose
+    failure is kept: that run stops on it with the same error, so the plan keeps saying why."""
+    import json
+    from datetime import datetime
+
+    _empty_recording(project)
+    extraction.measure_probes(project)
+    lock = Path(project.folder) / ".moseq2" / "extract.running"
+    lock.parent.mkdir(exist_ok=True)
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "where": "command line",
+                                "started": datetime.now().astimezone().isoformat()}))
+
+    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "failing", KEY: "in progress"}
+
+
 def test_a_failed_probe_is_not_submitted(project, monkeypatch, fake_slurm):
     fake_slurm.hold()
     data = read_yaml(str(project.config_file))

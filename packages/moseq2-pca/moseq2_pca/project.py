@@ -569,11 +569,11 @@ def _check_extractions(project: Project, step: str, extractions: Sequence[str], 
 
 
 #: What each step says last, and what runs next in the notebook and on the command line (Claude's drafts, for John).
-TRAINED = ("Trained PCA: the first {n} components capture {share}% of how the mouse's shape changes from frame to "
+TRAINED = ("Trained PCA: the first {n} components capture {share}% of how the animal's shape changes from frame to "
            "frame. Saved them as {path}.")
-TRAINED_SHORT = ("Trained PCA: all {n} components capture {share}% of how the mouse's shape changes from frame to "
+TRAINED_SHORT = ("Trained PCA: all {n} components capture {share}% of how the animal's shape changes from frame to "
                  "frame, short of 90%. Saved them as {path}.")
-SCORES_DONE = ("Computed the scores and changepoints: the mouse switches movement every {median:.2f} s at the "
+SCORES_DONE = ("Computed the scores and changepoints: the animal switches movement every {median:.2f} s at the "
                "median, the syllable length Fit model aims for. Saved them as {scores} and {changepoints}.")
 _NEXT = {TRAIN_STEP: ("Next: Scores and changepoints (step 6), the cell below.",
                      "Next: `moseq2 scores-and-changepoints`."),
