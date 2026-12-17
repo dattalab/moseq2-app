@@ -21,7 +21,10 @@ research code is never imported here. Compared:
 
 Stage 1 is the package's own, built from the recording's background samples as extraction builds it;
 the research Stage 1 matched it bit for bit on other recordings, and the crop test checks the grid
-the research run used. The tests skip when the saved arrays, the recording or the model is missing.
+the research run used. The research run measured its crops from the background throughout, so the
+crops compared with it are measured without the wall's curved foot (``depth_scenes.without_fillet``);
+``test_with_the_wall_fillet_only_the_crops_heights_move`` measures the same frames as extraction does.
+The tests skip when the saved arrays, the recording or the model is missing.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from scipy.ndimage import binary_dilation
 
 from cable_previous_forms import cabled_frame_wide
 from cable_scenes import probe as make_probe
+from depth_scenes import without_fillet
 from moseq2_extract.depth import intrinsics as camera
 from moseq2_extract.depth import models
 from moseq2_extract.depth.cable.frame import cabled_frame
@@ -75,7 +79,7 @@ def recording(ref):
     _, samples = recording.sample(200)
     stage1 = build_stage1(samples, camera.resolve(recording), str(path))
     grid = build_arena_grid(stage1.arena, stage1.intrinsics, scale=1.0)
-    return recording, stage1, grid
+    return recording, without_fillet(stage1), grid, stage1
 
 
 def _sigmoid(y):
@@ -102,13 +106,13 @@ def _research_mask(ref, t: int) -> np.ndarray:
 
 
 def test_the_same_frames_are_read(ref, recording):
-    rec, _, _ = recording
+    rec, _, _, _ = recording
     shas = [sha(raw) for _, raw in rec.frames(0, int(ref["n_frames"]))]
     assert shas == [str(s) for s in ref["frame_sha"]]
 
 
 def test_the_same_grids(ref, recording):
-    _, stage1, grid = recording
+    _, stage1, grid, _ = recording
     grids = cable_grid(stage1, grid)
     np.testing.assert_array_equal(grids.allow, ref["allow_grid"])
     np.testing.assert_array_equal(grid.wall_channel, ref["wall_grid"])
@@ -200,7 +204,7 @@ def test_the_same_crops(ref, recording):
     (a fraction of its height reaches the crop pixel sampling it). On these 100 frames that is 5 crop pixels
     whose flags differ, 2 other crop pixels whose heights moved through a patch pixel, heights elsewhere within
     a float16 step, and the scalars read through those pixels within one pixel."""
-    rec, stage1, grid = recording
+    rec, stage1, grid, _ = recording
     probe = make_probe(length_mm=float(ref["L_med_probe"]), height_mm=float(ref["H_med_probe"]))
     raws = dict(rec.frames(0, len(ref["window_targets"])))
     checked = flag_px = moved_px = 0
@@ -240,6 +244,32 @@ def test_the_same_crops(ref, recording):
             assert abs(float(got) - float(stored[t])) <= _CROP_SCALAR_ATOL.get(name, 0.0), f"frame {t} {name}"
     assert checked > 90
     assert flag_px <= 5 and moved_px <= 2
+
+
+def test_with_the_wall_fillet_only_the_crops_heights_move(ref, recording):
+    """Measured as extraction measures them (Stage 1 with the wall's curved foot), each of the 100 frames keeps
+    its animal, its flags and every scalar but the heights read off the crop; its heights and height-prior
+    heights move only on the body."""
+    rec, research, grid, stage1 = recording
+    probe = make_probe(length_mm=float(ref["L_med_probe"]), height_mm=float(ref["H_med_probe"]))
+    raws = dict(rec.frames(0, len(ref["window_targets"])))
+    for k, t in enumerate(ref["window_targets"]):
+        t = int(t)
+        refined = _refined(ref, k)
+        selection = Selection(_research_mask(ref, t), None, float(ref["fine_prob"][t]), int(ref["fine_n"][t]))
+        args = (refined, selection, raws[t], float(ref["drift"][t]))
+        before = cabled_frame(*args, research, grid, probe)
+        after = cabled_frame(*args, stage1, grid, probe)
+        assert after.found == before.found
+        if not after.found:
+            continue
+        for name in ("centroid_px", "centroid_mm", "z_mouse_mm", "axis_rad", "length_mm", "width_mm", "area_mm2",
+                     "body_px", "cable_px", "cable_fraction", "exterior_touch"):
+            assert getattr(after, name) == getattr(before, name), f"frame {t} {name}"
+        np.testing.assert_array_equal(after.flags, before.flags, err_msg=f"frame {t}")
+        body = (after.flags & 1) > 0
+        assert not np.any((after.heights != before.heights) & ~body), f"frame {t}"
+        assert not np.any((after.prior_heights != before.prior_heights) & ~body), f"frame {t}"
 
 
 def _research_crops(ref):
