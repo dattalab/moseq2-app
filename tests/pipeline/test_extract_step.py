@@ -11,7 +11,9 @@ happened and the fix, or, for a bug, that something unexpected went wrong with
 the traceback folded away. Stop ends a local run at the next frame, leaving what
 was extracted before as it was, and nothing a run prints reaches the cell.
 "This project" shows the output crop and the animals' size class the cached
-startup probes decide, as facts.
+startup probes decide, as facts. A recording whose animal could not be measured
+shows in its row as one that can't be extracted, with the error and its fix,
+and is left out of the button's count.
 """
 
 from __future__ import annotations
@@ -324,6 +326,31 @@ def test_this_project_shows_the_crop_and_the_animals_as_facts(tmp_path, raw_sess
                               "Animals": "Mice in 1 recording, rats in 1 recording"}
 
 
+def test_a_recording_whose_animal_cannot_be_measured_shows_it_cant_be_extracted(tmp_path, raw_sessions, in_folder):
+    """Its row carries the error its startup probe failed with and the fix; the button counts only the recording
+    to extract, and "This project" counts it as failed, not as still to measure."""
+    from moseq2_app.notebook.extract import FAILING_TITLE
+    from moseq2_extract import project as extraction
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
+    cache_probe(project, f"{TWO[0]}/depth.avi")
+    empty = Path(project.folder) / "empty" / "depth.avi"
+    empty.parent.mkdir()
+    empty.write_bytes(b"")
+    extraction.measure_probes(project)
+    failed = extraction.probe_failure(project, empty)
+
+    widget = _open(project, in_folder)
+
+    rows = {r["id"]: r for r in widget.recordings}
+    assert {key: r["plan"] for key, r in rows.items()} == {"empty/depth.avi": "failing", f"{TWO[0]}/depth.avi": "new"}
+    problem = rows["empty/depth.avi"]["problem"]
+    assert (problem["title"], problem["text"], problem["fix"]) == (FAILING_TITLE, failed.headline, failed.fix)
+    assert rows[f"{TWO[0]}/depth.avi"]["problem"] == {}
+    assert widget._items() == [f"{TWO[0]}/depth.avi"]
+    assert _facts(widget)["Animals"] == "Mice, in the one recording (1 of 2 recordings measured; measuring 1 failed)"
+
+
 def test_the_facts_name_one_size_class_over_every_recording():
     from moseq2_app.notebook.extract import project_facts
 
@@ -332,3 +359,5 @@ def test_the_facts_name_one_size_class_over_every_recording():
     assert project_facts(facts)[1]["value"] == "Mice, in all 4 recordings"
     facts = {**facts, "scales": {"rats": 1, "mice": 3}}
     assert project_facts(facts)[1]["value"] == "Mice in 3 recordings, rats in 1 recording"
+    facts = {**facts, "measured": 2, "failed": 1}
+    assert project_facts(facts)[0]["value"].endswith(" (2 of 4 recordings measured so far; measuring 1 failed)")

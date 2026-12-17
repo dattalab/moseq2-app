@@ -6,7 +6,8 @@ again, and a damaged cache file, or one measured by another segmenter than the o
 again rather than read. A recording that cannot be measured is left out of the probes. Its error is kept
 beside the probes (``probe_failure``), so it is not measured again until the recording, the file beside
 it, the segmenter or the package changes: Setup lists it with the error, the Extraction preview raises it,
-and Extract records it as the recording's failure without extracting or submitting it.
+Extract's plan and status line show it as failing, and a run records it as the recording's failure
+without extracting or submitting it.
 
 ``suggest_cable`` reads every probe's cable score: rat-sized recordings are never flagged, half the
 mouse recordings or more showing a cable suggests the cabled track, and a few showing one says the
@@ -283,6 +284,28 @@ def test_extract_records_a_failed_probe_without_extracting(project, monkeypatch)
     assert extracted == [str(Path(project.folder) / KEY)]
     lines = steps.failure_lines(EMPTY, run.failed[EMPTY], empty, command_line=True)
     assert all(line in reporter.statuses for line in lines)
+
+
+def test_the_plan_shows_a_recording_whose_probe_failed_as_failing(project):
+    """Planned with the error it failed with, counted apart in Extract's line; once the recording is fixed it is
+    new again."""
+    from moseq2_app.status import step_status
+
+    empty = _empty_recording(project)
+    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "new", KEY: "new"}
+    extraction.measure_probes(project)
+
+    planned = {p.key: p for p in extraction.plan(project)}
+    failed = extraction.probe_failure(project, empty)
+
+    assert {key: p.plan for key, p in planned.items()} == {EMPTY: "failing", KEY: "new"}
+    assert (planned[EMPTY].reason, planned[EMPTY].failure.message) == (failed.headline, failed.message)
+    assert planned[KEY].failure is None
+    assert step_status(project, "extract").text == f"1 new, 1 {extraction.FAILING_COUNT}."
+
+    walking_recording(empty.parent, "avi", 30)
+    assert {p.key: p.plan for p in extraction.plan(project)} == {EMPTY: "new", KEY: "new"}
+    assert step_status(project, "extract").text == "2 new."
 
 
 def test_a_failed_probe_is_not_submitted(project, monkeypatch, fake_slurm):

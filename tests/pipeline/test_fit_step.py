@@ -338,7 +338,7 @@ def test_the_target_starts_at_the_changepoints_median(tmp_path, in_folder, fits)
     project = model_project(tmp_path / "project")
     fits.append(project)
     median = changepoints_median([uuid for _, _, uuid, _ in SESSIONS])
-    hint = f"From Scores and changepoints: the mouse switches movement about every {median:.1f} s."
+    hint = f"From Scores and changepoints: the animal switches movement about every {median:.1f} s."
 
     widget = _open(project, in_folder)
 

@@ -778,7 +778,7 @@ function render({ model, el }) {
     return section("Behavioral summary", lead, groupLegend(v.groups),
       h("div", { class: "m2-small-grid" }, v.summary.map((panel) => summaryPanel(panel, v, tips))),
       fingerprints ? h("div", { class: "m2-small-title", style: "margin-top: 18px" }, "Each recording's fingerprint") : null,
-      fingerprints ? h("div", { class: "m2-section-lead" }, "One row per recording, grouped: how each measure of the mouse's movement was spread, beside how often it used each syllable.") : null,
+      fingerprints ? h("div", { class: "m2-section-lead" }, "One row per recording, grouped: how each measure of the animal's movement was spread, beside how often it used each syllable.") : null,
       fingerprints);
   }
 

@@ -24,8 +24,8 @@ not settings: they are the steps' arguments.
   threads from where it runs (``ExtractComputing``), and ``moseq2 standalone
   extract`` takes them as flags.
 - ``RecordingsOptions``: which files in the project folder are recordings.
-- ``DiagnosticsOptions``: the mouse height under which extraction diagnostics
-  takes a recording's first frames to hold no mouse.
+- ``DiagnosticsOptions``: the height under which extraction diagnostics takes
+  a recording's first frames to hold no animal.
 - ``ExtractComputing``: where extraction runs, ``config.yaml``'s
   ``computing.extract`` block (``moseq2_common.computing``).
 - ``ConvertOptions``, ``CopySliceOptions``: the video utilities, which read no
@@ -123,7 +123,7 @@ class DiagnosticsOptions(Options):
 
     mouse_threshold: float = option(
         0, "--mouse-threshold", type=float,
-        help="A recording whose first frames average no more than this height, in mm, holds no mouse there.")
+        help="A recording whose first frames average no more than this height, in mm, holds no animal there.")
 
 
 #: Where extraction runs, as the Extract step offers it.

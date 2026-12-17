@@ -1,4 +1,4 @@
-// Step 6, Scores and changepoints: status, results (how often the mouse switches movement, and a few
+// Step 6, Scores and changepoints: status, results (how often the animal switches movement, and a few
 // seconds of one recording with the switches marked, with the Export button), where it runs, more
 // settings, the button. While it runs, the status says how far along it is through the scores, then the
 // changepoints, with the time left, and the footer holds Stop; on a cluster the run is a job that outlives
@@ -67,9 +67,9 @@ function results(r, model) {
   return h("div", { class: "m2-section" },
     resultsTitle(model),
     h("div", { class: "m2-section-lead" },
-      `The mouse switches from one movement to the next about every ${r.median.toFixed(1)} seconds (the median). `
+      `The animal switches from one movement to the next about every ${r.median.toFixed(1)} seconds (the median). `
       + "Fit model uses this as its target syllable length."),
-    durationHistogram(r.hist, r.edges, r.median, "How long the mouse holds a movement before switching"),
+    durationHistogram(r.hist, r.edges, r.median, "How long the animal holds a movement before switching"),
     r.scores ? h("div", { class: "m2-section-lead", style: "margin-top: 18px" },
       `${r.seconds} seconds of ${r.session}: the first three components, with the switches found.`) : null,
     r.scores ? tracesWithChanges(r.scores, r.seconds, r.cps, ["Component 1", "Component 2", "Component 3"], TRACE_COLORS)

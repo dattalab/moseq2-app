@@ -4,7 +4,7 @@ It runs the step the notebook's Extraction diagnostics GUI runs
 (``moseq2_app.diagnostics.check_extractions``): it compares every extracted
 recording, names each one that extracted unusually with why as a warning, and
 says where it saved the clips, the chart, the list of what it found and the
-numbers behind them (its exports). A mouse threshold typed as an option is saved
+numbers behind them (its exports). A --mouse-threshold typed as an option is saved
 to the project first. Leaving a recording out is a setting of ``moseq2 setup``.
 """
 

@@ -1,7 +1,7 @@
 """
 The tests behind Extraction diagnostics (``moseq2_app.diagnostics.check_extractions``): an outlier test
-across the sessions' mean scalars, and per session the share of frames dropped, with no mouse, with the
-mouse still, with the mouse too small and whose scalars could not be measured.
+across the sessions' mean scalars, and per session the share of frames dropped, with no animal, with the
+animal still, with the animal too small and whose scalars could not be measured.
 """
 import numpy as np
 import pandas as pd
@@ -28,13 +28,13 @@ def count_nan_rows(scalar_df):
 
 def count_missing_mouse_frames(scalar_df):
     """
-    Count the number of frames where the mouse is not found.
+    Count the number of frames where the animal is not found.
 
     Args:
     scalar_df (pd.DataFrame): dataframe that contains frame by frame scalar and syllable data (moseq_df/scalar_df)
 
     Returns:
-    missing_mouse_frames (int): Number of frames with recorded mouse area ~= 0
+    missing_mouse_frames (int): Number of frames with recorded animal area ~= 0
     """
 
     return (scalar_df["area_px"] == 0).sum()
@@ -42,13 +42,13 @@ def count_missing_mouse_frames(scalar_df):
 
 def count_frames_with_small_areas(scalar_df):
     """
-    Count the number of frames where the mouse area is more than 2 standard deviations below the mean mouse area.
+    Count the number of frames where the animal's area is more than 2 standard deviations below its mean.
 
     Args:
     scalar_df (pd.DataFrame): dataframe that contains frame by frame scalar and syllable data (moseq_df/scalar_df)
 
     Returns:
-    corrupt_frames (int): Number of frames where the recorded mouse area is too small
+    corrupt_frames (int): Number of frames where the recorded animal area is too small
     """
 
     return (scalar_df["area_px"] < scalar_df["area_px"].mean() - 2 * scalar_df["area_px"].std()).sum()
@@ -225,12 +225,12 @@ def run_validation_tests(scalar_df, status_dicts):
         if stat_percent >= 0.05:
             status_dicts[s]['stationary'] = stat_percent
 
-        # Get frames with missing mouse
+        # Get frames with the animal missing
         missing_percent = count_missing_mouse_frames(df) / len(df)
         if missing_percent >= 0.05:
             status_dicts[s]['missing'] = missing_percent
 
-        # Get frames with mouse sizes that are too small
+        # Get frames with the animal too small
         size_anomaly = count_frames_with_small_areas(df) / len(df)
         if size_anomaly >= 0.05:
             status_dicts[s]['size_anomaly'] = size_anomaly

@@ -218,7 +218,7 @@ def test_components_trained_with_missing_data_pca_say_to_train_again(project):
 
     assert str(raised.value) == (
         f"The PCA components in {components} were trained with missing-data PCA, which filled in the parts of the "
-        "mouse that cables or implants hid. This version has no missing-data PCA: it takes the extracted frames as "
+        "animal that cables or implants hid. This version has no missing-data PCA: it takes the extracted frames as "
         "they are, so these components cannot score them the way they were trained.")
     assert raised.value.fix == "train PCA again: `moseq2 train-pca` (or the notebook's Train PCA step)."
     assert not (project / "_pca" / "pca_scores.h5").exists()

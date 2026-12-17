@@ -48,11 +48,11 @@ running.
 
 Each run that finishes writes the numbers behind what the step's GUI shows to
 ``exports/<step>/`` (``moseq2_common.exports``), on the command line and in a
-job alike: Train PCA ``variance`` (each component's share of how the mouse's
+job alike: Train PCA ``variance`` (each component's share of how the animal's
 shape changes, and the share of the first 1 to all of them) and ``components``
 (each component's value at each pixel, beside the average shape); Scores and
 changepoints ``changepoints`` (every changepoint of every recording, with the
-time the mouse held the movement before it), ``recordings`` (each recording's
+time the animal held the movement before it), ``recordings`` (each recording's
 frames, changepoints and the median time held) and ``example`` (the scores of
 the first three components over the seconds of the recording the GUI draws).
 
@@ -993,7 +993,7 @@ def stop(project: Project, step: str) -> PCARun | None:
 
 def train_pca_exports(project: Project) -> dict:
     """The numbers behind what Train PCA's GUI shows, as ``moseq2_common.exports`` tables, from the project's
-    components: ``variance``, a row per component (its number, its share of how the mouse's shape changes, the
+    components: ``variance``, a row per component (its number, its share of how the animal's shape changes, the
     share of the first 1 to it, its explained variance and its singular value), and ``components``, a row per
     pixel of the crop (its row and column, the average shape there, and the value there of every component the
     PCA holds, not only the ten the GUI draws); empty when the components hold none of these, or cannot be read."""
@@ -1030,7 +1030,7 @@ def _train_pca_exports(project: Project) -> dict:
 def scores_exports(project: Project) -> dict:
     """The numbers behind what Scores and changepoints' GUI shows, as ``moseq2_common.exports`` tables:
     ``changepoints``, a row per changepoint of every recording (the recording, its session, the changepoint's
-    number in it, its time from the recording's first frame, and how long the mouse held the movement before it,
+    number in it, its time from the recording's first frame, and how long the animal held the movement before it,
     the times the GUI's histogram counts); ``recordings``, a row per recording (its frames with scores, the frames
     the camera dropped, its minutes, its changepoints, the median time held and its frame rate); and ``example``,
     the GUI's few seconds of one recording, a row per frame with the scores of its first three components as
@@ -1250,7 +1250,7 @@ def _rgb(color: str) -> tuple[int, int, int]:
 
 
 def _component_image(component: np.ndarray) -> str:
-    """One component as a small PNG data URL: blue where the mouse is lower than its average shape, red where
+    """One component as a small PNG data URL: blue where the animal is lower than its average shape, red where
     higher, each the more opaque the larger the change, and clear where there is none (``DIVERGING``)."""
     from PIL import Image
 
@@ -1266,7 +1266,7 @@ def _component_image(component: np.ndarray) -> str:
 
 
 def train_pca_results(project: Project) -> dict:
-    """What Train PCA's GUI shows of the project's components: each component's share of how the mouse's shape
+    """What Train PCA's GUI shows of the project's components: each component's share of how the animal's shape
     changes (``ratio``) and the share of the first 1 to all of them (``cumulative``), how many reach 90%
     (``n_for_90``) and their share (``share_at_n``), and the first ten components as images; empty when there are
     none, or none that can be read."""
@@ -1284,14 +1284,14 @@ def train_pca_results(project: Project) -> dict:
             "components": [_component_image(c) for c in components[:SHOWN_COMPONENTS]]}
 
 
-#: The histogram of how long the mouse holds a movement: 0 to 2 s in tenths.
+#: The histogram of how long the animal holds a movement: 0 to 2 s in tenths.
 DURATION_EDGES = np.round(np.arange(0, 2.05, 0.1), 2)
 #: How many seconds of one recording the example shows.
 EXAMPLE_SECONDS = 6
 
 
 def scores_results(project: Project) -> dict:
-    """What Scores and changepoints' GUI shows of the project's changepoints and scores: how long the mouse holds
+    """What Scores and changepoints' GUI shows of the project's changepoints and scores: how long the animal holds
     a movement before switching (its ``median`` and a histogram, ``hist`` over ``edges``, in seconds), and up to
     six seconds from the middle of the first session's recording (``session``, its key): its first three
     components, each scaled to its own mean and spread (``scores``), with the changepoints found in it (``cps``,

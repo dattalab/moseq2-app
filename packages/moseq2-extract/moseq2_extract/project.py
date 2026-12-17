@@ -19,7 +19,7 @@ two compute the same thing.
    so the project's output crop (``project_crop``) is decided from all of them
    before any recording is extracted;
 3. decides what the run will do (``plan``): every included recording is new,
-   up to date, or to be redone and why;
+   up to date, to be redone and why, or failing, its startup probe having failed;
 4. lists every planned recording as a session in ``moseq2-project.yaml``
    before any extraction starts, so no separate step lists them afterwards;
 5. extracts what the plan says on this computer, one recording at a time with
@@ -57,8 +57,9 @@ segmenter (a release that ships a retrained one) is measured again too. Setup
 and Extract read the cache (``cached_probe``). A probe that fails on the
 recording itself is kept beside the probes with its error (``probe_failure``),
 so the recording is not measured again until it, the file beside it, the
-segmenter or this package changes: Setup lists it with what to do, and Extract
-and the Extraction preview stop at it with the same error.
+segmenter or this package changes: Setup lists it with what to do, Extract's
+plan shows it as failing with that error, and a run of Extract and the
+Extraction preview stop at it with the same error.
 
 **The project's output crop** (``project_crop``) is the largest pixel size any
 included recording's probe asks for, at the probe's crop size: every session of
@@ -135,12 +136,12 @@ from moseq2_extract.recordings import find_recordings, project_keys, session_out
 from moseq2_extract.steps import extraction_summary, failure_lines
 from moseq2_extract.util import filter_warnings
 
-__all__ = ["CABLE_CAUTIOUS", "CABLE_HIGH", "CABLE_THRESHOLD", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "PROBES_FOLDER",
-           "PROBE_FAILED_NOTE", "PROBE_FAILED_TITLE", "PROGRESS_FILE", "STALLED_AFTER", "SUBMITTED_FILE",
-           "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun", "PlannedRecording", "ProbeFailedError",
-           "RecordingInfo", "RecordingRun", "cable_suggestion", "cached_probe", "cluster_runs", "extract",
-           "extract_recording", "follow", "generate_config", "included_recordings", "job_hours", "measure_probes",
-           "plan", "probe_failure", "probe_failures", "probe_file", "project_crop", "recording_keys",
+__all__ = ["CABLE_CAUTIOUS", "CABLE_HIGH", "CABLE_THRESHOLD", "FAILING_COUNT", "JOB_CPUS", "JOB_LOG", "JOB_NAME",
+           "PROBES_FOLDER", "PROBE_FAILED_NOTE", "PROBE_FAILED_TITLE", "PROGRESS_FILE", "STALLED_AFTER",
+           "SUBMITTED_FILE", "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun", "PlannedRecording",
+           "ProbeFailedError", "RecordingInfo", "RecordingRun", "cable_suggestion", "cached_probe", "cluster_runs",
+           "extract", "extract_recording", "follow", "generate_config", "included_recordings", "job_hours",
+           "measure_probes", "plan", "probe_failure", "probe_failures", "probe_file", "project_crop", "recording_keys",
            "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
 
 #: The CPU cores each extraction job on a cluster asks for; its reading and compressing threads follow.
@@ -602,12 +603,15 @@ class PlannedRecording:
     #: The session key: the recording's path in the project.
     key: str
     recording: Path
-    #: ``new`` (not extracted), ``redo``, ``done`` (up to date) or ``in progress``.
+    #: ``new`` (not extracted), ``redo``, ``failing`` (new or to redo, but its startup probe failed), ``done``
+    #: (up to date) or ``in progress``.
     plan: str
     #: Why it is redone, as its row says it ("its networks changed"); empty otherwise.
     reason: str = ""
     #: The settings that changed, when that is the reason, for a row's tooltip and the command line.
     changed: tuple = ()
+    #: The error its startup probe failed with (``probe_failure``), when ``failing``.
+    failure: Exception | None = None
 
 
 #: Why an extraction carrying no readable record is redone.
@@ -813,18 +817,27 @@ def _running(project: Project):
 
 #: W57: Extract's line is its counts, each left out at zero; with no recording to plan (Claude's draft).
 EXTRACT_NONE = "No recordings to extract."
+#: The count of recordings whose startup probe failed, in Extract's line and its GUI's plan (Claude's draft, for
+#: John).
+FAILING_COUNT = "can't be extracted"
 
 
 def _counts(project: Project, judged: Judged) -> str:
-    """Extract's line (W57): its plan's counts, extracted, new, to redo and in progress, each left out at zero. While
-    a run on this computer holds Extract's lock, every recording not extracted yet or to redo is in progress, as a
+    """Extract's line (W57): its plan's counts, extracted, new, to redo, failing (``FAILING_COUNT``: not extracted
+    or to redo, and its startup probe failed, ``plan``) and in progress, each left out at zero. While a run on this
+    computer holds Extract's lock, every other recording not extracted yet or to redo is in progress, as a
     recording whose cluster job is queued or running is."""
-    counts = {"current": 0, "none": 0, "stale": 0, "running": 0}
+    counts = {"current": 0, "none": 0, "stale": 0, "failing": 0, "running": 0}
     here = isinstance(judged.running, Mapping)
-    for state in judged.outputs.values():
-        counts["running" if here and state.state in ("none", "stale") else state.state] += 1
+    recordings = dict(_recordings(project))
+    for name, state in judged.outputs.items():
+        if state.state in ("none", "stale") and name in recordings \
+                and _kept_failure(project, recordings[name]) is not None:
+            counts["failing"] += 1
+        else:
+            counts["running" if here and state.state in ("none", "stale") else state.state] += 1
     parts = [(counts["current"], "extracted"), (counts["none"], "new"), (counts["stale"], "to redo"),
-             (counts["running"], "in progress")]
+             (counts["failing"], FAILING_COUNT), (counts["running"], "in progress")]
     text = ", ".join(f"{n} {what}" for n, what in parts if n)
     return f"{text}." if text else EXTRACT_NONE
 
@@ -846,7 +859,9 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
     kept after its recording's file was moved away, which nothing can redo. ``redo`` (with its reason): its
     extraction carries no readable record (``NO_RECORD``); the recording changed since it was extracted; the
     networks the track runs on differ from those it ran on; or its settings as resolved now (``config.yaml``),
-    or the project's crop (``project_crop``), differ from the record's. ``done`` otherwise. ``recordings``
+    or the project's crop (``project_crop``), differ from the record's. ``failing`` (with its ``failure``) in
+    place of ``new`` or ``redo``: its startup probe failed and the failure is kept (``probe_failure``), so
+    extracting it stops with that error until the recording is fixed. ``done`` otherwise. ``recordings``
     (paths or session keys) are listed too when they are not included, as recordings to extract. Nothing is
     written or measured.
     """
@@ -861,6 +876,10 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
         if state.state != "none" and not recording.exists():
             out.append(PlannedRecording(output.name, recording, "done", RECORDING_GONE))
             continue
+        failure = _kept_failure(project, recording) if state.state in ("none", "stale") else None
+        if failure is not None:
+            out.append(PlannedRecording(output.name, recording, "failing", failure.headline, failure=failure))
+            continue
         if state.state != "stale":
             out.append(PlannedRecording(output.name, recording, _PLANS[state.state]))
             continue
@@ -872,6 +891,14 @@ def plan(project: Project, *, recordings: Sequence[str] | None = None) -> list[P
         else:
             out.append(PlannedRecording(output.name, recording, "redo", first.short))
     return out
+
+
+def _kept_failure(project: Project, recording: Path):
+    """The error ``recording``'s startup probe failed with, kept (``probe_failure``); None when its file is gone,
+    it has a cached probe, or its probe has not failed."""
+    if not recording.is_file() or cached_probe(project, recording) is not None:
+        return None
+    return probe_failure(project, recording)
 
 
 def _key(project: Project, name: str | os.PathLike) -> str:
@@ -1010,13 +1037,14 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
     its plan.
 
     A recording whose cluster job is queued or running is left to its job, named or not. A recording whose
-    startup probe failed (``probe_failure``) is not extracted or submitted: it is recorded in the run's
-    ``failed`` with that error. Locally, a recording that fails is recorded in the run's ``failed`` and the rest
-    are extracted, and the last status line is the run's summary. Each failure's status lines say its fix in the
-    command line's words with ``command_line`` (``failure_lines``), as ``moseq2 extract`` asks. A stop the reporter asks for raises ``StepStopped`` at the next batch of frames, leaving the
-    recording being extracted as it was. On a cluster, each recording's job is submitted and recorded, and the
-    run returns; a job ``sbatch`` refuses raises ``SubmitError`` (W16), the jobs submitted before it staying
-    submitted.
+    startup probe failed (``probe_failure``; ``failing`` in the plan) is not extracted or submitted: it is
+    recorded in the run's ``failed`` with that error. Locally, a recording that fails is recorded in the run's
+    ``failed`` and the rest are extracted, and the last status line is the run's summary. Each failure's status
+    lines say its fix in the command line's words with ``command_line`` (``failure_lines``), as
+    ``moseq2 extract`` asks. A stop the reporter asks for raises ``StepStopped`` at the next batch of frames,
+    leaving the recording being extracted as it was. On a cluster, each recording's job is submitted and
+    recorded, and the run returns; a job ``sbatch`` refuses raises ``SubmitError`` (W16), the jobs submitted
+    before it staying submitted.
     """
     with reporting(reporter) as reporter:
         check_not_old(project.folder)
@@ -1037,7 +1065,7 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
             planned = plan(project, recordings=recordings)
             named = {_key(project, name) for name in recordings} if recordings is not None else None
             targets = [p for p in planned if p.plan != "in progress"
-                       and (p.key in named if named is not None else p.plan in ("new", "redo"))]
+                       and (p.key in named if named is not None else p.plan in ("new", "redo", "failing"))]
             up_to_date = [p.key for p in planned if p not in targets and p.plan != "in progress"]
             for item in planned:
                 if item.plan == "in progress":

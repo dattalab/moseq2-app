@@ -2,7 +2,7 @@
 
 Every finished run writes its step's exports (``moseq2_common.exports``) into
 ``exports/<step>/``, whichever front end ran it. Train PCA writes ``variance``,
-a row per component (its share of how the mouse's shape changes, the share up to
+a row per component (its share of how the animal's shape changes, the share up to
 it, its explained variance and singular value: the variance curve's numbers),
 and ``components``, a row per pixel of the crop with the average shape and every
 component's value there (the components drawn as images). Scores and

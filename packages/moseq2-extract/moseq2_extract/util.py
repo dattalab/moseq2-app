@@ -3,7 +3,7 @@
 - ``filter_warnings``: run a function with FutureWarning and UserWarning silenced.
 - ``gen_batch_sequence``: the frame ranges a video is copied in, batch by batch.
 - ``convert_raw_to_avi_function``: compress a raw ``.dat`` recording into an ``.avi`` beside it.
-- ``mouse_threshold_filter``: whether an extraction's first frames hold a mouse, for extraction diagnostics.
+- ``mouse_threshold_filter``: whether an extraction's first frames hold an animal, for extraction diagnostics.
 """
 
 import warnings

@@ -77,7 +77,7 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
                                                     help="Training on a share of the frames is faster for very "
                                                          "large projects."))
     rank: int = option(25, '--rank', type=int,
-                       help="How many components PCA finds: ways the mouse's shape changes from frame to frame. "
+                       help="How many components PCA finds: ways the animal's shape changes from frame to frame. "
                             "Later steps use the first few.",
                        control=Control("number", "Components to compute", minimum=5, maximum=100,
                                        help="How many ways of changing shape PCA finds. Later steps use the first "
@@ -103,7 +103,7 @@ class ApplyPCAOptions(PCAInputOptions, DaskOptions):
 
 @dataclass(frozen=True, kw_only=True)
 class ChangepointsOptions(PCAInputOptions, DaskOptions):
-    """The changepoints: the moments the mouse switches from one movement to the next."""
+    """The changepoints: the moments the animal switches from one movement to the next."""
 
     pca_path: str = option('/components', '--pca-path', type=str,
                            help="Where the components are inside the components file.")

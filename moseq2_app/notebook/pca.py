@@ -5,7 +5,7 @@ reads the project and writes nothing: "Status" is the step's status
 (``moseq2_app.status.step_status``: not run yet, up to date, out of date and
 why, waiting while an included recording has no extraction), "Results" what the project's
 components show (``moseq2_pca.project.train_pca_results``): how much of the
-mouse's shape change the first components capture, and the first ten
+animal's shape change the first components capture, and the first ten
 components; "Where it runs" (on this computer, its cores; on a SLURM cluster,
 the job's partition, memory and time) and "More settings" show the project's
 saved settings. Pressing the button runs ``moseq2_pca.project.train_pca`` with

@@ -5,7 +5,7 @@ Opening it reads the project and writes nothing: "Status" is the step's status
 (``moseq2_app.status.step_status``: waiting while Train PCA has never run, not
 run yet, up to date, or out of date and why), "Results" what the
 project's changepoints and scores show (``moseq2_pca.project.scores_results``):
-how long the mouse holds a movement before switching, and a few seconds of one
+how long the animal holds a movement before switching, and a few seconds of one
 recording's first three components with the switches found; "Where it runs" and
 "More settings" show the project's saved settings. Pressing the button runs
 ``moseq2_pca.project.scores_and_changepoints``, the scores then the

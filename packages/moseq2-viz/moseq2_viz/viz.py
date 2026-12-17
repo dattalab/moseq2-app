@@ -116,16 +116,16 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
 
     Args:
     slices (np.ndarray): video slices of specific syllable label
-    nexamples (int): maximum number of mice to include in crowd_matrix video
+    nexamples (int): maximum number of animals to include in crowd_matrix video
     pad (int): number of frame padding in video
     raw_size (tuple): video dimensions.
     frame_path (str): variable to access frames in h5 file
-    crop_size (tuple): mouse crop size
+    crop_size (tuple): the animal's crop size
     max_dur (int or None): maximum syllable duration.
     min_dur (int): minimum syllable duration.
-    scale (int): mouse size scaling factor.
-    center (bool): boolean flag that indicates whether mice are centered.
-    rotate (bool): boolean flag that indicates wehther to rotate mice and orient them.
+    scale (int): the animal's size scaling factor.
+    center (bool): boolean flag that indicates whether the animals are centered.
+    rotate (bool): boolean flag that indicates wehther to rotate the animals and orient them.
     select_median_duration_instances (bool): flag that indicates wehther to select examples with syallable duration closer to median.
     min_height (int): minimum max height from floor to use.
     legacy_jitter_fix (bool): flag that indicates wehther to apply jitter fix for K1 camera.
@@ -140,7 +140,7 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
 
     rng = np.random.default_rng(seed)
 
-    # set up x, y value to crop out the mouse with respect to the mouse centriod
+    # set up x, y value to crop out the animal with respect to its centroid
     xc0, yc0 = crop_size[1] // 2, crop_size[0] // 2
     xc = np.arange(-xc0, xc0 + 1, dtype='int16')
     yc = np.arange(-yc0, yc0 + 1, dtype='int16')
@@ -201,7 +201,7 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
             centroid_x = h5[use_names[0]][idx_slice]
             centroid_y = h5[use_names[1]][idx_slice]
 
-            # center the mice such that when it is syllable onset, the mice's centroids are in the center
+            # center the animals such that when it is syllable onset, the animals' centroids are in the center
             if center:
                 centroid_x -= centroid_x[pad]
                 centroid_x += raw_size[0] // 2
@@ -211,7 +211,7 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
             angles = h5['scalars/angle'][idx_slice]
             frames = moseq2_common.frames.clean_frames((h5[frame_path][idx_slice] / scale).astype('uint8'), **kwargs)
 
-            # flip the mouse in the correct orientation if necessary
+            # flip the animal in the correct orientation if necessary
             if 'flips' in h5['metadata/extraction']:
                 # h5 format as of v0.1.3
                 flips = h5['metadata/extraction/flips'][idx_slice]
@@ -313,7 +313,7 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
                 crowd_matrix = np.pad(crowd_matrix, ((0,0), (x_pad, x_pad), (y_pad, y_pad)), 'constant', constant_values=0)
                 
     except ValueError:
-        print('No mouse in the crowd movie')
+        print('No animal in the crowd movie')
 
     return crowd_matrix
 
@@ -321,11 +321,11 @@ def make_crowd_matrix(slices, nexamples=50, pad=30, raw_size=(512, 424), outmovi
 def position_plot(scalar_df, centroid_vars=['centroid_x_mm', 'centroid_y_mm'],
                   sort_vars=['SubjectName', 'uuid'], group_var='group', plt_kwargs=dict(linewidth=1)):
     """
-    Create a position summary graph that shows all the mice's centroid path throughout the respective sessions.
+    Create a position summary graph that shows all the animals' centroid paths throughout the respective sessions.
 
     Args:
     scalar_df (pandas.DataFrame): dataframe containing all scalar data
-    centroid_vars (list): list of scalar variables to track mouse position
+    centroid_vars (list): list of scalar variables to track the animal's position
     sort_vars (list): list of variables to sort the dataframe by.
     group_var (str): groups df column to graph position plots for.
     plt_kwargs (dict): extra keyword arguments for plt.plot
@@ -534,7 +534,7 @@ def plot_mean_group_heatmap(pdfs, groups, normalize=True, norm_color=mpl.colors.
     Compute and plot the overall group mean of the computed PDFs.
 
     Args:
-    pdfs (list): list of 2d probability density functions (heatmaps) describing mouse position.
+    pdfs (list): list of 2d probability density functions (heatmaps) describing the animal's position.
     groups (list): list of groups to compute means and plot
     normalize (bool): flag to normalize the pdfs between 0-1
     norm_color (mpl.colors Color Scheme or None): indicates a color scheme to use when plotting heatmaps.
@@ -564,7 +564,7 @@ def plot_verbose_heatmap(pdfs, sessions, groups, subjectNames, normalize=False, 
     Plot the PDF position heatmap for each session, titled with the group and subjectName.
 
     Args:
-    pdfs (list): list of 2d probability density functions (heatmaps) describing mouse position.
+    pdfs (list): list of 2d probability density functions (heatmaps) describing the animal's position.
     sessions (list): list of sessions corresponding to the pdfs indices
     groups (list): list of groups corresponding to the pdfs indices
     subjectNames (list): list of subjectNames corresponding to the pdfs indices

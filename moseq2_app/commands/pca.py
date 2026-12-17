@@ -120,7 +120,7 @@ def _in_project(step: str, start, *, flag: str, wait: bool, stop_job: bool, even
 # ------------------------------------------------------------------------------- in a project
 
 
-@click.command("train-pca", short_help="Learn the main ways the mouse's shape changes, from every included "
+@click.command("train-pca", short_help="Learn the main ways the animal's shape changes, from every included "
                                        "recording.")
 @settings_flags(*TRAIN_CLASSES)
 @_wait_option()
@@ -129,7 +129,7 @@ def _in_project(step: str, start, *, flag: str, wait: bool, stop_job: bool, even
 @common_options
 @click.pass_context
 def train_pca(ctx, wait, stop_job, even_if_out_of_date, quiet, debug, **_):
-    """Learn the components: the main ways the mouse's shape changes from frame to frame.
+    """Learn the components: the main ways the animal's shape changes from frame to frame.
 
     Run it in the project folder, after extraction. It reads every included recording's extraction and writes
     the components, with their figures, into the project's _pca folder. Settings typed as options are saved to
@@ -150,7 +150,7 @@ def train_pca(ctx, wait, stop_job, even_if_out_of_date, quiet, debug, **_):
 
 
 @click.command("scores-and-changepoints", short_help="Describe every frame by the components, and find when the "
-                                                     "mouse switches movement.")
+                                                     "animal switches movement.")
 @settings_flags(*SCORES_CLASSES)
 @_wait_option()
 @_stop_option("whatever it hadn't finished stays as it was")
@@ -158,7 +158,7 @@ def train_pca(ctx, wait, stop_job, even_if_out_of_date, quiet, debug, **_):
 @common_options
 @click.pass_context
 def scores_and_changepoints(ctx, wait, stop_job, even_if_out_of_date, quiet, debug, **_):
-    """Describe every frame by the components Train PCA learned, then find the moments the mouse switches from one
+    """Describe every frame by the components Train PCA learned, then find the moments the animal switches from one
     movement to the next.
 
     Run it in the project folder, after Train PCA. It writes the scores and the changepoints, with their figures,

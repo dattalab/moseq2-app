@@ -111,7 +111,7 @@ def _hint(median: float | None) -> str:
     """The note under the target syllable length: where its starting value comes from (the prototype's)."""
     if median is None:
         return ""
-    return f"From Scores and changepoints: the mouse switches movement about every {median:.1f} s."
+    return f"From Scores and changepoints: the animal switches movement about every {median:.1f} s."
 
 
 def _changepoints_median(project: Project) -> float | None:

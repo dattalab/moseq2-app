@@ -120,9 +120,9 @@ def test_flags_what_todays_outlier_test_flags(sessions):
     assert set(flagged(found)) == set(raised)
     assert KEYS[0] in raised
     percentages = {"dropped_frames": "{}% of its frames are missing",
-                   "missing": "The mouse isn't found in {}% of its frames",
-                   "stationary": "The mouse barely moves in {}% of its frames",
-                   "size_anomaly": "The mouse looks very small in {}% of its frames",
+                   "missing": "The animal isn't found in {}% of its frames",
+                   "stationary": "The animal barely moves in {}% of its frames",
+                   "size_anomaly": "The animal looks very small in {}% of its frames",
                    "corrupted": "{}% of its frames couldn't be measured"}
     for key, flags in raised.items():
         for name, sentence in percentages.items():
@@ -156,22 +156,22 @@ def test_each_reason_is_a_plain_sentence():
         assert reasons({"scalar_anomaly": True}, standing_out=measure, higher=higher) == [sentence]
 
     assert reasons({"dropped_frames": 0.12}) == ["12% of its frames are missing"]
-    assert reasons({"missing": 0.25}) == ["The mouse isn't found in 25% of its frames"]
-    assert reasons({"stationary": 0.5}) == ["The mouse barely moves in 50% of its frames"]
-    assert reasons({"size_anomaly": 0.0517}) == ["The mouse looks very small in 5% of its frames"]
+    assert reasons({"missing": 0.25}) == ["The animal isn't found in 25% of its frames"]
+    assert reasons({"stationary": 0.5}) == ["The animal barely moves in 50% of its frames"]
+    assert reasons({"size_anomaly": 0.0517}) == ["The animal looks very small in 5% of its frames"]
     assert reasons({"corrupted": 0.1}) == ["10% of its frames couldn't be measured"]
-    assert reasons({}, no_mouse=True) == ["No mouse in its first frames"]
+    assert reasons({}, no_mouse=True) == ["No animal in its first frames"]
     assert reasons({"scalar_anomaly": False, "dropped_frames": False, "metadata": {}}) == []
 
     every = {"scalar_anomaly": True, "dropped_frames": 0.06, "missing": 0.07, "stationary": 0.08,
              "size_anomaly": 0.09, "corrupted": 0.11}
     assert reasons(every, standing_out="velocity_2d_mm", higher=False, no_mouse=True) == [
         "Moves slower than in the other recordings", "6% of its frames are missing",
-        "The mouse isn't found in 7% of its frames", "The mouse barely moves in 8% of its frames",
-        "The mouse looks very small in 9% of its frames", "11% of its frames couldn't be measured",
-        "No mouse in its first frames"]
+        "The animal isn't found in 7% of its frames", "The animal barely moves in 8% of its frames",
+        "The animal looks very small in 9% of its frames", "11% of its frames couldn't be measured",
+        "No animal in its first frames"]
     # a share that rounds to all or nothing still says it is some and not all
-    assert reasons({"missing": 0.996}) == ["The mouse isn't found in 99% of its frames"]
+    assert reasons({"missing": 0.996}) == ["The animal isn't found in 99% of its frames"]
 
 
 def test_a_session_with_no_mouse_is_flagged(sessions):
@@ -182,8 +182,8 @@ def test_a_session_with_no_mouse_is_flagged(sessions):
 
     found = check(sessions)
 
-    assert "No mouse in its first frames" in flagged(found)[KEYS[2]].reasons
-    assert all("No mouse in its first frames" not in f.reasons for f in found.flagged if f.key != KEYS[2])
+    assert "No animal in its first frames" in flagged(found)[KEYS[2]].reasons
+    assert all("No animal in its first frames" not in f.reasons for f in found.flagged if f.key != KEYS[2])
     assert KEYS[2] in load(sessions).sessions
 
 
@@ -465,8 +465,8 @@ def test_the_exports_hold_the_numbers_behind_the_page(sessions):
             return list(csv.DictReader(handle))
 
     recordings = rows("recordings.csv")
-    assert list(recordings[0]) == ["recording", "session", "flagged", "Mean mouse area (mm²)", "Mean mouse length (mm)",
-                                   "Mean mouse height (mm)", "Mean speed (mm/s)"]
+    assert list(recordings[0]) == ["recording", "session", "flagged", "Mean animal area (mm²)", "Mean animal length (mm)",
+                                   "Mean animal height (mm)", "Mean speed (mm/s)"]
     assert [(r["recording"], r["session"], r["flagged"]) for r in recordings] == [
         (labels[key], key, "yes" if key in flagged(found) else "no") for key in KEYS]
     assert float(recordings[1]["Mean speed (mm/s)"]) == round(found.values[KEYS[1]]["velocity_2d_mm"], 3)
@@ -479,13 +479,13 @@ def test_the_exports_hold_the_numbers_behind_the_page(sessions):
     speed = frame_series(session_h5(sessions, KEYS[1]), "velocity_2d_mm").values
     assert float(frames[300]["Speed (mm/s)"]) == pytest.approx(speed[300], abs=1e-3)
     assert frames[300]["time (s)"] == "10.0"
-    assert rows(f"frames {labels[KEYS[0]]}.csv")[0]["Mouse area (mm²)"] == ""  # a frame with no value
+    assert rows(f"frames {labels[KEYS[0]]}.csv")[0]["Animal area (mm²)"] == ""  # a frame with no value
 
     ranges = {r["measure"]: r for r in rows("typical ranges.csv")}
     low, high = typical_range([session_h5(sessions, key) for key in KEYS], "area_mm")
-    assert float(ranges["Mouse area"]["5th percentile"]) == round(low, 3)
-    assert float(ranges["Mouse area"]["95th percentile"]) == round(high, 3)
-    assert ranges["Mouse area"]["unit"] == "mm²"
+    assert float(ranges["Animal area"]["5th percentile"]) == round(low, 3)
+    assert float(ranges["Animal area"]["95th percentile"]) == round(high, 3)
+    assert ranges["Animal area"]["unit"] == "mm²"
 
 
 # ------------------------------------------------------------------ the GUI
@@ -579,7 +579,7 @@ def test_the_gui_compares_again_when_the_threshold_or_an_extraction_changed(sess
     widget = diagnostics()
 
     assert len(comparisons) == 2
-    assert all("No mouse in its first frames" in r["reasons"] for r in widget.recordings)
+    assert all("No animal in its first frames" in r["reasons"] for r in widget.recordings)
 
     h5 = session_h5(sessions, KEYS[1])
     record = read_record(h5)
@@ -791,7 +791,7 @@ def test_moseq2_check_extractions_saves_a_typed_mouse_threshold(sessions, in_fol
 
     assert result.exit_code == 0, result.output
     assert read_yaml(str(sessions.config_file))["extract"]["mouse_threshold"] == 1000
-    assert all(f"Warning: {key}: " in result.stderr and "No mouse in its first frames" in result.stderr
+    assert all(f"Warning: {key}: " in result.stderr and "No animal in its first frames" in result.stderr
                for key in KEYS)
 
 
