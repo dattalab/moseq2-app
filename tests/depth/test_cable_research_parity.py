@@ -8,7 +8,7 @@ research code is never imported here. Compared:
 
 - the cable model's windows (by SHA-256) and, when the model is on this machine, its output on them,
   against the R2 network's output saved by running it directly on the same windows (``R2_REFERENCE``,
-  ``scripts/2026-12-16_extraction_integration/v6-cable-pass1/make_r2_logits.py``), since the research
+  ``scripts/2026-12-17_research_improvements/v6-merge-final/make_r2_logits.py``), since the research
   run used the network R2 distils;
 - the fine selection's mask and probability, and the running reference area, on 100 frames, from the
   research run's own model output;
@@ -58,10 +58,10 @@ from moseq2_extract.depth.grid import build_arena_grid
 from moseq2_extract.depth.reader import open_recording
 from moseq2_extract.depth.stage1 import build_stage1
 
-DATA = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data/"
-            "2026-12-16_extraction_integration")
-REFERENCE = DATA / "v5-fix-extract-steps" / "v5-depth-cable" / "jahel_300.npz"
-R2_REFERENCE = DATA / "v6-cable-pass1" / "jahel_300_r2_logits.npz"
+DATA = Path("/n/groups/datta/john/projects/user-support/2026-08-02-moseq2-modernization/data")
+REFERENCE = DATA / "2026-12-16_extraction_integration" / "v5-fix-extract-steps" / "v5-depth-cable" / "jahel_300.npz"
+#: Packed from the OpenCV 5.1 reference's grid frames, so its windows are that reference's.
+R2_REFERENCE = DATA / "2026-12-17_research_improvements" / "v6-merge-final" / "jahel_300_r2_logits.npz"
 
 
 def sha(array) -> str:
