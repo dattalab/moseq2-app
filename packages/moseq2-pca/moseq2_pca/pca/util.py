@@ -34,6 +34,12 @@ SCORES_BAR = 'Computing scores in batches'
 CHANGEPOINTS_BAR = 'Computing changepoints in batches'
 
 
+class _Terminated(Exception):
+    """SIGTERM reached the step while dask computed: raised out of dask's event loop as an ordinary exception, since
+    asyncio lets a ``KeyboardInterrupt`` raised there end the loop's thread instead of reaching the wait, and raised
+    again as ``KeyboardInterrupt`` once the wait has returned (``_ReportedProgress``)."""
+
+
 class _ReportedProgress(TextProgressBar):
     """
     dask's progress through a computation, drawn as a bar of ``reporter``: the
@@ -53,11 +59,14 @@ class _ReportedProgress(TextProgressBar):
         self._reporter = reporter if reporter is not None else report.current()
         self._bar = None
         self._done = 0
-        super().__init__(futures, complete=True)
+        try:
+            super().__init__(futures, complete=True)
+        except _Terminated:
+            raise KeyboardInterrupt from None
 
     def _draw_bar(self, remaining, all, **kwargs):
         if terminated():
-            self._stopped(KeyboardInterrupt())
+            self._stopped(_Terminated())
         if self._reporter.stop_requested():
             self._stopped(StepStopped("Stopped."))
         if not all:
