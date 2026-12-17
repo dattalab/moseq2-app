@@ -417,19 +417,22 @@ def test_a_model_fitted_with_a_validation_split_is_read_over_the_frames_it_label
 
 
 def test_where_a_fit_stands_names_the_stage_of_the_results():
+    from datetime import datetime
+
     from moseq2_model import project as model
 
-    running = model.FitRun(state="running", where="notebook", started="2026-12-15T14:05:00-05:00", pid=1, host="h",
+    # today, so the status gives the time without the day
+    started = datetime.now().astimezone().replace(hour=14, minute=5, second=0, microsecond=0).isoformat()
+    running = model.FitRun(state="running", where="notebook", started=started, pid=1, host="h",
                            done=12, total=40, stage=AFTER_FIT[1])
-    fitting = model.FitRun(state="running", where="notebook", started="2026-12-15T14:05:00-05:00", pid=1, host="h",
+    fitting = model.FitRun(state="running", where="notebook", started=started, pid=1, host="h",
                            done=3, total=10)
 
     assert model.fit_running_text(running) == ("Model fitted; rendering each syllable's crowd movie: 12 of 40, "
                                                "started 2:05 pm.")
     assert model.fit_running_text(fitting) == "Fitting: round 3 of 10, started 2:05 pm."
     for where, said in (("command line", " on the command line"), ("script", " in a Python script")):
-        elsewhere = model.FitRun(state="running", where=where, started="2026-12-15T14:05:00-05:00", pid=1,
-                                 host="h", done=3, total=10)
+        elsewhere = model.FitRun(state="running", where=where, started=started, pid=1, host="h", done=3, total=10)
         assert model.fit_running_text(elsewhere) == f"Fitting: round 3 of 10, started 2:05 pm{said}."
         assert model.started_elsewhere(elsewhere) == said.strip()
     assert model.where_it_ended(running) == "while rendering each syllable's crowd movie (12 of 40)"

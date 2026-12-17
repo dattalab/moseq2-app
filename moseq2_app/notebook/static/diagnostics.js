@@ -392,11 +392,15 @@ function render({ model, el }) {
         s.append(svgEl("circle", { cx, cy: y, r: flagged.has(r.id) ? 6 : 4.5, class: flagged.has(r.id) ? "m2-dot-flag" : "m2-dot" }));
       }
     }
-    for (const { r, cx, tx, row } of names.placed) {
-      const ty = y - 22 - NAME_ROW * row;
-      s.append(svgEl("line", { x1: cx, x2: cx, y1: ty + 3, y2: y - 8, class: "m2-strip-leader",
+    // Every leader before any name, and each name haloed, so a leader running up past a lower name to its own
+    // stops at that name's letters rather than crossing them.
+    for (const { r, cx, row } of names.placed) {
+      s.append(svgEl("line", { x1: cx, x2: cx, y1: y - 19 - NAME_ROW * row, y2: y - 8, class: "m2-strip-leader",
         style: picked.includes(r.id) ? `stroke: ${PICK_COLORS[slots[r.id] % PICK_COLORS.length]}` : null }));
-      s.append(svgEl("text", { x: tx, y: ty, class: "m2-strip-name", "text-anchor": "middle" }, r.label));
+    }
+    for (const { r, tx, row } of names.placed) {
+      s.append(svgEl("text", { x: tx, y: y - 22 - NAME_ROW * row, class: "m2-strip-name m2-halo",
+        "text-anchor": "middle" }, r.label));
     }
     // The pointer finds the nearest dot, within about 14 px, and lifts it; a click picks it or lets it go.
     const ring = svgEl("circle", { cx: 0, cy: y, r: 9, class: "m2-dot-ring", visibility: "hidden" });

@@ -35,7 +35,7 @@ class _HeldReporter(CollectingReporter):
 
     def status(self, text):
         super().status(text)
-        if text.startswith("Processing:") and not self.reached.is_set():
+        if text.startswith("Extracting ") and not self.reached.is_set():  # "Extracting 1 of 1: <recording>"
             self.reached.set()
             self.release.wait(60)
 

@@ -318,6 +318,8 @@
 .m2-strip-axis { stroke: var(--m2-rule-strong); stroke-width: 1; }
 .m2-strip-tick { font-size: 11px; fill: var(--m2-soft); font-family: inherit; }
 .m2-strip-name { font-size: 11px; font-weight: 700; fill: var(--m2-ink); font-family: inherit; }
+/* Text over lines: a band of the page's colour around each letter, so the lines it crosses stop at it. */
+.m2-halo { paint-order: stroke; stroke: var(--m2-surface); stroke-width: 4px; stroke-linejoin: round; }
 .m2-dot { fill: var(--m2-soft); fill-opacity: 0.55; stroke: var(--m2-surface); stroke-width: 1.5; }
 .m2-dot-flag { fill: var(--m2-warn); stroke: var(--m2-surface); stroke-width: 2; }
 .m2-strip-leader { stroke: var(--m2-warn); stroke-width: 1; }
