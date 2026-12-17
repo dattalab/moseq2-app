@@ -1,15 +1,16 @@
 """The version 2 pipeline notebook, the one notebook a person runs from recordings to comparing their groups.
 
-``MoSeq2-Pipeline.ipynb`` is the Welcome cell and then, for each of the nine
+``MoSeq2-Pipeline.ipynb`` is the Welcome cell and then, for each of the ten
 steps in order, its header and a two-line cell: the step's import from
-``moseq2_app.notebook`` and its call. After the nine comes Apply model, the cell
+``moseq2_app.notebook`` and its call. After the ten comes Apply model, the cell
 a person runs for recordings added after the fit, with a header of its own and
 no step number. It is the only notebook in ``notebooks/``.
 
 Every header is drawn in its step's phase colour, the colour ``kit.css`` gives
 the step's GUI, and no phase colour can be taken for a status colour (red,
-amber, green). The Welcome lists the nine steps, under a drawing that is there
-as decoration.
+amber, green). The Welcome lists the ten steps, under a drawing that is there
+as decoration. The Extraction preview is a step of the notebook that saves
+nothing, so ``moseq2 show-status`` has no line for it.
 
 Four steps share their name with the module that defines them in
 ``moseq2_app.notebook`` (``setup``, ``extract``, ``diagnostics``, ``analysis``),
@@ -34,6 +35,7 @@ PIPELINE = "MoSeq2-Pipeline.ipynb"
 #: Each step's function, its module in ``moseq2_app.notebook``, and the title its header gives it, in order.
 STEPS = (
     ("setup", "setup", "Setup"),
+    ("extraction_preview", "preview", "Extraction preview"),
     ("extract", "extract", "Extract"),
     ("diagnostics", "diagnostics", "Extraction diagnostics"),
     ("train_pca", "pca", "Train PCA"),
@@ -43,7 +45,9 @@ STEPS = (
     ("assign_groups", "groups", "Assign groups"),
     ("analysis", "analysis", "Analysis"),
 )
-#: The cell after the nine steps, the same way.
+#: The step that saves nothing, which ``moseq2 show-status`` leaves out.
+PREVIEW = "Extraction preview"
+#: The cell after the ten steps, the same way.
 APPLY = ("apply_model", "apply", "Apply model")
 #: Each GUI phase as the headers name it.
 PHASE_NAMES = {"extraction": "Extraction", "pca": "PCA", "modeling": "Modeling", "analysis": "Analysis"}
@@ -106,12 +110,13 @@ def test_each_step_cell_is_two_lines():
     assert _code() == [f"from moseq2_app.notebook import {step}\n{step}()" for step, _, _ in (*STEPS, APPLY)]
 
 
-def test_the_steps_are_numbered_1_to_9_in_order():
-    """After the Welcome cell, each step's header comes right before its cell, says which of the nine it is, and
-    carries its number and the title ``moseq2 show-status`` gives the step (``moseq2_app.status.STEPS``)."""
+def test_the_steps_are_numbered_1_to_10_in_order():
+    """After the Welcome cell, each step's header comes right before its cell, says which of the ten it is, and
+    carries its number and the title ``moseq2 show-status`` gives the step (``moseq2_app.status.STEPS``), the
+    Extraction preview's its GUI's name."""
     from moseq2_app.status import STEPS as STATUS_STEPS
 
-    assert [title for _, _, title in STEPS] == list(STATUS_STEPS.values())
+    assert [title for _, _, title in STEPS if title != PREVIEW] == list(STATUS_STEPS.values())
     cells = _cells()
     assert cells[0]["cell_type"] == "markdown"
     pairs = list(zip(cells[1::2], cells[2::2]))
@@ -123,7 +128,7 @@ def test_the_steps_are_numbered_1_to_9_in_order():
         assert "".join(code["source"]).endswith(f"{step}()"), step
 
 
-def test_apply_model_is_the_last_cell_after_the_nine_steps():
+def test_apply_model_is_the_last_cell_after_the_ten_steps():
     """Apply model comes last, after Analysis: its header names it, takes no step number, and links the help page
     that says when to run it."""
     header, code = _cells()[-2:]
@@ -172,7 +177,7 @@ def test_no_phase_colour_reads_as_a_status_colour():
         assert _delta_e(ca, cb) >= 15, (a, ca, b, cb, _delta_e(ca, cb))
 
 
-def test_the_welcome_lists_the_nine_steps_in_order():
+def test_the_welcome_lists_the_ten_steps_in_order():
     welcome = _text(_cells()[0])
     position = 0
     for number, (_, _, title) in enumerate(STEPS, start=1):

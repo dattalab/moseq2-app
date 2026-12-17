@@ -769,9 +769,9 @@ function render({ model, el }) {
       h("div", { class: "m2-section-title" },
         `Watch ${clockText(span[0], true)} to ${clockText(span[1], true)}`),
       h("div", { class: "m2-section-lead" },
-        "The same stretch of each followed recording, playing in step. On the left, the whole frame as extraction "
-        + "saw it, with the mouse it found drawn small in the corner; on the right, that mouse enlarged and turned to "
-        + "face the same way in every frame, as the steps after extraction see it."),
+        "The same stretch of each followed recording, playing in step. On the left, the arena as extraction saw "
+        + "it, coloured by height; on the right, the mouse it found, enlarged and turned to face the same way in "
+        + "every frame, as the steps after extraction see it."),
       h("div", { class: "m2-playbar" }, button, scrub, time, speed),
       h("div", { class: "m2-clip-grid" }, ps.map(clipCard)));
   }

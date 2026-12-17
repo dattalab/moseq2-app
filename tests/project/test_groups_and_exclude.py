@@ -37,7 +37,7 @@ GROUPS = {key: group for key, _, _, group in SESSIONS}
 
 def write_config(root, **top_level):
     """``config.yaml`` with a short fit in its ``model`` section and ``top_level`` (``groups``, ``exclude``)."""
-    write_yaml({"camera_type": "auto", "model": {"num_iter": 2, "kappa": 1000.0},
+    write_yaml({"tethered": False, "model": {"num_iter": 2, "kappa": 1000.0},
                 **top_level}, str(root / "config.yaml"))
 
 

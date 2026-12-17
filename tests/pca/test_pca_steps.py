@@ -59,7 +59,7 @@ def _project(folder):
     from configs import write_bookkeeping, write_session_labels
 
     folder.mkdir(parents=True, exist_ok=True)
-    generate_config(str(folder / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(folder / "config.yaml"), overwrite=True)
     data = read_yaml(str(folder / "config.yaml"))
     for step in ("train-pca", "scores-and-changepoints"):
         data["computing"][step]["cores"] = 1

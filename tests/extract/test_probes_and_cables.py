@@ -8,7 +8,8 @@ is left out of the probes, and extracting it says what is wrong.
 ``suggest_cable`` reads every probe's cable score: rat-sized recordings are never flagged, half the
 mouse recordings or more showing a cable suggests the cabled track, and a few showing one says the
 project looks mixed. ``cable_line`` is what Setup shows under Animals, with a second sentence when the
-project's setting is not the suggestion.
+project's setting is not the suggestion, and the cabled track's refusal in its place when the setting is
+Cable or implant and recordings show rats.
 
 A cluster job asks for ``WALL_TIME_FACTOR`` times its recording's length for its track
 (``job_hours``), rounded up to whole hours.
@@ -35,7 +36,7 @@ KEY = "session/depth.avi"
 def project(tmp_path):
     """A project of one short synthetic recording."""
     walking_recording(tmp_path / "session", "avi", 30)
-    generate_config(str(tmp_path / "config.yaml"), "auto", overwrite=True)
+    generate_config(str(tmp_path / "config.yaml"), overwrite=True)
     return Project.at(tmp_path)
 
 
@@ -93,6 +94,26 @@ def test_a_damaged_cache_file_is_measured_again(project, monkeypatch):
     assert measured == [str(Path(project.folder) / KEY)]
 
 
+def test_two_threads_asking_at_once_measure_a_recording_once(project, monkeypatch):
+    import threading
+
+    measured = _measurements(monkeypatch)
+    recording = Path(project.folder) / KEY
+    probes = []
+    threads = [threading.Thread(target=lambda: probes.append(extraction.recording_probe(project, recording)))
+               for _ in range(2)]
+
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert measured == [str(recording)]
+    assert len(probes) == 2 and probes[0] == probes[1]
+    assert [p.name for p in extraction.probe_file(project, recording).parent.iterdir()] == \
+        [extraction.probe_file(project, recording).name]
+
+
 def test_a_recording_that_cannot_be_measured_is_left_out(project):
     (Path(project.folder) / "empty").mkdir()
     (Path(project.folder) / "empty" / "depth.avi").write_bytes(b"")
@@ -146,6 +167,27 @@ def test_setups_line_adds_that_the_setting_decides_when_it_disagrees():
     assert suggestion.line(True) == "A cable or implant shows in 2 of the 2 recordings."
     assert suggestion.line(False) == ("A cable or implant shows in 2 of the 2 recordings. Animals is set to No "
                                       "cable, so the recordings are extracted as that says.")
+
+
+@pytest.mark.parametrize("probes, who, them", [
+    (_rats(2), "The recordings show rats", "them"),
+    (_rats(1), "The recording shows a rat", "it"),
+    (_rats(1) + _mice(0.6, 0.6), "1 of the 3 recordings shows a rat", "it"),
+    (_rats(2) + _mice(0.6), "2 of the 3 recordings show rats", "them"),
+], ids=["rats", "one rat", "one rat of three", "two rats of three"])
+def test_setups_line_says_the_cabled_track_refuses_rats(probes, who, them):
+    suggestion = extraction.suggest_cable(probes)
+
+    assert suggestion.refuses(True) and not suggestion.refuses(False)
+    assert suggestion.line(True) == (
+        f"{who}, and the cable repair was trained on mice and can't be used on a rat's recording, so with Animals "
+        f"set to Cable or implant, extracting {them} stops with an error. Set Animals to No cable to extract {them} "
+        "without the cable repair.")
+    assert suggestion.line(False) == suggestion.message
+
+
+def test_mice_are_never_refused():
+    assert not extraction.suggest_cable(_mice(0.6, 0.0)).refuses(True)
 
 
 def test_the_line_from_the_cache_measures_nothing(project, monkeypatch):

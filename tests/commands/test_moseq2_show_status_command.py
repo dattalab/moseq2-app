@@ -155,10 +155,8 @@ def test_each_line_is_the_steps_gui_status(tmp_path, raw_sessions, in_folder):
 
     assert lines["Setup"] == "Kinect v2 (detected), cable or implant; 3 recordings included, 1 left out."
     setup = _open(project, in_folder, "setup")
-    assert {key: setup.saved[key] for key in ("camera_type", "tethered", "exclude")} == \
-        {"camera_type": "auto", "tethered": True, "exclude": [KEYS[3]]}
-    camera = next(field for field in setup.sections[0]["fields"] if field["key"] == "camera_type")
-    assert camera["hint"] == "Detected: Kinect v2, in all 4 recordings."
+    assert setup.saved == {"tethered": True, "exclude": [KEYS[3]]}
+    assert [item["meta"].split(",")[0] for item in setup.sections[0]["fields"][1]["items"]] == ["Kinect v2"] * 4
 
     assert lines["Extract"] == "1 extracted, 1 new, 1 to redo."
     extract = _open(project, in_folder, "extract")

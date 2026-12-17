@@ -18,7 +18,7 @@ there are now, each unchanged since, covering every recording the project
 lists, with the ``mouse_threshold`` set now and every file it wrote there, its
 exports included.
 
-The tests are in ``moseq2_app.roi.validation``: an outlier
+The tests are in ``moseq2_app.validation``: an outlier
 test across the recordings' mean scalars, and for each recording the share of
 its frames the camera dropped, with no mouse, where the mouse barely moves,
 where it measures very small and whose scalars could not be measured, each
@@ -50,8 +50,8 @@ every frame, the numbers the GUI's timeline draws.
 
 A clip (``write_clip``) shows a stretch of one recording's extraction in two
 panels side by side and in step: on the left each frame of its extraction movie
-(``results.mp4``) as extraction drew it, the whole arena with the cropped mouse
-small in its corner; on the right the cropped mouse the extraction saved
+(``results.mp4``) as extraction drew it, the arena coloured by height; on the
+right the cropped mouse the extraction saved
 (``results.h5``'s ``frames``), turned to face the same way in every frame,
 enlarged, in the movie's colours. That is what the steps after extraction use.
 It is H.264 in 4:2:0 with its index first and an even width and height, so a
@@ -147,7 +147,7 @@ FRAME_MEASURES: tuple[dict, ...] = (
 TYPICAL_TAILS = (5, 95)
 
 #: The reasons that are a share of a recording's frames, in the order they are given: the flag
-#: ``moseq2_app.roi.validation`` sets, and its sentence (W24).
+#: ``moseq2_app.validation`` sets, and its sentence (W24).
 _SHARES = (
     ("dropped_frames", "{}% of its frames are missing"),
     ("missing", "The mouse isn't found in {}% of its frames"),
@@ -225,7 +225,7 @@ def reasons(flags: Mapping, *, standing_out: str | None = None, higher: bool = T
             no_mouse: bool = False) -> list[str]:
     """Why a recording was flagged, as plain sentences in a fixed order (W24).
 
-    ``flags`` is its status from ``moseq2_app.roi.validation``: ``scalar_anomaly`` True when the outlier test
+    ``flags`` is its status from ``moseq2_app.validation``: ``scalar_anomaly`` True when the outlier test
     flagged it, and each share flag a share of its frames, or False. ``standing_out`` is the key of the measure
     (``MEASURES``) it stands out on most, above the others when ``higher``; ``no_mouse`` says its first frames
     hold no mouse.
@@ -342,7 +342,7 @@ def _check(project: Project, settings: Mapping | None) -> Diagnostics:
     from moseq2_extract.options import DiagnosticsOptions
     from moseq2_extract.util import mouse_threshold_filter
 
-    from moseq2_app.roi import validation
+    from moseq2_app import validation
 
     if settings:
         save_settings(project, DiagnosticsOptions, settings)

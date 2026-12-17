@@ -6,9 +6,8 @@ it finds:
 
 - the notebook's Extract step, as the notebook ships it, takes every
   recording type the pipeline reads, ``.mkv`` included;
-- Extraction diagnostics and the extraction preview find each recording's
-  extraction in its session folder in ``aggregate_results/``, however deep the
-  recording is;
+- Extraction diagnostics finds each recording's extraction in its session
+  folder in ``aggregate_results/``, however deep the recording is;
 - a session is named in the notebook's lists by its folder's name, or by its
   folder's path below the project when two session folders share a name
   (``GroupA/mouse1`` and ``GroupB/mouse1``);
@@ -28,8 +27,6 @@ from cells import code_cell
 from moseq2_common.project import Project
 from commands import split_command
 from moseq2_common.slurm import job_settings_file
-from moseq2_app.roi.sessions import extraction_movies
-from moseq2_app.roi.controller import InteractiveExtractionViewer
 from moseq2_common.yaml import read_yaml, write_config, write_yaml
 from moseq2_extract.project import generate_config
 from moseq2_extract.project import extract
@@ -39,7 +36,7 @@ from slurm_fakes import fake_slurm, submitted_lines  # noqa: F401 -- the fixture
 EXTRACT_NOTEBOOK = "MoSeq2-Pipeline.ipynb"
 
 #: The Extract step's cell, numbered as ``code_cell`` counts.
-EXTRACTION_CELL = 2
+EXTRACTION_CELL = 3
 
 #: A grouped project made from the fixture recordings: where each session
 #: folder sits below the project, and the recording copied into it. The two
@@ -57,18 +54,12 @@ def session_folder(root, where):
     return Path(root, "aggregate_results", where.replace("/", "_"))
 
 
-def empty_session(root, where, recording="depth.dat", extracted=False):
-    """A session folder at ``root/where`` holding an empty recording, and an empty extraction movie
-    and flipped movie in its session folder in ``aggregate_results/`` when ``extracted``."""
+def empty_session(root, where, recording="depth.dat"):
+    """A session folder at ``root/where`` holding an empty recording."""
     folder = Path(root, where)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / recording).touch()
     (folder / "metadata.json").write_text("{}")
-    if extracted:
-        outputs = session_folder(root, where)
-        outputs.mkdir(parents=True)
-        (outputs / "results.mp4").touch()
-        (outputs / "results_flipped.mp4").touch()
     return folder / recording
 
 
@@ -90,9 +81,9 @@ def set_config(root, extract=None, computing=None):
     write_config(data, str(root / "config.yaml"))
 
 
-def project_config(root, camera_type="k2", **extract):
+def project_config(root, **extract):
     """``generate_config``'s ``root/config.yaml``, with ``extract`` set in its extract section."""
-    generate_config(str(root / "config.yaml"), camera_type, overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     set_config(root, extract=extract)
     return root / "config.yaml"
 
@@ -103,7 +94,7 @@ def grouped(tmp_path, raw_sessions):
     root = tmp_path / "project"
     for where, source in GROUPED.items():
         shutil.copytree(Path(raw_sessions) / source, root / where)
-    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     return root
 
 
@@ -175,7 +166,7 @@ def test_the_notebooks_extraction_cell_extracts_an_mkv(tmp_path, chosen):
         empty_session(root, "GroupA/femto_0", recording="2024-05-01-10-31-07.mkv"),
         empty_session(root, "GroupB/kinect_0"),
     ))
-    project_config(root, camera_type="azure")
+    project_config(root)
 
     tree = ast.parse(code_cell(EXTRACT_NOTEBOOK, EXTRACTION_CELL))
     last = tree.body.pop()
@@ -195,55 +186,6 @@ def test_the_notebooks_extraction_cell_extracts_an_mkv(tmp_path, chosen):
 
 
 # ------------------------------------------------------------- extractions two levels down
-
-
-def test_extractions_two_levels_down_are_listed(tmp_path):
-    """Validation and preview list the movie in each recording's session folder, at any depth the
-    recordings are found at."""
-    root = tmp_path / "project"
-    for where in ("GroupA/mouse1", "GroupB/mouse2", "solo"):
-        empty_session(root, where, extracted=True)
-    empty_session(root, "GroupB/not_yet_extracted")
-
-    extracted = extraction_movies(str(root))
-    flipped = extraction_movies(str(root), flipped=True)
-
-    assert extracted == {
-        name: str(session_folder(root, where) / "results.mp4")
-        for name, where in (("mouse1", "GroupA/mouse1"), ("mouse2", "GroupB/mouse2"), ("solo", "solo"))
-    }
-    assert flipped == {
-        name: str(session_folder(root, where) / "results_flipped.mp4")
-        for name, where in (("mouse1", "GroupA/mouse1"), ("mouse2", "GroupB/mouse2"), ("solo", "solo"))
-    }
-
-
-def test_an_extraction_whose_recording_was_removed_is_still_listed(tmp_path):
-    """A session moseq2-project.yaml lists keeps its extraction listed after its recording was moved
-    away, named by its session key."""
-    root = tmp_path / "project"
-    empty_session(root, "s0", extracted=True)
-    removed = empty_session(root, "s1", extracted=True)
-    write_yaml({"sessions": {"s1/depth.dat": {"recording": "s1/depth.dat", "folder": "aggregate_results/s1",
-                                              "uuid": "u1"}}}, str(root / "moseq2-project.yaml"))
-    removed.unlink()
-
-    assert extraction_movies(str(root)) == {
-        "s0": str(session_folder(root, "s0") / "results.mp4"),
-        "s1/depth.dat": str(session_folder(root, "s1") / "results.mp4"),
-    }
-
-
-def test_the_preview_offers_extractions_two_levels_down(tmp_path):
-    root = tmp_path / "project"
-    for where in ("GroupA/mouse1", "GroupB/mouse1", "solo"):
-        empty_session(root, where, extracted=True)
-
-    viewer = InteractiveExtractionViewer(str(root))
-
-    assert dict(viewer.sess_select.options) == {
-        where: str(session_folder(root, where) / "results.mp4") for where in ("GroupA/mouse1", "GroupB/mouse1", "solo")
-    }
 
 
 def test_diagnostics_compares_every_extraction_in_a_grouped_project(tmp_path, extracted):

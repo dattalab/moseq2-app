@@ -38,7 +38,7 @@ or cannot be read (``moseq2_common.records.check_inputs``).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from os.path import abspath, dirname, exists
+from os.path import abspath, exists
 from pathlib import Path
 from uuid import uuid4
 
@@ -50,7 +50,7 @@ from moseq2_common.report import Reporter, current, reporting
 from moseq2_common.yaml import write_config
 from moseq2_extract.options import CableOptions, ExtractOptions, ProjectOptions
 from moseq2_extract.recordings import outputs_in, standalone_outputs
-from moseq2_extract.setup import CAMERA_TYPE, computing_blocks, defaults, project_camera, stages
+from moseq2_extract.setup import computing_blocks, defaults, stages
 from moseq2_extract.util import convert_raw_to_avi_function
 
 __all__ = ["PROJECT_AGAIN", "RECORDING_ADVICE", "STANDALONE_AGAIN", "ExtractResult", "extract", "extraction_summary",
@@ -120,26 +120,17 @@ def _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, c
     return ExtractResult(h5_file=Path(h5))
 
 
-def generate_config(output_file: str, camera_type: str, *, overwrite: bool) -> Path:
+def generate_config(output_file: str, *, overwrite: bool) -> Path:
     """Write the config file ``output_file``: every setting at its default, by section.
 
-    ``camera_type`` is ``kinect`` (or ``k2``), ``azure``, or ``auto``, which
-    takes ``azure`` when every recording in ``output_file``'s folder is an
-    ``.mkv`` and ``kinect`` otherwise. The top level holds the camera,
-    ``tethered`` at its default and an empty ``exclude``. An existing file is
-    replaced only when ``overwrite`` is True; otherwise it is kept as it is. The
-    sections are ``moseq2_extract.setup``'s.
+    The top level holds ``tethered`` at its default and an empty ``exclude``. An
+    existing file is replaced only when ``overwrite`` is True; otherwise it is
+    kept as it is. The sections are ``moseq2_extract.setup``'s.
     """
     if exists(output_file) and not overwrite:
         return Path(output_file)
-    camera = {"k2": "kinect"}.get(camera_type, camera_type)
-    if camera == "auto":
-        camera = project_camera(dirname(abspath(output_file)))
-    if camera not in CAMERA_TYPE:
-        raise ValueError(f"generate-config takes the camera types auto, kinect (or k2) and azure, not "
-                         f"{camera_type!r}. Pass one of those as --camera-type.")
     project = defaults((ProjectOptions,))
-    data = {"camera_type": CAMERA_TYPE[camera], "tethered": CableOptions.tethered}
+    data = {"tethered": CableOptions.tethered}
     for section, classes in stages().items():
         data[section] = defaults(classes)
     data["computing"] = computing_blocks()

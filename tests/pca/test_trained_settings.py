@@ -70,7 +70,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
-    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     rng = np.random.default_rng(0)
     for key, folder, uuid, start in SESSIONS:
         path = root / "aggregate_results" / folder

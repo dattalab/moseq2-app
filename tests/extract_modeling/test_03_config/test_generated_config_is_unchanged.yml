@@ -8,7 +8,6 @@ analysis:
   spread: sem
   test: none
   transitions: row
-camera_type: auto
 computing:
   apply-model:
     cluster_type: local

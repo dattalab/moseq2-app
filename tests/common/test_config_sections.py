@@ -1,6 +1,6 @@
 """``config.yaml`` has one section per stage, and each step reads only its own.
 
-A 1.6 ``config.yaml`` holds ``camera_type`` at its top level and the settings
+A 1.6 ``config.yaml`` holds the project settings at its top level and the settings
 of each stage in a section of their own: ``extract``, ``pca``, ``model`` and
 ``analysis``, and ``computing`` holds where each step runs, in a block of its
 own (``extract``, ``train-pca``, ``scores-and-changepoints``). A name that means
@@ -13,14 +13,13 @@ type between the command line and the notebook.
 A key in a section that no step of that stage declares is ignored, and the step
 prints one message naming every such key with the declared name closest to it,
 then runs. A one-run switch (``skip_completed``, ``threads``) in a section, a
-project setting (``camera_type``, ``tethered``) inside a section and a setting
+project setting (``tethered``) inside a section and a setting
 at the top level outside the sections are ignored the same way, each with a message saying where the line
 belongs. A ``config.yaml`` without sections was written by
 1.5.0 or earlier and stops with the message that says how to finish that project.
 
-``generate_config`` writes the sections and, for an Azure Kinect or Orbbec Femto
-project (``--camera-type azure``, or every recording an ``.mkv``), that camera's
-preset values in them. The job settings file a fit writes names the project it
+``generate_config`` writes the sections, the same whatever the camera. The job
+settings file a fit writes names the project it
 belongs to, so the fit run from it finds the project and not the ``models/``
 folder the file sits in.
 """
@@ -39,8 +38,8 @@ from moseq2_common.yaml import read_yaml, write_yaml
 
 
 def sectioned(path: Path, **sections) -> Path:
-    """A 1.6 config.yaml at ``path`` holding ``sections`` (and ``camera_type: auto``)."""
-    data = {"camera_type": "auto"}
+    """A 1.6 config.yaml at ``path`` holding ``sections`` (and ``tethered: false``)."""
+    data = {"tethered": False}
     data.update(sections)
     write_yaml(data, str(path))
     return path
@@ -205,7 +204,7 @@ def test_a_project_setting_inside_a_section_is_ignored(tmp_path, capsys):
 def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
     """A setting at the top level beside the sections is named and ignored, and the step runs."""
     config = tmp_path / "config.yaml"
-    write_yaml({"camera_type": "auto", "pca": {"rank": 30}, "chunk_size": 250}, str(config))
+    write_yaml({"tethered": False, "pca": {"rank": 30}, "chunk_size": 250}, str(config))
 
     result = run_pca("train-pca", tmp_path)
 
@@ -218,8 +217,8 @@ def test_a_setting_outside_the_sections_is_ignored(tmp_path, pca_steps):
 
 
 def test_command_line_pca_on_an_mkv_project_trains_with_the_defaults(tmp_path, pca_steps, monkeypatch):
-    """``moseq2 setup`` in a folder of .mkv recordings writes the Azure preset, which holds no PCA setting: PCA
-    trains on the extracted frames as they are whatever the camera, so train-pca reads PCA's defaults. The
+    """``moseq2 setup`` in a folder of .mkv recordings writes the same settings as any other folder: PCA trains
+    on the extracted frames as they are whatever the camera, so train-pca reads PCA's defaults. The
     recordings are empty stand-ins that are never extracted, so Extract is out of date and train-pca is told to go
     ahead."""
     from moseq2_app.cli import cli as moseq2

@@ -21,7 +21,7 @@ from moseq2_app.cli import cli as moseq2_cli
 from moseq2_pca.pca.util import apply_pca_dask, get_timestamps
 from moseq2_pca.util import frame_rate_from_timestamps
 
-from azure_arena import write_azure_arena_mkv
+from extract_projects import walking_recording
 
 N = 300
 SECONDS = np.arange(N) / 30
@@ -75,15 +75,14 @@ def test_an_unknown_unit_stops_with_the_file_and_the_unit(tmp_path):
 
 @pytest.fixture(scope="module")
 def azure_extraction(tmp_path_factory):
-    session_dir = tmp_path_factory.mktemp("azure")
-    write_azure_arena_mkv(session_dir / "depth.mkv")
-    (session_dir / "metadata.json").write_text("{}")
+    """An Azure ``.mkv`` carrying its calibration and its own frame times, extracted (``walking_recording``)."""
+    mkv = walking_recording(tmp_path_factory.mktemp("azure") / "session", "mkv", 60)
     result = CliRunner().invoke(
         moseq2_cli,
-        ["standalone", "extract", str(session_dir / "depth.mkv"), "--camera-type", "azure", "--output-dir", "proc"],
+        ["standalone", "extract", str(mkv), "--output-dir", "proc"],
     )
     assert result.exit_code == 0, result.output + repr(result.exception)
-    return session_dir / "proc" / "results.h5"
+    return mkv.parent / "proc" / "results.h5"
 
 
 def test_an_azure_extraction_reaches_pca_at_30_fps(azure_extraction):

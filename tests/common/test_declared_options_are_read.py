@@ -2,7 +2,7 @@
 
 The options classes are the only list of a step's settings, and the code that
 uses them reads a dict or an options object by name. An option no code reads
-is invisible: it is in ``--help``, ``config.yaml`` and the arena tool's saved
+is invisible: it is in ``--help``, ``config.yaml`` and the step GUIs' saved
 settings, and changing it changes nothing. 1.5.0 declared seven, among them
 ``--tracking-model-mask-threshold``, whose -16 never reached extraction
 (``extract_chunk`` used its own ``mask_threshold`` of -20), and ``apply-pca

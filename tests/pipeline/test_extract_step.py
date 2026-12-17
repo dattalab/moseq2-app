@@ -9,6 +9,8 @@ long a cluster job asks for these recordings. A problem is a panel saying what
 happened and the fix, or, for a bug, that something unexpected went wrong with
 the traceback folded away. Stop ends a local run at the next frame, leaving what
 was extracted before as it was, and nothing a run prints reaches the cell.
+"This project" shows the output crop and the animals' size class the cached
+startup probes decide, as facts.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import pytest
 from moseq2_common.computing import available_cores
 from moseq2_common.project import step_lock
 from moseq2_common.yaml import read_yaml, write_config
-from extract_projects import small_project
+from extract_projects import cache_probe, small_project
 
 TWO = ("saline_example_0", "saline_example_1")
 
@@ -289,3 +291,39 @@ def test_the_gui_help_names_no_command_line_values(tmp_path, raw_sessions, in_fo
     for key, text in helps.items():
         for value in ("(local)", "(slurm)", "16GB", "4:00:00", "auto"):
             assert value not in text, (key, text)
+
+
+def _facts(widget):
+    return {fact["label"]: fact["value"] for fact in widget.facts}
+
+
+def test_this_project_shows_the_crop_and_the_animals_as_facts(tmp_path, raw_sessions, in_folder):
+    project = small_project(tmp_path / "project", raw_sessions, TWO)
+
+    widget = _open(project, in_folder)
+    assert _facts(widget) == {"Crop": "Measured when extraction starts, or when Setup opens.",
+                              "Animals": "Measured when extraction starts, or when Setup opens."}
+    assert all(fact["help"] for fact in widget.facts)
+    assert not any(field["key"] in ("crop_size", "max_height", "use_tracking_model")
+                   for section in widget.sections for field in section["fields"])
+
+    cache_probe(project, f"{TWO[0]}/depth.avi", pixel_size_mm=1.25, crop_size_px=80)
+    widget.refresh()
+    so_far = " (1 of 2 recordings measured so far)"
+    assert _facts(widget) == {"Crop": f"80 by 80 pixels at 1.25 mm a pixel, 100 mm across{so_far}",
+                              "Animals": f"Mice, in the one recording{so_far}"}
+
+    cache_probe(project, f"{TWO[1]}/depth.avi", pixel_size_mm=2.5, crop_size_px=80, grid_scale=0.45)
+    widget.refresh()
+    assert _facts(widget) == {"Crop": "80 by 80 pixels at 2.50 mm a pixel, 200 mm across",
+                              "Animals": "Mice in 1 recording, rats in 1 recording"}
+
+
+def test_the_facts_name_one_size_class_over_every_recording():
+    from moseq2_app.notebook.extract import project_facts
+
+    facts = {"crop": {"pixel_size_mm": 1.0, "crop_size_px": 80}, "scales": {"mice": 4}, "measured": 4,
+             "recordings": 4}
+    assert project_facts(facts)[1]["value"] == "Mice, in all 4 recordings"
+    facts = {**facts, "scales": {"rats": 1, "mice": 3}}
+    assert project_facts(facts)[1]["value"] == "Mice in 3 recordings, rats in 1 recording"

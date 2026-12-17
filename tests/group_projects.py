@@ -36,7 +36,7 @@ def group_project(folder: Path, names=RECORDINGS, *, groups=None, exclude=()) ->
         (folder / name / "depth.avi").write_bytes(b"")
         (folder / name / "metadata.json").write_text("{}")
     project = Project.at(folder)
-    generate_config(str(project.config_file), "kinect", overwrite=True)
+    generate_config(str(project.config_file), overwrite=True)
     data = read_yaml(str(project.config_file))
     if groups is not None:
         data["groups"] = dict(groups)

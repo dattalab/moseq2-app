@@ -1,9 +1,10 @@
 moseq2\_app package
 =======================================
 
-Subpackages
------------
+Modules
+-------
 
-.. toctree::
-   moseq2_app.flip
-   moseq2_app.roi
+.. automodule:: moseq2_app.validation
+   :members:
+   :undoc-members:
+   :show-inheritance:
