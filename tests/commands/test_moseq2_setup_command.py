@@ -5,7 +5,8 @@
 installation checks, the recordings found, and what the recordings show about
 cables with whether ``--cable/--no-cable`` agrees: the first time it sees a
 recording it measures the animal in it and caches that in the project
-(``moseq2_extract.project.measure_probes``). ``--exclude KEY`` leaves a
+(``moseq2_extract.project.measure_probes``); Cable or implant over rat-sized
+recordings is a warning, since extracting them stops. ``--exclude KEY`` leaves a
 recording out and ``--include KEY`` takes it back, each named by its session
 key; a key that is no recording of the project stops before anything is
 written. ``moseq2 standalone generate-config`` writes the one file named and
@@ -57,7 +58,8 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
 
     assert result.exit_code == 0, result.output
     data = read_yaml(str(folder / "config.yaml"))
-    assert (data["camera_type"], data["tethered"], data["exclude"]) == ("auto", False, [])
+    assert (data["tethered"], data["exclude"]) == (False, [])
+    assert "camera_type" not in data
     assert {"extract", "pca", "computing"} <= set(data)
     lines = result.stderr.splitlines()
     assert f"Started a project in {folder}; its settings are in config.yaml." in lines
@@ -70,14 +72,32 @@ def test_moseq2_setup_writes_config_yaml_and_prints_the_checks(tmp_path, raw_ses
     assert sorted(p.name for p in folder.iterdir()) == [".moseq2", "config.yaml", *TWO], "nothing downloaded"
     assert len(list((folder / ".moseq2" / "probes").glob("*.yaml"))) == 2
 
-    again = _run(["setup", "--cable", "--camera-type", "kinect"], folder)
+    again = _run(["setup", "--cable"], folder)
     assert again.exit_code == 0, again.output
     data = read_yaml(str(folder / "config.yaml"))
-    assert (data["camera_type"], data["tethered"]) == ("kinect", True)
+    assert data["tethered"] is True
     lines = again.stderr.splitlines()
-    assert f"Saved camera_type and tethered in {folder / 'config.yaml'}." in lines
+    assert f"Saved tethered in {folder / 'config.yaml'}." in lines
     assert not any("measuring the animal" in line for line in lines), "the probes are cached"
     assert f"{NO_CABLE} Animals is set to Cable or implant, so the recordings are extracted as that says." in lines
+
+
+def test_cable_or_implant_with_rats_is_a_warning(tmp_path, raw_sessions):
+    """The cabled track refuses a rat-sized recording when it extracts it; ``moseq2 setup --cable`` says so
+    first."""
+    from extract_projects import cache_probe
+    from moseq2_common.project import Project
+
+    folder = _recordings(tmp_path / "project", raw_sessions)
+    for key in KEYS:
+        cache_probe(Project.at(folder), key, grid_scale=0.45, cable_score=0.9)
+
+    result = _run(["setup", "--cable"], folder)
+
+    assert result.exit_code == 0, result.output
+    assert ("Warning: Animals: The recordings show rats, and the cable repair was trained on mice and can't be used "
+            "on a rat's recording, so with Animals set to Cable or implant, extracting them stops with an error. Set "
+            "Animals to No cable to extract them without the cable repair.") in result.stderr.splitlines()
 
 
 #: One command of each module of ``moseq2_app.commands``, as typed.
@@ -136,11 +156,24 @@ def test_standalone_generate_config_writes_only_the_given_file(tmp_path, raw_ses
     trap = trap_project(folder)
     before = listing(folder)
 
-    result = _run(["standalone", "generate-config", "settings.yaml", "--camera-type", "azure"], folder)
+    result = _run(["standalone", "generate-config", "settings.yaml"], folder)
 
     assert result.exit_code == 0, result.output
     assert trap.unchanged()
     assert listing(folder) - before == {folder / "settings.yaml"}
     data = read_yaml(str(folder / "settings.yaml"))
-    assert (data["camera_type"], data["tethered"], data["exclude"]) == ("azure", False, [])
+    assert (data["tethered"], data["exclude"]) == (False, [])
+    assert "camera_type" not in data
     assert data["extract"]["frame_trim"] == [0, 0]
+
+
+@pytest.mark.parametrize("args", [["setup", "--camera-type", "azure"],
+                                  ["standalone", "generate-config", "settings.yaml", "--camera-type", "azure"]],
+                         ids=["setup", "generate-config"])
+def test_there_is_no_camera_option(tmp_path, args):
+    """Extraction reads each recording's lens from the recording, so neither command takes a camera."""
+    result = _run(args, tmp_path)
+
+    assert result.exit_code == 2
+    assert "No such option '--camera-type'" in result.output
+    assert list(tmp_path.iterdir()) == []

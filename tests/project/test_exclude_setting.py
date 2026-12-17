@@ -51,7 +51,7 @@ def write_session(path, uuid, key, start, frames=20):
 def make_project(root, exclude=None):
     """A project of the three sessions, extracted and listed, with ``exclude`` in its config.yaml."""
     root.mkdir(parents=True)
-    config = {"camera_type": "auto", "extract": {}, "pca": {}, "model": {}, "analysis": {}}
+    config = {"tethered": False, "extract": {}, "pca": {}, "model": {}, "analysis": {}}
     if exclude is not None:
         config["exclude"] = list(exclude)
     write_yaml(config, str(root / "config.yaml"))

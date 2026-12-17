@@ -52,7 +52,7 @@ def root(tmp_path):
 
     root = tmp_path / "project"
     root.mkdir()
-    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     (root / "_pca").mkdir()
     for name in OUTPUTS:
         (root / "_pca" / name).write_bytes(EARLIER)

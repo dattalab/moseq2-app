@@ -40,7 +40,7 @@ def test_each_step_reads_its_own_computing_block(tmp_path):
 def test_a_generated_config_holds_a_computing_block_per_installed_step(tmp_path):
     from moseq2_extract.steps import generate_config
 
-    config = generate_config(str(tmp_path / "config.yaml"), "auto", overwrite=True)
+    config = generate_config(str(tmp_path / "config.yaml"), overwrite=True)
     data = read_yaml(str(config))
 
     assert data["computing"]["extract"] == {"cluster_type": "local", "cores": None, "partition": "short",
@@ -60,7 +60,7 @@ def test_saved_computing_settings_land_in_their_block(tmp_path):
     from moseq2_extract.options import ExtractComputing, ExtractOptions
 
     project = Project.at(tmp_path)
-    write_config({"camera_type": "auto", "extract": {"frame_trim": [0, 0]}, "exclude": []}, str(project.config_file))
+    write_config({"tethered": False, "extract": {"frame_trim": [0, 0]}, "exclude": []}, str(project.config_file))
 
     save_settings(project, ExtractComputing, {"cluster_type": "slurm", "memory": "24GB"})
     save_settings(project, ExtractOptions, {"frame_trim": (100, 100), "tethered": True})
@@ -69,7 +69,6 @@ def test_saved_computing_settings_land_in_their_block(tmp_path):
     assert data["computing"] == {"extract": {"cluster_type": "slurm", "memory": "24GB"}}
     assert data["extract"] == {"frame_trim": [100, 100]}
     assert data["tethered"] is True
-    assert data["camera_type"] == "auto"
     assert data["exclude"] == []
 
 

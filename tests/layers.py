@@ -62,7 +62,7 @@ def trap_project(folder: Path, *, extract: Mapping = TRAP_EXTRACT, sessions: Map
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     trap = Trap(folder=folder, written={})
-    write_yaml({"camera_type": "kinect", "extract": dict(extract), "pca": dict(TRAP_PCA),
+    write_yaml({"tethered": False, "extract": dict(extract), "pca": dict(TRAP_PCA),
                 "exclude": list(exclude)}, str(trap.config_file))
     write_yaml({
         "sessions": {str(key): {"recording": str(key), "folder": str(where), "uuid": TRAP_UUID}

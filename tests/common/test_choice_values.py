@@ -104,8 +104,7 @@ def test_fit_models_times_are_saved_in_hours(sent, saved):
 def test_text_that_is_not_a_choice_is_kept_as_sent():
     """Only a choice control's value is matched: a text box's "12" (a partition's name) stays "12", and a
     choice text that names no number of hours stays as sent."""
-    from moseq2_extract.options import ExtractComputing, ProjectOptions
+    from moseq2_extract.options import ExtractComputing
 
     assert from_gui(ExtractComputing, {"partition": "12", "wall_time": "soon"}) == \
         {"partition": "12", "wall_time": "soon"}
-    assert from_gui(ProjectOptions, {"camera_type": "realsense"}) == {"camera_type": "realsense"}

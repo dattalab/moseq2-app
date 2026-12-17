@@ -23,13 +23,6 @@ import pytest
 
 from chain_settings import MODEL_SETTINGS
 from fixtures import fetch_analysis_bundle, fetch_raw_sessions
-from widgets import capture_display
-
-
-@pytest.fixture
-def displayed(monkeypatch):
-    """Capture whatever moseq2-app hands to ``display()`` during this test."""
-    return capture_display(monkeypatch)
 
 
 @pytest.fixture(scope="session")
@@ -451,10 +444,22 @@ def model(model_settings):
     return model_settings / "models" / "model.p"
 
 
+@pytest.fixture(autouse=True)
+def _setup_measures_when_asked(request, monkeypatch):
+    """The Setup GUI measures each recording's startup probe in the background when it opens; a test opening it
+    keeps that from running behind the tests after it, unless marked ``setup_measures``."""
+    if request.node.get_closest_marker("setup_measures"):
+        return
+    from moseq2_app.notebook.setup import SetupWidget
+
+    monkeypatch.setattr(SetupWidget, "_measure", lambda self, missing, labels: None)
+
+
 @pytest.fixture(scope="session")
 def configured(project, started):
     """The Setup step: its GUI, opened in the project folder, saved as it opens, which writes the config file
-    every later step reads its parameters from."""
+    every later step reads its parameters from. The probes it measures behind the page are finished before the
+    chain goes on."""
     from moseq2_app.notebook import setup
 
     before = os.getcwd()
@@ -463,6 +468,7 @@ def configured(project, started):
         widget = setup()
         # the page's Save, as ipywidgets hands a message from the page to the widget
         widget._handle_custom_msg({"action": "save", "draft": dict(widget.saved)}, [])
+        widget.idle()
     finally:
         os.chdir(before)
     assert widget.problem == {}, widget.problem

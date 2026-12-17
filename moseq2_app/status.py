@@ -17,9 +17,9 @@ of its parts' own, which its GUI lists.
 
 Setup and Assign groups write settings, not outputs, and their GUIs show no
 status line of their own, so their status says what the GUI shows, in a line
-(W57): Setup the camera, whether the animals wear a cable and how many
-recordings are included and left out; Assign groups the groups and how many
-recordings each holds.
+(W57): Setup the cameras the recordings show, whether the animals wear a
+cable and how many recordings are included and left out; Assign groups the
+groups and how many recordings each holds.
 
 Nothing here computes a step's output or writes to the project.
 """
@@ -37,7 +37,7 @@ __all__ = ["STEPS", "analysis_status", "gui_labels", "project_status", "step_sta
 
 #: W57: Setup's line ("Kinect v2 (detected), no cable; 20 recordings included, none left out.").
 SETUP = "{camera}, {animals}; {included} included, {left_out} left out."
-#: Setup's camera when ``camera_type`` is ``auto``: the camera the recordings show, or none found (Claude's drafts).
+#: Setup's camera: the cameras the recordings show, or none found (Claude's drafts).
 DETECTED = "{cameras} (detected)"
 NOT_DETECTED = "camera detected from each recording"
 #: W57: Assign groups' line; with no recording included (Claude's draft).
@@ -63,14 +63,11 @@ def analysis_status(project: Project, *, label: Callable[[str], str] | None = No
 # ------------------------------------------------------------------------------- the steps that write settings
 
 
-def _camera(camera_type: str, cameras) -> tuple[str, list[str]]:
-    """Setup's camera as a person reads it: the one chosen, or with ``auto`` the cameras the recordings show; with
-    the list the line ends with when they show more than two (``moseq2_common.errors``)."""
+def _camera(cameras) -> tuple[str, list[str]]:
+    """Setup's camera as a person reads it: the cameras the recordings show; with the list the line ends with when
+    they show more than two (``moseq2_common.errors``)."""
     from moseq2_app.notebook.setup import CAMERA_NAMES as names
 
-    camera_type = {"k2": "kinect"}.get(camera_type, camera_type)
-    if camera_type != "auto":
-        return names.get(camera_type, camera_type), []
     found = [names.get(camera, camera) for camera in dict.fromkeys(c for c in cameras if c)]
     if not found:
         return NOT_DETECTED, []
@@ -86,8 +83,8 @@ def _animals(tethered: bool) -> str:
 
 
 def _setup_status(project: Project, label) -> StepStatus:
-    """Setup's line (W57): the camera, whether the animals wear a cable, and the recordings found included and left
-    out, as its GUI lists them (``moseq2_extract.project.recordings_info``)."""
+    """Setup's line (W57): the cameras the recordings show, whether the animals wear a cable, and the recordings
+    found included and left out, as its GUI lists them (``moseq2_extract.project.recordings_info``)."""
     from moseq2_common.options import read_settings
     from moseq2_common.project import read_exclude
     from moseq2_extract import project as extraction
@@ -99,7 +96,7 @@ def _setup_status(project: Project, label) -> StepStatus:
     recordings = extraction.recordings_info(project)
     excluded = set(read_exclude(project))
     left_out = sum(1 for info in recordings if info.key in excluded)
-    camera, cameras = _camera(opts.camera_type, [info.camera for info in recordings])
+    camera, cameras = _camera([info.camera for info in recordings])
     text = SETUP.format(camera=camera, animals=_animals(opts.tethered),
                         included=_plural(len(recordings) - left_out, "recording", "recordings"),
                         left_out=left_out or "none")

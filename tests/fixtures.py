@@ -125,9 +125,9 @@ def project_1_6_from_bundle(bundle, dest):
                     if Path(folder) == bundle else [])
 
     flat = read_yaml(str(dest / "config.yaml")) or {}
-    config = {"camera_type": flat.get("camera_type", "auto")}
+    config = {}
     for section, stage in (("extract", EXTRACT_STAGE), ("pca", PCA_STAGE), ("model", MODEL_STAGE)):
-        names = {name for cls in stage for name in setting_fields(cls)} - {"camera_type"}
+        names = {name for cls in stage for name in setting_fields(cls)}
         config[section] = {key: value for key, value in flat.items() if key in names}
     config["analysis"] = {}
 

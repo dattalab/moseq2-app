@@ -63,8 +63,8 @@ def called(monkeypatch, steps, project_steps):
         calls["set_up"].append({"folder": os.path.realpath(folder), "settings": settings})
         return project_steps.Project.at(folder)
 
-    def generate_config(output_file, camera_type, *, overwrite):
-        calls["generate_config"].append((output_file, camera_type))
+    def generate_config(output_file, *, overwrite):
+        calls["generate_config"].append(output_file)
         return output_file
 
     for name, function in (("extract", extract), ("generate_config", generate_config)):
@@ -118,7 +118,7 @@ def test_every_extract_command_calls_its_step(project, called, options):
     assert opts.num_frames == 20
     assert called["project_extract"] == [{"folder": os.path.realpath(root), "recordings": None, "settings": {}}]
     assert called["set_up"] == [{"folder": os.path.realpath(root), "settings": {"tethered": True}}]
-    assert called["generate_config"] == [(str(root / "new_config.yaml"), "auto")]
+    assert called["generate_config"] == [str(root / "new_config.yaml")]
 
 
 def test_the_notebook_functions_call_the_steps(project, called, options):

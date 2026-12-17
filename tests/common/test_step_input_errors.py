@@ -30,7 +30,7 @@ def empty_project(root):
     if (root / "config.yaml").exists():
         return root
     root.mkdir()
-    generate_config(str(root / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     write_yaml({"sessions": {}}, str(root / "moseq2-project.yaml"))
     return root
 

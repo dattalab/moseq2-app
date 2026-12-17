@@ -111,11 +111,11 @@ _KEY = "moseq2_option"
 SECTIONS = ("extract", "pca", "model", "analysis", "computing")
 
 #: The keys config.yaml holds at its top level, outside the sections; ``job`` is a job settings file's.
-TOP_LEVEL_KEYS = ("camera_type", "tethered", "groups", "exclude", "job")
+TOP_LEVEL_KEYS = ("tethered", "groups", "exclude", "job")
 
 #: The project's settings a stage class may declare: config.yaml holds them at its top level, Setup sets them,
 #: and every class that declares one reads it from there.
-PROJECT_KEYS = ("camera_type", "tethered")
+PROJECT_KEYS = ("tethered",)
 
 O = TypeVar("O", bound="Options")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -500,8 +500,8 @@ def _ignored_settings(config_file, section: str, settings: Mapping,
 def _stray_message(config_file, stray: list[str]) -> str:
     ticked = [f"`{key}`" for key in stray]
     return with_list(f"{config_file} has settings at its top level, outside the sections, that no step reads, so "
-                     f"they are ignored: {in_sentence(ticked)}. The top level holds only camera_type, tethered, "
-                     "groups and exclude; move each of those lines into the section of its stage (extract, pca, "
+                     f"they are ignored: {in_sentence(ticked)}. The top level holds only tethered, groups and "
+                     "exclude; move each of those lines into the section of its stage (extract, pca, "
                      "model or analysis), or delete it, to silence this message.", ticked)
 
 

@@ -118,7 +118,7 @@ def new_project(empty):
     """A project with its config.yaml and nothing else, as the working folder."""
     from moseq2_extract.project import generate_config
 
-    generate_config(str(empty / "config.yaml"), "k2", overwrite=True)
+    generate_config(str(empty / "config.yaml"), overwrite=True)
     return empty
 
 

@@ -7,15 +7,14 @@ GUI and the settings docs are all made from these. The paths a step works on
 (the recordings, ``--output-dir``, ``--output-file``) and ``--config-file`` are
 not settings: they are the steps' arguments.
 
-- ``CameraOptions``: the camera, ``camera_type``, read from ``config.yaml``'s top
-  level. Extraction reads each recording's lens from the recording itself
-  (``moseq2_extract.depth.intrinsics``); Setup shows the camera.
 - ``CableOptions``: whether the animals wear a cable or an implant,
   ``tethered``, read from ``config.yaml``'s top level by every class that
   inherits it. It picks the extraction's track (``moseq2_extract.depth.run``).
 - ``ProjectOptions``: the project's own settings, at ``config.yaml``'s top level
-  (``SECTION`` ``""``): the camera, ``tethered``, and which recordings every
-  step after extraction leaves out (``exclude``).
+  (``SECTION`` ``""``): ``tethered``, and which recordings every step after
+  extraction leaves out (``exclude``). There is no camera setting: extraction
+  reads each recording's lens from the recording itself
+  (``moseq2_extract.depth.intrinsics``).
 - ``ExtractOptions``: the extraction: ``tethered``, the frames it covers
   (``frame_trim``, ``num_frames``) and what happens to a ``.dat`` recording
   afterwards. Everything else extraction needs (the animal's size, the output
@@ -47,27 +46,8 @@ from moseq2_common.computing import ComputingOptions
 from moseq2_common.options import Control, Options, option
 from moseq2_extract.recordings import DEFAULT_MAX_DEPTH, RECORDING_EXTENSIONS
 
-#: The cameras Setup offers, and what each is called.
-CAMERAS = (("auto", "Detect automatically"), ("kinect", "Kinect v2"), ("azure", "Azure Kinect or Orbbec Femto"))
-
 #: Whether the animals wear a cable, as Setup offers it (Claude's draft labels, for John).
 CABLES = ((False, "No cable"), (True, "Cable or implant"))
-
-
-@dataclass(frozen=True, kw_only=True)
-class CameraOptions(Options):
-    """The camera the recordings were made with, at ``config.yaml``'s top level."""
-
-    SECTION = ""
-
-    camera_type: str = option(
-        "auto", "--camera-type", type=click.Choice(["auto", "kinect", "azure", "realsense"]),
-        help="The camera the recordings were made with: kinect (a Kinect v2), azure (an Azure Kinect or Orbbec "
-             "Femto), realsense, or auto to tell it from each recording. Extraction reads each recording's lens "
-             "from the recording itself: an .mkv's calibration, or the camera its frame size belongs to.",
-        control=Control("choice", "Camera", choices=CAMERAS, link="Supported cameras and recording formats",
-                        help="The depth camera your recordings were made with."),
-    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -88,7 +68,7 @@ class CableOptions(Options):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProjectOptions(CameraOptions, CableOptions):
+class ProjectOptions(CableOptions):
     """The project's own settings, at ``config.yaml``'s top level."""
 
     SECTION = ""

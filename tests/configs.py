@@ -1,7 +1,8 @@
 """Writing a project's files by hand, for tests that set up a few settings or sessions.
 
-A 1.6 ``config.yaml`` holds ``camera_type`` at its top level, and every other
-setting in the section of its stage. These helpers take the settings of one
+A ``config.yaml`` holds the project's own settings (``tethered``, ``groups``,
+``exclude``) at its top level, and every other setting in the section of its
+stage. These helpers take the settings of one
 section as a flat dict, the way the tests list them. ``edit_config`` edits a
 section of an existing file in place, as a person edits the file by hand.
 ``write_bookkeeping`` writes a ``moseq2-project.yaml`` listing given session
@@ -16,7 +17,7 @@ from typing import Iterator
 from moseq2_common.yaml import read_yaml, write_yaml
 
 #: The keys config.yaml keeps at its top level (``moseq2_common.options.TOP_LEVEL_KEYS``).
-TOP_LEVEL = ("camera_type", "groups", "exclude", "job")
+TOP_LEVEL = ("tethered", "groups", "exclude", "job")
 
 
 def sectioned(flat: dict, section: str = "extract") -> dict:

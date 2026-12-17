@@ -48,9 +48,9 @@ def call_extract(project, recording, opts, output_dir=None):
     return project_steps.extract_recording(project, recording, opts, output_dir=output_dir)
 
 
-def call_generate_config(output_file, camera_type):
+def call_generate_config(output_file):
     """``generate_config`` writing a project's config file, through the project layer."""
-    return project_steps.generate_config(output_file, camera_type, overwrite=True)
+    return project_steps.generate_config(output_file, overwrite=True)
 
 
 def copy_session(folder: Path, name: str = SESSION, source: str = SESSION) -> Path:
@@ -64,11 +64,11 @@ def copy_session(folder: Path, name: str = SESSION, source: str = SESSION) -> Pa
 
 @pytest.fixture
 def project(tmp_path):
-    """A project holding one fixture recording, a Kinect config.yaml, and a moseq2-project.yaml listing nothing
+    """A project holding one fixture recording, a config.yaml, and a moseq2-project.yaml listing nothing
     yet."""
     folder = tmp_path / "proj"
     copy_session(folder)
-    project_steps.generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
+    project_steps.generate_config(str(folder / "config.yaml"), overwrite=True)
     write_yaml({"sessions": {}, "pca": {}, "models": {"fitted": [], "current": None, "analysis": {}},
                 "applied_models": []}, str(folder / "moseq2-project.yaml"))
     return Project.at(folder)
@@ -202,7 +202,7 @@ def test_extraction_lists_each_session_with_the_uuid_its_extraction_holds(tmp_pa
     one extracted already keeps the uuid its ``results.h5`` holds, and one not yet extracted gets a new uuid."""
     folder = tmp_path / "proj"
     folder.mkdir()
-    project_steps.generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
+    project_steps.generate_config(str(folder / "config.yaml"), overwrite=True)
     project = Project.at(folder)
     fake_extraction(project, "session_a", "uuid-a")
     fake_extraction(project, "session_b", "uuid-b")
@@ -240,8 +240,8 @@ def test_generate_config_stops_on_a_1_5_project(tmp_path):
     before = {path: path.read_bytes() for path in folder.iterdir()}
 
     with pytest.raises(OldProjectError):
-        call_generate_config(str(folder / "config.yaml"), "auto")
+        call_generate_config(str(folder / "config.yaml"))
     with pytest.raises(OldProjectError):
-        call_generate_config(str(folder / "new.yaml"), "kinect")
+        call_generate_config(str(folder / "new.yaml"))
 
     assert {path: path.read_bytes() for path in folder.iterdir()} == before

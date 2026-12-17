@@ -74,7 +74,7 @@ def projects(tmp_path_factory, raw_sessions):
         root.mkdir()
         for name in RECORDINGS:
             shutil.copytree(Path(raw_sessions) / name, root / name)
-        generate_config(str(root / "config.yaml"), "k2", overwrite=True)
+        generate_config(str(root / "config.yaml"), overwrite=True)
         config = read_yaml(str(root / "config.yaml"))
         config["extract"]["num_frames"] = 120
         config["pca"].update({"dask_cache_path": str(root / "dask_cache")})

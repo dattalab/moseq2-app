@@ -64,7 +64,7 @@ def project(tmp_path):
     (root / SESSION).parent.mkdir(parents=True)
     (root / SESSION).write_bytes(b"\0")
     write_yaml({
-        "camera_type": "auto",
+        "tethered": False,
         "extract": {},
         "pca": {"chunk_size": PCA_CHUNK_SIZE},
         "model": {"num_iter": MODEL_NUM_ITER, "var_name": MODEL_VAR_NAME},

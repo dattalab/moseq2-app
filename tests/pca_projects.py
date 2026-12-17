@@ -146,7 +146,7 @@ def pca_project(folder: Path, sessions: Sequence[tuple] = SESSIONS, *, exclude: 
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    generate_config(str(folder / "config.yaml"), "kinect", overwrite=True)
+    generate_config(str(folder / "config.yaml"), overwrite=True)
     project = Project.at(folder)
     for step in STEPS:
         set_computing(project, step, cores=1)

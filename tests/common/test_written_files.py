@@ -63,12 +63,11 @@ def assert_written_as_a_config(path, tmp_path):
         assert f"\n{section}:\n  " in text, section
 
 
-@pytest.mark.parametrize("camera_type", ["k2", "azure"])
-def test_generated_config_is_written_one_setting_per_line(tmp_path, camera_type):
+def test_generated_config_is_written_one_setting_per_line(tmp_path):
     from moseq2_extract.project import generate_config
 
     config = tmp_path / "config.yaml"
-    generate_config(str(config), camera_type, overwrite=True)
+    generate_config(str(config), overwrite=True)
     assert_written_as_a_config(config, tmp_path)
 
 

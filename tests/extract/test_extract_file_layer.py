@@ -31,9 +31,9 @@ SESSION = "saline_example_0"
 EXTRACT_PACKAGE = Path(steps.__file__).parent
 
 
-def call_generate_config(output_file, camera_type):
+def call_generate_config(output_file):
     """``generate_config`` writing ``output_file``, through the file layer."""
-    return steps.generate_config(output_file, camera_type, overwrite=True)
+    return steps.generate_config(output_file, overwrite=True)
 
 
 def copy_recording(raw_sessions, folder: Path) -> Path:
@@ -49,7 +49,7 @@ def kinect_options(folder: Path, cls):
     """``cls`` resolved from a Kinect ``config.yaml`` written in ``folder``, which is no project of the test's."""
     folder.mkdir(parents=True)
     config = folder / "config.yaml"
-    steps.generate_config(str(config), "kinect", overwrite=True)
+    steps.generate_config(str(config), overwrite=True)
     return cls.resolve(config=read_settings(config, cls, stage_classes=EXTRACT_STAGE))
 
 
@@ -96,7 +96,7 @@ def test_generate_config_writes_only_the_given_file(tmp_path):
                str(tmp_path / "config.yaml"))
     before = {path: path.read_bytes() for path in tmp_path.iterdir()}
 
-    written = call_generate_config(str(tmp_path / "new.yaml"), "kinect")
+    written = call_generate_config(str(tmp_path / "new.yaml"))
 
     assert Path(written) == tmp_path / "new.yaml"
     assert set(tmp_path.iterdir()) == {*before, tmp_path / "new.yaml"}

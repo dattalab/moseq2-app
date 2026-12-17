@@ -136,7 +136,7 @@ def build_fake_project(root, recordings=RECORDINGS, extension=".avi"):
         session.mkdir(parents=True)
         (session / f"depth{extension}").touch()
         (session / "metadata.json").write_text("{}")
-    generate_config(str(root / "config.yaml"), "auto", overwrite=True)
+    generate_config(str(root / "config.yaml"), overwrite=True)
     return root
 
 

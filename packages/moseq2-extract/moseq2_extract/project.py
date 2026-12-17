@@ -66,9 +66,9 @@ and whether the project's ``tethered`` agrees.
 
 ``set_up(folder)`` is the Setup step, which ``moseq2 setup`` and the notebook's
 Setup step call: it writes the folder's ``config.yaml`` when there is none,
-making the folder a project, and saves the project's own settings (the camera,
-``tethered`` and the recordings left out). ``recordings_info`` lists every
-recording with its camera and length, as Setup shows them.
+making the folder a project, and saves the project's own settings (``tethered``
+and the recordings left out). ``recordings_info`` lists every recording with the
+camera it shows and its length, as Setup shows them.
 
 ``generate_config`` takes the project's config file rather than a ``Project``,
 since writing it is what makes a folder a project and it may have any name. It
@@ -86,6 +86,7 @@ import math
 import os
 import shlex
 import statistics
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
@@ -121,7 +122,6 @@ from moseq2_extract.options import (
     RecordingsOptions,
 )
 from moseq2_extract.recordings import find_recordings, project_keys, session_outputs
-from moseq2_extract.setup import CAMERA_TYPE, project_camera
 from moseq2_extract.steps import extraction_summary, failure_lines
 from moseq2_extract.util import filter_warnings
 
@@ -129,7 +129,7 @@ __all__ = ["CABLE_HIGH", "CABLE_THRESHOLD", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "
            "STALLED_AFTER", "SUBMITTED_FILE", "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun",
            "PlannedRecording", "RecordingInfo", "RecordingRun", "cable_line", "cable_suggestion", "cached_probe",
            "cluster_runs", "extract", "extract_recording", "follow", "generate_config", "included_recordings", "job_hours",
-           "measure_probes", "plan", "probe_file", "project_camera", "project_crop", "recording_keys",
+           "measure_probes", "plan", "probe_file", "project_crop", "recording_keys",
            "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
 
 #: The CPU cores each extraction job on a cluster asks for; its reading and compressing threads follow.
@@ -190,22 +190,35 @@ def cached_probe(project: Project, recording: str | os.PathLike):
         return None
 
 
+#: One lock per probe file, so two GUIs measuring the same recording at once (Setup and the Extraction preview)
+#: measure it once: the second waits, then reads the first's cache.
+_PROBE_LOCKS: dict[str, threading.Lock] = {}
+_PROBE_LOCKS_GUARD = threading.Lock()
+
+
 def recording_probe(project: Project, recording: str | os.PathLike, *, threads: int = 2):
     """The startup probe of ``recording``: the one ``project`` cached, else measured now and cached
-    (``moseq2_extract.depth.run.measure_probe``), written through a temporary name renamed into place."""
+    (``moseq2_extract.depth.run.measure_probe``), written through a temporary name of its own renamed into place.
+    One thread at a time measures a recording; another asking meanwhile waits and reads the cache."""
     from moseq2_extract.depth.probe import write_probe
     from moseq2_extract.depth.run import measure_probe
 
     probe = cached_probe(project, recording)
     if probe is not None:
         return probe
-    probe = measure_probe(recording, threads=threads)
     path = probe_file(project, recording)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f".{path.name}.partial")
-    write_probe(probe, partial)
-    os.replace(partial, path)
-    return probe
+    with _PROBE_LOCKS_GUARD:
+        lock = _PROBE_LOCKS.setdefault(str(path), threading.Lock())
+    with lock:
+        probe = cached_probe(project, recording)
+        if probe is not None:
+            return probe
+        probe = measure_probe(recording, threads=threads)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f".{path.name}.{uuid4().hex}.partial")
+        write_probe(probe, partial)
+        os.replace(partial, path)
+        return probe
 
 
 def measure_probes(project: Project, *, recordings: Sequence[tuple[str, Path]] | None = None,
@@ -283,6 +296,12 @@ CABLE_MESSAGES = {
 }
 #: The line after it when the project's setting disagrees with the suggestion (Claude's draft, for John).
 CABLE_DISAGREES = "Animals is set to {setting}, so the recordings are extracted as that says."
+#: What Setup says in place of the message when Animals is Cable or implant and recordings show rats, which the
+#: cabled track refuses (``moseq2_extract.depth.cable.refiner.require_mouse_scale``; Claude's draft, for John).
+#: ``{who}`` says which recordings, ``{them}`` refers to them.
+CABLE_REFUSED = ("{who}, and the cable repair was trained on mice and can't be used on a rat's recording, so with "
+                 "Animals set to Cable or implant, extracting {them} stops with an error. Set Animals to No cable to "
+                 "extract {them} without the cable repair.")
 
 
 @dataclass(frozen=True)
@@ -308,8 +327,21 @@ class CableSuggestion:
         """Whether the project's ``tethered`` is the suggested one."""
         return bool(tethered) == self.tethered
 
+    def refuses(self, tethered: bool) -> bool:
+        """Whether extracting with ``tethered`` stops at some of the recordings: the cabled track and rat-sized
+        recordings."""
+        return bool(tethered) and self.n_rats > 0
+
     def line(self, tethered: bool) -> str:
-        """The message, with ``CABLE_DISAGREES`` after it when ``tethered`` is not the suggestion."""
+        """The message, with ``CABLE_DISAGREES`` after it when ``tethered`` is not the suggestion; ``CABLE_REFUSED``
+        in its place when the cabled track would refuse some of the recordings."""
+        if self.refuses(tethered):
+            if self.n_rats == self.n_recordings:
+                who = "The recording shows a rat" if self.n_rats == 1 else "The recordings show rats"
+            else:
+                who = (f"{self.n_rats} of the {self.n_recordings} recordings "
+                       f"{'shows a rat' if self.n_rats == 1 else 'show rats'}")
+            return CABLE_REFUSED.format(who=who, them="it" if self.n_rats == 1 else "them")
         if self.agrees(tethered):
             return self.message
         from moseq2_extract.options import CABLES
@@ -1412,8 +1444,7 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
     """Start or update the project in ``folder`` (the Setup step): write its ``config.yaml`` when it has none,
     then save ``settings``, ``ProjectOptions`` settings, at its top level.
 
-    A new ``config.yaml`` is written by ``generate_config`` for the camera ``settings`` names (``auto`` when it
-    names none, or one ``generate_config`` does not take). ``settings["exclude"]`` is the whole list of
+    A new ``config.yaml`` is written by ``generate_config``. ``settings["exclude"]`` is the whole list of
     recordings left out, by session key; one that is no recording of the project, unless it was left out
     already, stops the step before anything is written (``recording_keys``). A folder holding a 1.5.0 project
     stops with ``OldProjectError``. Nothing else is written, and nothing is measured.
@@ -1429,8 +1460,7 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
         keys = dict(zip(new, recording_keys(project, new)))
         settings["exclude"] = list(dict.fromkeys(keys.get(name, name) for name in named))
     if not Path(project.config_file).is_file():
-        camera = settings.get("camera_type", "auto")
-        generate_config(str(project.config_file), camera if camera in CAMERA_TYPE else "auto", overwrite=False)
+        generate_config(str(project.config_file), overwrite=False)
     save_settings(project, ProjectOptions, settings)
     return project
 
@@ -1438,10 +1468,10 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None) -> Pro
 # ------------------------------------------------------------------------------- the config file
 
 
-def generate_config(output_file: str, camera_type: str = "auto", *, overwrite: bool) -> Path:
+def generate_config(output_file: str, *, overwrite: bool) -> Path:
     """Write the project config file ``output_file`` (``moseq2_extract.steps.generate_config``).
 
     A folder holding a 1.5.0 project stops with ``OldProjectError`` before anything is written.
     """
     check_not_old(dirname(abspath(output_file)))
-    return steps.generate_config(output_file, camera_type, overwrite=overwrite)
+    return steps.generate_config(output_file, overwrite=overwrite)

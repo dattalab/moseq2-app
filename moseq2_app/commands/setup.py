@@ -3,12 +3,13 @@
 ``moseq2 setup`` is the Setup step in the working folder
 (``moseq2_extract.project.set_up``): it writes the folder's ``config.yaml`` when
 there is none, making it a project, and saves the project settings typed
-(``--camera-type``, ``--cable/--no-cable``; ``--exclude KEY`` leaves a recording
+(``--cable/--no-cable``; ``--exclude KEY`` leaves a recording
 out and ``--include KEY`` takes it back, each named by its path in the project).
 Then it prints the recordings found and how many are left out, what the
 recordings show about cables and whether the project's setting agrees
-(``moseq2_extract.project.cable_line``, which measures each recording's
-animal the first time), and the installation check (``moseq2_app.checks``), a
+(``moseq2_extract.project.cable_suggestion``, which measures each recording's
+animal the first time; a warning when Cable or implant would stop at
+rat-sized recordings), and the installation check (``moseq2_app.checks``), a
 problem as a warning. ``moseq2 standalone generate-config OUTPUT`` writes a
 settings file in ``config.yaml``'s shape at OUTPUT, reading no project.
 """
@@ -49,13 +50,13 @@ def check_lines(reporter, checks) -> None:
 
 
 #: The project settings ``moseq2 setup`` takes, in the order its "Saved" line names them.
-SETTINGS = ("camera_type", "tethered", "exclude")
+SETTINGS = ("tethered", "exclude")
 
 #: The line saying what the recordings show about cables (Claude's draft, for John).
 CABLE_LINE = "Animals: {line}"
 
 
-@click.command("setup", short_help="Start a project in this folder, or change its camera, animals or recordings.")
+@click.command("setup", short_help="Start a project in this folder, or change its animals or recordings.")
 @settings_flags(ProjectOptions, names=SETTINGS)
 @click.option("--include", "include", multiple=True, type=str,
               help="A recording left out to take back into every step, by its path in the project folder; give it "
@@ -63,7 +64,7 @@ CABLE_LINE = "Animals: {line}"
 @common_options
 @click.pass_context
 def setup(ctx, include, quiet, debug, **_):
-    """Start a MoSeq2 project in this folder, or change its camera, animals or which recordings it includes.
+    """Start a MoSeq2 project in this folder, or change its animals or which recordings it includes.
 
     Run it in the folder holding your recordings. Without a config.yaml there, it writes one, which makes the
     folder a project; the settings typed as options are saved to it. Then it says which recordings it found,
@@ -72,6 +73,7 @@ def setup(ctx, include, quiet, debug, **_):
     half a minute a recording.
     """
     from moseq2_app.checks import installation_checks
+    from moseq2_common.options import read_settings
     from moseq2_common.project import Project, read_exclude
     from moseq2_extract import project as extraction
 
@@ -99,9 +101,12 @@ def setup(ctx, include, quiet, debug, **_):
                                       f"{project.config_file}.", names))
         found = [info.key for info in extraction.recordings_info(project)]
         reporter.status(_left_out_line(len(found), [key for key in read_exclude(project) if key in found]))
-        line = extraction.cable_line(project, reporter=reporter)
-        if line is not None:
-            reporter.status(CABLE_LINE.format(line=line))
+        suggestion = extraction.cable_suggestion(project, reporter=reporter)
+        if suggestion is not None:
+            tethered = ProjectOptions.resolve(read_settings(project.config_file, ProjectOptions,
+                                                            stage_classes=())).tethered
+            say = reporter.warning if suggestion.refuses(tethered) else reporter.status
+            say(CABLE_LINE.format(line=suggestion.line(tethered)))
         check_lines(reporter, installation_checks())
 
     run_step(work, quiet=quiet, debug=debug)
@@ -112,13 +117,8 @@ def setup(ctx, include, quiet, debug, **_):
     "output", type=click.Path(dir_okay=False),
     missing="the settings file to write, in config.yaml's shape. Give its path, for example "
             "`moseq2 standalone generate-config settings.yaml`.")
-@click.option(
-    "--camera-type", default="auto", type=click.Choice(["auto", "kinect", "azure", "k2"]),
-    help="The camera the recordings were made with: kinect (a Kinect v2; k2 is the same), or azure (an Azure "
-         "Kinect or Orbbec Femto). auto takes azure when every recording in the output file's folder is an .mkv, "
-         "which only those cameras write, and kinect otherwise.")
 @common_options
-def generate_config(output, camera_type, quiet, debug):
+def generate_config(output, quiet, debug):
     """Write a settings file in config.yaml's shape at OUTPUT, every setting at its default.
 
     An existing file at OUTPUT is replaced. No project file is read or written; to start a project, run
@@ -127,7 +127,7 @@ def generate_config(output, camera_type, quiet, debug):
     from moseq2_extract import steps
 
     def work(reporter):
-        written = steps.generate_config(output, camera_type, overwrite=True)
+        written = steps.generate_config(output, overwrite=True)
         reporter.status(f"Wrote {written}.")
 
     run_step(work, quiet=quiet, debug=debug)

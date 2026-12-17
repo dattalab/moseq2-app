@@ -73,7 +73,7 @@ def old_project(folder: Path, kind: str) -> Path:
                    str(folder / "progress.yaml"))
         write_yaml({"files": [], "pca_path": ""}, str(folder / "moseq2-index.yaml"))
     else:
-        write_yaml({"camera_type": "auto", "extract": {}}, str(folder / "config.yaml"))
+        write_yaml({"tethered": False, "extract": {}}, str(folder / "config.yaml"))
         if kind == "progress file":
             write_yaml({"base_dir": str(folder)}, str(folder / "progress.yaml"))
         else:
@@ -219,7 +219,7 @@ def test_setup_commands_stop_on_a_1_5_project(tmp_path, monkeypatch, kind):
     monkeypatch.setattr("builtins.input", lambda *_: "y")
 
     file, reason = OLD_KINDS[kind]
-    for call in (lambda: project_steps.generate_config(config, "auto", overwrite=True),
+    for call in (lambda: project_steps.generate_config(config, overwrite=True),
                  lambda: project_steps.set_up(folder),
                  lambda: project_steps.set_up(folder, settings={"tethered": True})):
         with pytest.raises(OldProjectError) as error:
@@ -238,7 +238,7 @@ def test_a_1_6_project_is_not_old(tmp_path):
     from moseq2_common.project import check_not_old
 
     check_not_old(tmp_path)
-    write_yaml({"camera_type": "auto", "extract": {"chunk_size": 1000}, "groups": {}}, str(tmp_path / "config.yaml"))
+    write_yaml({"tethered": False, "extract": {"chunk_size": 1000}, "groups": {}}, str(tmp_path / "config.yaml"))
     check_not_old(tmp_path)
     for name in ("progress.yaml", "moseq2-index.yaml"):
         (tmp_path / name).write_text("{}\n")

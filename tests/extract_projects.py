@@ -33,7 +33,7 @@ def small_project(folder: Path, raw_sessions: Path, recordings=("saline_example_
     for name in recordings:
         shutil.copytree(Path(raw_sessions) / name, folder / name)
     project = Project.at(folder)
-    generate_config(str(project.config_file), "auto", overwrite=True)
+    generate_config(str(project.config_file), overwrite=True)
     settings = {"num_frames": num_frames, **(extract or {})}
     data = read_yaml(str(project.config_file))
     data["extract"].update(settings)

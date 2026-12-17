@@ -171,7 +171,7 @@ def test_an_fps_key_in_config_is_named_and_ignored(tmp_path, monkeypatch):
         return steps.ApplyPCAResult(scores_file=None)
 
     monkeypatch.setattr(steps, "apply_pca", record)
-    write_yaml({"camera_type": "auto", "pca": {"fps": 20, "chunk_size": 250}}, str(tmp_path / "config.yaml"))
+    write_yaml({"tethered": False, "pca": {"fps": 20, "chunk_size": 250}}, str(tmp_path / "config.yaml"))
     write_bookkeeping(tmp_path, ["aggregate_results/s0"])
     write_session_labels(tmp_path, ["aggregate_results/s0"])
     (tmp_path / "_pca").mkdir()

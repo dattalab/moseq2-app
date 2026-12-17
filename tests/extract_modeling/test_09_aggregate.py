@@ -95,7 +95,7 @@ def test_a_session_no_group_names_is_in_the_default_group(bookkeeping_as_aggrega
     copy = tmp_path / "project"
     copy.mkdir()
     shutil.copy2(bookkeeping_as_aggregated, copy / "moseq2-project.yaml")
-    (copy / "config.yaml").write_text("camera_type: auto\n")
+    (copy / "config.yaml").write_text("tethered: false\n")
 
     assert {entry["group"] for entry in session_index(Project.at(copy))["files"]} == {"default"}
 
