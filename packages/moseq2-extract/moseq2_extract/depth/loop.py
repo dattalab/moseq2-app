@@ -4,7 +4,7 @@ One loop serves both tracks. Three threads share the work:
 
 - **the reader** (``Prefetch``) decodes frames ahead of the loop into a bounded queue;
 - **the main thread** runs the track: segmentation, tracking and the crops for the untethered track
-  (``UntetheredTrack``), the coarse locator, the cable model and the cabled crops for the cabled one
+  (``UntetheredTrack``), the cable tracker, the cable model and the cabled crops for the cabled one
   (``CabledTrack``), and the head and tail network for both (``FlipBatch``);
 - **the writer** (``Writer``) appends each frame's crop to the pass-one cache (``output.FrameCache``)
   and its picture to the movie (``output.Movie``).
@@ -23,20 +23,12 @@ after it was read (the untethered tracker's start, the cable model's look-ahead)
 (``track.with_neighbours``), and for a frame with an animal cuts the head and tail network's crop
 from the raw frame, the segmenter's mask brought onto the crop's window, at the tracker's axis.
 
-**The cabled track** follows the research pipeline's order (``cable`` package docstring):
-
-1. Frames are taken eight at a time. Each frame's floor drift is updated; the segmenter runs on the
-   full arena grid at scale 1.0 (the *coarse locator*) on the eight frames in one batch; for each,
-   in order, the blob nearest the previous one (``select.select_component``, gate 75 grid pixels,
-   probability 0.5) gives the tracked centre, which stays where it was when no blob is chosen
-   (``(128, 128)`` before the first).
-2. Each frame's height and validity channels and its centre join a ring (``refiner.GridFrame``).
-   Once six frames past a target are in the ring, eight targets at a time go to the cable model
-   (``refiner.CableRefiner``), whose window reads the frames six and three either side; at the end,
-   the remaining targets go in a last batch.
-3. For each target: the blob of the model's body probability nearest the window's centre (gate 42,
-   ``CABLE_BODY_PROBABILITY``), the reference area updated from it (``select.ReferenceArea``), and the
-   frame's crop, cable flags and height prior (``frame.cabled_frame``).
+**The cabled track** follows the research pipeline's order (``cable`` package docstring): each
+frame's floor drift is updated and the frame goes to the cable tracker (``track.CableTracker``),
+which packs it for the cable model, runs the coarse locator on it when it has to, and hands frames
+back in order, eight at a time once six frames past them have arrived, each with the cable model's
+output and the blob chosen as the animal. For each frame handed back: its crop, cable flags and
+height prior (``frame.cabled_frame``), cut with the 3D arena test the tracker's packing ran.
 
 **Head and tail** (``FlipBatch``): each frame with an animal fills the next slot of the network's
 batch of 128, in frame order; a full batch, and the last one, run at once and each frame's
@@ -57,17 +49,16 @@ import numpy as np
 from moseq2_common.report import checkpoint, progress
 from moseq2_extract.depth import model_contract as mc
 from moseq2_extract.depth.cable.frame import cabled_frame
-from moseq2_extract.depth.cable.refiner import BATCH_SIZE as CABLE_BATCH, CableGrid, CableRefiner, GridFrame, cut
-from moseq2_extract.depth.cable.select import ReferenceArea, select_component
+from moseq2_extract.depth.cable.refiner import CableGrid, CableRefiner
+from moseq2_extract.depth.cable.track import CableTracker, Tracked
 from moseq2_extract.depth.drift import FloorDrift
 from moseq2_extract.depth.grid import build_arena_grid
 from moseq2_extract.depth.heading.flip import FlipCropper, FlipNetwork, head_probability
-from moseq2_extract.depth.segment import grid_canvas, pack_canvas
 from moseq2_extract.depth.track import AnimalTracker, with_neighbours
 from moseq2_extract.depth.types import Candidate, Probe, Stage1
 
-__all__ = ["BAR", "COARSE_BATCH", "COARSE_GATE_PX", "PREFETCH_FRAMES", "CabledTrack", "Columns", "FlipBatch",
-           "Pass1", "Prefetch", "UntetheredTrack", "Writer", "candidate_window_mask", "stream"]
+__all__ = ["BAR", "PREFETCH_FRAMES", "CabledTrack", "Columns", "FlipBatch", "Pass1", "Prefetch", "UntetheredTrack",
+           "Writer", "candidate_window_mask", "stream"]
 
 #: The progress bar the streaming pass advances, one step a frame; a project's run shows it in the
 #: recording's row and a cluster job counts it (``moseq2_extract.project``).
@@ -76,15 +67,6 @@ BAR = "Processing batches"
 PREFETCH_FRAMES = 32
 #: Blocks the writer holds before the loop waits for it.
 _WRITER_DEPTH = 64
-#: Frames the cabled track's coarse locator runs on at once.
-COARSE_BATCH = 8
-#: How far, in grid pixels, the coarse locator follows the animal from one frame to the next.
-COARSE_GATE_PX = 75.0
-#: The coarse locator's probability threshold.
-COARSE_THRESHOLD = 0.5
-#: Frames the cable model's window reads past a target.
-_LOOK_AHEAD = max(mc.CABLE_FRAME_OFFSETS)
-_COARSE_LOGIT_CLIP = 20.0
 
 
 # -- threads ---------------------------------------------------------------------------------------------------------
@@ -360,23 +342,10 @@ class CabledTrack:
         self.probe = probe
         self.out = out
         self.flips = flips
-        self.session = segmenter_session
-        self.input_name = segmenter_session.get_inputs()[0].name
-        self.refiner = refiner
-        self.grids = grids
         self.grid = grids.grid
-        self.last = int(n) - 1
         self.cropper = FlipCropper.from_probe(stage1, probe)
-        self.canvas = grid_canvas(stage1, self.grid)
         self.drift = FloorDrift.from_stage1(stage1)
-        self.reference = ReferenceArea()
-        self._batch = np.zeros((COARSE_BATCH, *self.canvas.x.shape[1:]), dtype=np.float32)
-        self._decoded: list[tuple[int, np.ndarray, float]] = []
-        self._ring: dict[int, GridFrame] = {}
-        self._raw: dict[int, tuple[np.ndarray, float]] = {}
-        self._centre: tuple[float, float] | None = None
-        self._next = 0
-        self._end = -1
+        self.tracker = CableTracker(stage1, grids, segmenter_session, refiner, int(n) - 1)
 
     @classmethod
     def coarse_grid(cls, stage1: Stage1):
@@ -387,71 +356,25 @@ class CabledTrack:
         """Track every ``(k, raw)`` of ``frames`` and commit each frame."""
         for k, raw in frames:
             drift = self.drift.update(raw)
-            self._decoded.append((k, raw, drift))
-            if len(self._decoded) >= COARSE_BATCH:
-                self._coarse()
-        self._coarse()
-        self._flush(force=True)
+            for tracked in self.tracker.push(k, raw, drift):
+                self._commit(tracked)
+        for tracked in self.tracker.finish():
+            self._commit(tracked)
         self.flips.run()
 
-    def _coarse(self) -> None:
-        if not self._decoded:
-            return
-        m = len(self._decoded)
-        for b, (_, raw, drift) in enumerate(self._decoded):
-            pack_canvas(raw, self.stage1, drift, self.canvas)
-            self._batch[b] = self.canvas.x[0]
-        logits = self.session.run(None, {self.input_name: self._batch[:m]})[0][:, 0]
-        probability = 1.0 / (1.0 + np.exp(-np.clip(logits, -_COARSE_LOGIT_CLIP, _COARSE_LOGIT_CLIP)))
-        allow, static = self.grids.allow, self.grids.static
-        for b, (k, raw, drift) in enumerate(self._decoded):
-            height = self._batch[b, 0]
-            valid = self._batch[b, 1] > 0.5
-            chosen = select_component(probability[b], self._centre, self.reference.value, allow=allow | valid,
-                                      height_mm=height * 50.0, valid=valid, static=static, gate_px=COARSE_GATE_PX,
-                                      threshold=COARSE_THRESHOLD)
-            if chosen.centre is not None:
-                self._centre = chosen.centre
-            centre = self._centre if self._centre is not None else (self.grid.size / 2.0, self.grid.size / 2.0)
-            self._ring[k] = GridFrame.from_channels(k, height, self._batch[b, 1], centre)
-            self._raw[k] = (raw, drift)
-            self._end = k
-        self._decoded.clear()
-        self._flush(force=False)
-
-    def _flush(self, *, force: bool) -> None:
-        while self._ring:
-            ready = self._end if force else self._end - _LOOK_AHEAD
-            if self._next > ready:
-                return
-            available = ready - self._next + 1
-            if not force and available < CABLE_BATCH:
-                return
-            targets = list(range(self._next, self._next + min(CABLE_BATCH, available)))
-            for refined in self.refiner.refine(targets, self._ring, self.last):
-                self._target(refined)
-            self._next = targets[-1] + 1
-            for old in [i for i in self._ring if i < self._next - _LOOK_AHEAD]:
-                del self._ring[old]
-
-    def _target(self, refined) -> None:
-        k = refined.index
-        raw, drift = self._raw.pop(k)
-        origin = refined.origin
-        size = refined.body_probability.shape[0]
-        allow = cut(self.grids.allow, origin, False, size) | refined.valid
-        static = cut(self.grids.static, origin, False, size)
-        chosen = select_component(refined.body_probability, (size / 2.0, size / 2.0), self.reference.value,
-                                  allow=allow, height_mm=refined.height_mm, valid=refined.valid, static=static)
-        frame = cabled_frame(refined, chosen, raw, drift, self.stage1, self.grid, self.probe)
+    def _commit(self, tracked: Tracked) -> None:
+        k = tracked.index
+        raw, drift = tracked.raw, tracked.drift_mm
+        chosen = tracked.selection
+        frame = cabled_frame(tracked.refined, chosen, raw, drift, self.stage1, self.grid, self.probe,
+                             exterior=tracked.exterior)
         c = self.out.columns
         c.drift_mm[k] = drift
         c.n_blobs[k] = chosen.n_blobs
-        c.full_arena[k] = True
+        c.full_arena[k] = tracked.full_arena
         if not frame.found:
             self.out.commit(k, raw, drift, None, None, None)
             return
-        self.reference.update(int(np.count_nonzero(chosen.mask)), chosen.probability)
         c.found[k] = True
         c.x_px[k], c.y_px[k] = frame.centroid_px
         c.x_mm[k], c.y_mm[k] = frame.centroid_mm
@@ -461,7 +384,7 @@ class CabledTrack:
         c.width_mm[k] = frame.width_mm
         c.area_mm2[k] = frame.area_mm2
         c.probability[k] = chosen.probability
-        c.max_probability[k] = float(refined.body_probability[chosen.mask].max()) if np.any(chosen.mask) else 0.0
+        c.max_probability[k] = chosen.max_probability
         c.body_px[k] = frame.body_px
         c.cable_px[k] = frame.cable_px
         c.max_height_mm[k] = frame.max_height_mm
@@ -469,8 +392,9 @@ class CabledTrack:
         c.cable_fraction[k] = frame.cable_fraction
         window = self.cropper.window(frame.centroid_px)
         body, cable, prior = frame.window_arrays(self.grid, window)
-        self.cropper.crop(raw, frame.centroid_px, frame.axis_rad, frame.z_mouse_mm, drift, body, cable_mask=cable,
-                          cable_height_mm=prior, out=self.flips.slot(k, frame.cable_fraction))
+        self.cropper.crop(raw, frame.centroid_px, frame.axis_rad, frame.z_mouse_mm, drift, body,
+                          exterior=tracked.exterior, cable_mask=cable, cable_height_mm=prior,
+                          out=self.flips.slot(k, frame.cable_fraction))
         self.out.commit(k, raw, drift, frame.heights, frame.flags, frame.prior_heights)
 
 

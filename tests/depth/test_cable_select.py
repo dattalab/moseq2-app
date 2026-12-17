@@ -1,8 +1,10 @@
-"""The animal is the blob the cable model's body probability puts it in, and its silhouette measures true.
+"""The animal is the blob the cable model's body logits put it in, and its silhouette measures true.
 
-Every scene is a 128-pixel window of body probability with disks for blobs. A disk is a *dead hole*
-when its depth is missing, as where a dark object or a shadow returns nothing: it is never taken for
-the animal at the start, and it is kept only while the animal tracked into it has nowhere else to be.
+Every scene is a 128-pixel window of body probability with disks for blobs, handed to selection as
+logits. A disk is a *dead hole* when its depth is missing, as where a dark object or a shadow returns
+nothing: it is never taken for the animal at the start, and it is kept only while the animal tracked
+into it has nowhere else to be. Selection on the logits is checked against selection on the
+probability over the whole window (``cable_previous_forms``), to the bit.
 """
 
 from __future__ import annotations
@@ -12,7 +14,9 @@ import math
 import numpy as np
 import pytest
 
-from moseq2_extract.depth.cable.select import (GATE_PX, ReferenceArea, select_component, silhouette_moments)
+from cable_previous_forms import select_on_probability, sigmoid
+from moseq2_extract.depth.cable.select import (GATE_PX, ReferenceArea, logit, select_component,
+                                               silhouette_moments)
 
 W = 128
 ROWS, COLS = np.mgrid[0:W, 0:W]
@@ -40,8 +44,12 @@ class Window:
         self.static[disk] = static
         return disk
 
+    @property
+    def logits(self):
+        return np.log(self.probability / (1.0 - self.probability)).astype(np.float32)
+
     def select(self, previous=None, reference=None):
-        return select_component(self.probability, previous, reference, allow=np.ones((W, W), bool),
+        return select_component(self.logits, previous, reference, allow=np.ones((W, W), bool),
                                 height_mm=self.height, valid=self.valid, static=self.static)
 
 
@@ -121,6 +129,58 @@ def test_blobs_outside_the_area_range_are_not_counted():
 def test_an_empty_window_has_no_animal_and_keeps_the_last_position():
     chosen = Window().select(previous=(50.0, 60.0))
     assert not chosen.mask.any() and chosen.centre == (50.0, 60.0) and chosen.n_blobs == 0
+
+
+def test_a_pixel_is_body_exactly_where_its_logit_reaches_the_threshold():
+    assert logit(0.5) == 0.0
+    assert logit(0.45) == pytest.approx(math.log(0.45 / 0.55))
+    logits = np.full((W, W), -3.0, np.float32)
+    logits[40:60, 40:60] = 0.0
+    logits[40:60, 60:61] = np.nextafter(np.float32(0.0), np.float32(-1.0))
+    chosen = select_component(logits, None, None, allow=np.ones((W, W), bool), height_mm=np.full((W, W), 30.0,
+                              np.float32), valid=np.ones((W, W), bool), static=np.zeros((W, W), bool))
+    assert chosen.mask.sum() == 400 and not chosen.mask[:, 60].any()
+
+
+def test_the_blobs_probability_is_read_off_its_own_logits():
+    scene = Window()
+    animal = scene.add(64, 64, 10, p=0.8)
+    scene.probability[animal & (COLS < 60)] = 0.97
+    chosen = scene.select()
+    p = sigmoid(scene.logits)[animal]
+    assert chosen.probability == float(p.mean()) and chosen.max_probability == float(p.max())
+    assert chosen.max_probability == pytest.approx(0.97)
+
+
+def _random_scene(rng):
+    scene = Window()
+    for _ in range(int(rng.integers(1, 6))):
+        scene.add(float(rng.uniform(8, 120)), float(rng.uniform(8, 120)), float(rng.uniform(3, 18)),
+                  p=float(rng.uniform(0.3, 0.999)), valid=bool(rng.random() > 0.2),
+                  height=float(rng.uniform(2.0, 60.0)), static=bool(rng.random() > 0.8))
+    noise = rng.normal(0.0, 0.08, (W, W)).astype(np.float32)
+    scene.probability = np.clip(scene.probability + noise, 1e-4, 1 - 1e-4).astype(np.float32)
+    scene.height = np.where(scene.valid, scene.height + rng.normal(0, 2, (W, W)), 0.0).astype(np.float32)
+    return scene
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_selection_on_logits_matches_selection_on_the_probability_to_the_bit(seed):
+    rng = np.random.default_rng(seed)
+    scene = _random_scene(rng)
+    logits = scene.logits
+    previous = None if seed % 3 == 0 else (float(rng.uniform(20, 108)), float(rng.uniform(20, 108)))
+    reference = None if seed % 4 == 0 else float(rng.uniform(100, 900))
+    allow = np.ones((W, W), bool)
+    allow[:, :int(rng.integers(0, 20))] = False
+    kwargs = dict(allow=allow, height_mm=scene.height, valid=scene.valid, static=scene.static)
+    new = select_component(logits, previous, reference, **kwargs)
+    old = select_on_probability(sigmoid(logits), previous, reference, **kwargs)
+    np.testing.assert_array_equal(new.mask, old.mask)
+    assert new.centre == old.centre and new.n_blobs == old.n_blobs
+    assert new.probability == old.probability
+    if new.mask.any():
+        assert new.max_probability == old.max_probability
 
 
 # -- the reference area ---------------------------------------------------------------------------------------------

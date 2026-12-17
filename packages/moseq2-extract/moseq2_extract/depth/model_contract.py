@@ -22,7 +22,7 @@ A window reaching past the grid's edge is filled with ``OUTSIDE_CANVAS_VALIDITY`
 ``NEAR_ARENA_WALL``. One output channel of logits; a pixel is animal where its probability reaches
 ``SEGMENTER_PROBABILITY``.
 
-**Cable refiner** (``tethered_a1_convnext_med_5f_local128.onnx``). A ``CABLE_WINDOW`` window at
+**Cable refiner** (``R2_std_attn_mid_128_kd.onnx``). A ``CABLE_WINDOW`` window at
 ``CABLE_MM_PER_PX`` mm, ``CABLE_CHANNELS`` channels: the segmenter's height channel at the frames
 ``CABLE_FRAME_OFFSETS`` from the current one, then its validity channel at the same offsets, then
 the wall channel, padded with ``CABLE_WALL_PAD``. Three outputs: body where

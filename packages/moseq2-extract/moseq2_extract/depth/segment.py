@@ -537,3 +537,36 @@ def pack_raw_window(raw: np.ndarray, stage1: Stage1, drift_mm: float, x_px: floa
     np.copyto(out[1], valid, casting="unsafe")
     allow = (cv2.dilate(on_window, _DILATE_3) > 0) | valid
     return frame, heights.exterior_y, heights.exterior_x, allow
+
+
+def pack_grid_region(raw: np.ndarray, stage1: Stage1, drift_mm: float, canvas: _Canvas, cu: float, cv: float,
+                     pad: int, height_out: np.ndarray, valid_out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pack the height and validity channels of the arena grid ``canvas`` over the square within ``pad`` grid
+    pixels of ``(round(cu), round(cv))`` into ``height_out`` and ``valid_out``, arrays of the grid's shape that
+    are 0 and False outside the square. The square reads the image window it covers, 4 pixels wider on each
+    side, within the full pass's window; the 3D arena test runs over that window. Returns its accepted pixels
+    ``(ys, xs)``.
+
+    Inside the square the channels are the full pass's (``pack_canvas``) wherever the full pass's warp reads
+    image pixels the window holds."""
+    gh, gw = canvas.shape
+    height_out.fill(0)
+    valid_out.fill(False)
+    iu, iv = int(round(cu)), int(round(cv))
+    gu0, gv0, gu1, gv1 = max(0, iu - pad), max(0, iv - pad), min(gw, iu + pad), min(gh, iv + pad)
+    g2r_ax, g2r_tx, g2r_ay, g2r_ty = canvas.frame.g2r
+    cx0, cy0, cx1, cy1 = canvas.window
+    wx0 = max(cx0, int(math.floor(g2r_ax * gu0 + g2r_tx)) - 4)
+    wy0 = max(cy0, int(math.floor(g2r_ay * gv0 + g2r_ty)) - 4)
+    wx1 = min(cx1, int(math.ceil(g2r_ax * gu1 + g2r_tx)) + 4)
+    wy1 = min(cy1, int(math.ceil(g2r_ay * gv1 + g2r_ty)) + 4)
+    if gu1 <= gu0 or gv1 <= gv0 or wx1 <= wx0 or wy1 <= wy0:
+        return _EMPTY, _EMPTY
+    heights = segmenter_heights(raw, stage1, drift_mm, wy0, wx0, wy1, wx1)
+    region = np.empty((gv1 - gv0, gu1 - gu0), dtype=np.float32)
+    valid = _write_channels(heights.mm, heights.valid, _shifted(canvas.frame.r2g, wx0, wy0, gu0, gv0),
+                            region.shape, region)
+    region[~valid] = 0.0
+    height_out[gv0:gv1, gu0:gu1] = region
+    valid_out[gv0:gv1, gu0:gu1] = valid
+    return heights.exterior_y, heights.exterior_x

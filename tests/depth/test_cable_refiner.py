@@ -8,6 +8,8 @@ file is never downloaded here: the session factory is replaced wherever the refi
 
 from __future__ import annotations
 
+import math
+
 import cv2
 import numpy as np
 import pytest
@@ -117,13 +119,46 @@ def test_each_output_lands_where_the_contract_says(grid):
         own = cut(frames[t].height, r.origin, np.float16(0)).astype(np.float32)
         np.testing.assert_array_equal(r.height_mm, own * np.float32(50.0))
         np.testing.assert_array_equal(r.valid, cut(frames[t].valid, r.origin, False))
-        y0 = 8.0 * own - 1.0
-        np.testing.assert_allclose(r.body_probability, 1.0 / (1.0 + np.exp(-y0)), rtol=1e-6)
+        np.testing.assert_allclose(r.body_logits, 8.0 * own - 1.0, rtol=1e-6)
         wall = cut(grid.wall_channel, r.origin, np.float32(mc.CABLE_WALL_PAD))
-        np.testing.assert_array_equal(r.cable, 1.0 / (1.0 + np.exp(-4.0 * wall)) >= mc.CABLE_PROBABILITY)
+        np.testing.assert_array_equal(r.cable, 4.0 * wall >= math.log(0.45 / 0.55))
         five = np.stack([cut(frames[i].height, r.origin, np.float16(0)).astype(np.float32)
                          for i in window_indices(t, 19)])
         np.testing.assert_allclose(r.height_prior_mm, np.maximum(five.mean(axis=0), 0.0) * 50.0, rtol=1e-6)
+        assert r.height_prior_mm.dtype == np.float32
+
+
+def test_the_cable_is_where_its_probability_reaches_the_threshold():
+    """Cable where the logit reaches ``log(0.45 / 0.55)``: the probability's threshold, read on the logit."""
+    y1 = np.linspace(-0.5, 0.1, 4001, dtype=np.float32)
+    on_logit = y1 >= math.log(mc.CABLE_PROBABILITY / (1.0 - mc.CABLE_PROBABILITY))
+    on_probability = 1.0 / (1.0 + np.exp(-y1)) >= mc.CABLE_PROBABILITY
+    assert on_logit.sum() > 0 and (~on_logit).sum() > 0
+    assert int(np.count_nonzero(on_logit != on_probability)) <= 1
+
+
+def test_the_height_prior_is_computed_once_and_only_when_read(grid):
+    refined = CableRefiner(_grids(grid), session=StubSession()).refine([3], _frames(10), last=9)[0]
+    assert "height_prior_mm" not in vars(refined)
+    first = refined.height_prior_mm
+    assert refined.height_prior_mm is first
+
+
+def test_running_a_batch_again_after_repacking_some_slots_leaves_the_others_as_they_were(grid):
+    frames = _frames(20)
+    refiner = CableRefiner(_grids(grid), session=StubSession())
+    origins = [refiner.pack(b, t, frames[t].centre, frames, 19) for b, t in enumerate(range(8))]
+    refiner.run(8)
+    before = [refiner.output(b, t, origins[b]) for b, t in enumerate(range(8))]
+    moved = (frames[5].centre[0] + 20.0, frames[5].centre[1] - 9.0)
+    origins[5] = refiner.pack(5, 5, moved, frames, 19)
+    refiner.run(8)
+    after = [refiner.output(b, t, origins[b]) for b, t in enumerate(range(8))]
+    for b in range(8):
+        same = b != 5
+        for name in ("body_logits", "cable", "prior_logits", "height_mm", "valid"):
+            assert np.array_equal(getattr(before[b], name), getattr(after[b], name)) == same, (b, name)
+    assert after[5].origin == window_origin(moved)
 
 
 def test_the_model_sees_every_batch_padded_to_eight_with_zero_windows(grid):
@@ -144,7 +179,7 @@ def test_a_frame_gets_the_same_output_however_the_frames_are_grouped(grid):
     refiner = CableRefiner(_grids(grid), session=StubSession())
     threes = [r for s in range(0, 20, 3) for r in refiner.refine(list(range(s, min(s + 3, 20))), frames, last=19)]
     for a, b, c in zip(whole, single, threes):
-        for name in ("body_probability", "cable", "height_prior_mm", "height_mm", "valid"):
+        for name in ("body_logits", "cable", "height_prior_mm", "height_mm", "valid"):
             np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
             np.testing.assert_array_equal(getattr(a, name), getattr(c, name))
 
