@@ -9,8 +9,9 @@ project's saved settings. Pressing the
 button runs ``moseq2_extract.project.extract`` in the background with the
 settings changed on the page, which it saves first, as ``moseq2 extract`` saves
 the options typed. While it runs, each recording's row follows its extraction:
-waiting, initializing (from when its extraction starts until its first batch
-does), extracting with its percentage and the time it has left, then extracted;
+waiting, initializing (from when its extraction starts until its first pass
+does), extracting, with the pass it is in (``moseq2_extract.depth.loop.PASSES``),
+that pass's percentage of the frames and the time it has left, then extracted;
 a recording that fails shows what happened and the fix in its row, and the rest
 are extracted.
 
@@ -18,8 +19,8 @@ On a SLURM cluster the button submits one job per recording and the rows follow
 the jobs: while the page shows them, it asks every few seconds (``poll``), and
 each row reads its job's state and progress from
 ``moseq2_extract.project.cluster_runs``: in the queue, initializing (its job
-running, its batches not yet begun), extracting with its percentage and the
-time it has left, extracted, failed with what happened and the fix, or
+running, its first pass not yet begun), extracting with its pass, percentage and
+time left, extracted, failed with what happened and the fix, or
 cancelled. Stop cancels the jobs (``moseq2_extract.project.stop``). The jobs do
 not depend on the notebook: a GUI opened while any job of the latest submission
 is queued or running, or after one failed, shows that submission's rows again.
@@ -124,10 +125,12 @@ CLUSTER = "the cluster"
 
 def _item(run) -> dict:
     """A recording's row, from where its job stands (``moseq2_extract.project.RecordingRun``): a job running whose
-    batches have not begun is ``starting``."""
+    first pass has not begun is ``starting``, and one counting a pass says which (``stage``)."""
     done = run.total if run.state == "done" and run.total is not None else run.done
     state = "starting" if run.state == "running" and not run.counting else run.state
-    return {"state": state, "done": done or 0, "total": run.total, "step_times": [list(m) for m in run.step_times],
+    staged = {"stage": run.stage} if run.stage is not None else {}
+    return {"state": state, **staged, "done": done or 0, "total": run.total,
+            "step_times": [list(m) for m in run.step_times],
             "problem": problem_of(run.problem) if run.problem is not None else {}}
 
 

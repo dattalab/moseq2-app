@@ -29,7 +29,7 @@ import pytest
 from moseq2_common.computing import available_cores
 from moseq2_common.project import step_lock
 from moseq2_common.yaml import read_yaml, write_config
-from moseq2_extract.depth.run import second_pass_steps
+from moseq2_extract.depth.loop import FIRST_PASS, SECOND_PASS
 from extract_projects import cache_probe, small_project
 
 TWO = ("saline_example_0", "saline_example_1")
@@ -97,11 +97,12 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
     run = widget.wait(300)
 
     assert run["state"] == "finished", widget.problem
-    progress = [(item.get("state"), item.get("done"), item.get("total")) for item in seen if item]
-    steps = 20 + second_pass_steps(20, tethered=False)  # each frame, then each slab of the second pass
-    assert [step for step in progress if step[0] == "running"] == [("running", done, steps)
-                                                                   for done in range(steps + 1)]
-    assert progress[-1] == ("done", steps, steps)
+    progress = [(item.get("state"), item.get("stage"), item.get("done"), item.get("total")) for item in seen if item]
+    # each frame of the first pass, then the second pass a slab of frames at a time: all 20 in one slab here
+    assert [step for step in progress if step[0] == "running"] == [
+        *[("running", FIRST_PASS, done, 20) for done in range(21)],
+        ("running", SECOND_PASS, 0, 20), ("running", SECOND_PASS, 20, 20)]
+    assert progress[-1] == ("done", SECOND_PASS, 20, 20)
 
 
 def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_frame_times(tmp_path, raw_sessions,
@@ -122,10 +123,12 @@ def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_fra
     assert states[0] == "waiting"
     assert "starting" in states and states.index("starting") < states.index("running")
     assert "waiting" not in states[states.index("starting"):]
-    last = [item for item in seen if item.get("state") == "running"][-1]
-    steps = 20 + second_pass_steps(20, tethered=False)
-    assert [done for _, done in last["step_times"]] == [0, *range(steps - KEPT_STEP_TIMES + 2, steps + 1)]
-    assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == last["step_times"]
+    running = [item for item in seen if item.get("state") == "running"]
+    first = [item for item in running if item.get("stage") == FIRST_PASS][-1]
+    assert [done for _, done in first["step_times"]] == [0, *range(20 - KEPT_STEP_TIMES + 2, 21)]
+    # the second pass's times count its own frames, from when it began
+    assert [done for _, done in running[-1]["step_times"]] == [0, 20]
+    assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == running[-1]["step_times"]
 
 
 def test_each_row_gives_its_recording_length_as_one(tmp_path, raw_sessions, in_folder):
@@ -334,17 +337,17 @@ def test_a_recording_whose_animal_cannot_be_measured_shows_it_cant_be_extracted(
 
     project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
     cache_probe(project, f"{TWO[0]}/depth.avi")
-    empty = Path(project.folder) / "empty" / "depth.avi"
-    empty.parent.mkdir()
-    empty.write_bytes(b"")
+    broken = Path(project.folder) / "broken" / "depth.avi"
+    broken.parent.mkdir()
+    broken.write_bytes(b"not a video")
     extraction.measure_probes(project)
-    failed = extraction.probe_failure(project, empty)
+    failed = extraction.probe_failure(project, broken)
 
     widget = _open(project, in_folder)
 
     rows = {r["id"]: r for r in widget.recordings}
-    assert {key: r["plan"] for key, r in rows.items()} == {"empty/depth.avi": "failing", f"{TWO[0]}/depth.avi": "new"}
-    problem = rows["empty/depth.avi"]["problem"]
+    assert {key: r["plan"] for key, r in rows.items()} == {"broken/depth.avi": "failing", f"{TWO[0]}/depth.avi": "new"}
+    problem = rows["broken/depth.avi"]["problem"]
     assert (problem["title"], problem["text"], problem["fix"]) == (FAILING_TITLE, failed.headline, failed.fix)
     assert rows[f"{TWO[0]}/depth.avi"]["problem"] == {}
     assert widget._items() == [f"{TWO[0]}/depth.avi"]

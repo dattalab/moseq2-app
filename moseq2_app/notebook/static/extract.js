@@ -45,6 +45,15 @@ function percent(item) {
   return item.total ? Math.round(100 * item.done / item.total) : 0;
 }
 
+// A running row's words: the pass it is counting, when it says (Claude's drafts, for John).
+function extractingText(item) {
+  return item.stage ? `Extracting, ${item.stage.toLowerCase()}: ${percent(item)}%` : `Extracting, ${percent(item)}%`;
+}
+
+function timeLeftInRow(item) {
+  return item.stage ? `${timeLeftText(item)} in this pass` : timeLeftText(item);
+}
+
 function planRow(r, item) {
   let chip;
   if (item) {
@@ -54,7 +63,7 @@ function planRow(r, item) {
       : item.state === "cancelled" ? h("span", { class: "m2-chip muted" }, "Cancelled")
       : item.state === "starting" ? h("span", { class: "m2-chip new" }, "Initializing extraction")
       : item.state === "waiting" || item.state === "stopped" ? h("span", { class: "m2-chip muted" }, "Waiting")
-      : h("span", { class: "m2-chip new" }, `Extracting, ${percent(item)}%`);
+      : h("span", { class: "m2-chip new" }, extractingText(item));
   } else {
     const p = PLAN[r.plan] || PLAN.new;
     const tip = r.plan === "in progress" || r.plan === "done" ? r.reason || null
@@ -69,7 +78,7 @@ function planRow(r, item) {
     chip,
     r.meta || extracting ? h("div", { class: "m2-plan-meta" },
       h("span", { class: "m2-check-meta" }, r.meta || ""),
-      extracting ? h("span", { class: "m2-check-meta" }, timeLeftText(item)) : null) : null,
+      extracting ? h("span", { class: "m2-check-meta" }, timeLeftInRow(item)) : null) : null,
     running ? h("div", { class: "m2-bar" }, h("span", { style: `width: ${item.state === "done" ? 100 : percent(item)}%` })) : null,
     item && item.problem && item.problem.title ? problemPanel(item.problem, "m2-in-row")
       : !item && r.problem && r.problem.title ? problemPanel(r.problem, "m2-in-row") : null);

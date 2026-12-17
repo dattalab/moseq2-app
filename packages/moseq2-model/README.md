@@ -23,7 +23,7 @@ You can find more information about MoSeq Pipeline, installation, step-by-step i
 # Command line
 `moseq2-app` installs the `moseq2` command, which fits the model and labels recordings with it:
 
-- `moseq2 fit-model`, run in your project folder, fits the model that splits the mouse's behavior into syllables, as the pipeline notebook's Fit model step does.
+- `moseq2 fit-model`, run in your project folder, fits the model that splits the animal's behavior into syllables, as the pipeline notebook's Fit model step does.
 - `moseq2 apply-model`, run in your project folder, labels recordings added to the project after the model was fitted with that model, as the notebook's Apply model step does.
 - `moseq2 standalone fit-model` fits a model to the PC scores in a scores file, `moseq2 standalone apply-model` labels the recordings in a scores file with a model fitted before, and `moseq2 standalone count-frames` counts the frames with scores in a scores file.
 

@@ -4,7 +4,8 @@ The notebook's Fit model step starts a fit with ``moseq2_model.project.start``,
 which runs it in a child process of its own, in a session of its own, so it
 keeps running when the notebook that started it is closed. ``fit_run`` finds it
 again from the project's files, and ``stop`` ends it; a fit that stops writes
-nothing, so the model from before is kept. On a SLURM cluster
+nothing, so the model from before is kept. That holds for a Stop sent while the
+fit gets ready, whose interrupt can be lost (``lost_sigterm``). On a SLURM cluster
 (``computing.fit-model.cluster_type: slurm``) a fit is one job, asking for the
 cores, memory, time and GPUs of the ``computing.fit-model`` block; running Fit
 model again while it is queued or running says where it stands (W35) instead
@@ -154,6 +155,37 @@ def test_stop_ends_it_and_keeps_the_previous_model(project, started):
     assert not _lock(project).exists()
     assert sorted(p.name for p in previous.parent.iterdir() if "partial" in p.name) == []
     assert model.stop(project) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows, os.kill ends the process instead of sending it a signal")
+def test_a_stop_lost_while_the_fit_gets_ready_still_ends_it_and_keeps_the_previous_model(project, monkeypatch):
+    """Stop's SIGTERM arrives while a garbage-collector callback runs, just after the fit starts its record, and
+    the interrupt it raises is dropped there: the fit still stops, at its first round, and writes no model."""
+    from lost_sigterm import lose_a_sigterm
+
+    from moseq2_model import project as model
+
+    previous = Path(project.folder) / "models" / "model.p"
+    previous.parent.mkdir()
+    previous.write_bytes(b"the model from before")
+    start_record = model._start_record
+    lost = []
+
+    def started_then_stopped(*args, **kwargs):
+        record = start_record(*args, **kwargs)
+        lost.extend(lose_a_sigterm())
+        return record
+
+    monkeypatch.setattr(model, "_start_record", started_then_stopped)
+
+    with pytest.raises(KeyboardInterrupt):
+        model.fit_model(project, even_if_out_of_date=True, settings=LONG, reporter=CollectingReporter())
+
+    assert lost == [KeyboardInterrupt]
+    assert model.fit_run(project).state == "stopped"
+    assert previous.read_bytes() == b"the model from before"
+    assert not _lock(project).exists()
+    assert sorted(p.name for p in previous.parent.iterdir() if "partial" in p.name) == []
 
 
 def _fit_job(project):

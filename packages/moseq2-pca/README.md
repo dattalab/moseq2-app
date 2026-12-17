@@ -4,7 +4,7 @@
 
 [![codecov](https://codecov.io/gh/dattalab/moseq2-pca/branch/test-suite/graph/badge.svg?token=OLbqEbHHNP)](https://codecov.io/gh/dattalab/moseq2-pca)
 
-This is a library for computing PCA components and scores from extracted mouse movies.  Use this to compute features for modeling.
+This is a library for computing PCA components and scores from the extracted movies of the animals.  Use this to compute features for modeling.
 
 # Installation
 
@@ -26,7 +26,7 @@ You can find more information about MoSeq Pipeline, installation, step-by-step i
 # Command line
 `moseq2-app` installs the `moseq2` command, which runs PCA:
 
-- In your project folder, `moseq2 train-pca` learns the main ways the mouse's shape changes, and `moseq2 scores-and-changepoints` describes every frame by them and finds when the mouse switches movement, as the pipeline notebook's Train PCA and Scores and changepoints steps do.
+- In your project folder, `moseq2 train-pca` learns the main ways the animal's shape changes, and `moseq2 scores-and-changepoints` describes every frame by them and finds when the animal switches movement, as the pipeline notebook's Train PCA and Scores and changepoints steps do.
 - On files you name, `moseq2 standalone train-pca` and `moseq2 standalone scores-and-changepoints` do the same for the extractions named, and `moseq2 standalone clip-scores` copies a scores file without the first or last frames of each recording.
 
 Run `moseq2 --version` to check the version, and `moseq2 --help` (or `moseq2 <command> --help`) to see every command and its options.

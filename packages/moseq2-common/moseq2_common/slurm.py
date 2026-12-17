@@ -30,7 +30,10 @@ process's own streams.
 A job's step runs inside ``terminate_as_interrupt``: SLURM ends a job it
 cancels (Stop, ``scancel``) or that reaches its time limit with SIGTERM, which
 then ends the step as Ctrl-C does, so it cleans up and leaves its lock, outputs
-and progress file as a stopped run leaves them.
+and progress file as a stopped run leaves them. The ``KeyboardInterrupt`` the
+signal raises can be lost (``terminated``), so the step's next
+``moseq2_common.report.checkpoint`` raises it again and
+``moseq2_common.records.atomic_output`` puts no output in place.
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ from pathlib import Path
 from moseq2_common.errors import ExpectedError
 
 __all__ = ["JobState", "SubmitError", "cancel", "command_line", "job_command", "job_settings_file", "job_states",
-           "sbatch_command", "submit", "terminate_as_interrupt"]
+           "sbatch_command", "submit", "terminate_as_interrupt", "terminated"]
 
 
 def job_settings_file(folder: str | os.PathLike, name: str) -> Path:
@@ -216,20 +219,38 @@ def cancel(job_ids: Sequence[str]) -> None:
         raise SubmitError(f"scancel did not run: {error}", answer=str(error)) from error
 
 
+#: Set once SIGTERM has reached the ``terminate_as_interrupt`` block running now (``terminated``).
+_TERMINATED = threading.Event()
+
+
 @contextlib.contextmanager
 def terminate_as_interrupt() -> Iterator[None]:
     """For the block, end on SIGTERM (Stop, ``scancel``, a job's time limit) as on Ctrl-C, by raising
-    ``KeyboardInterrupt``, so the step's cleanup runs. Only the main thread can catch a signal; elsewhere nothing
-    changes."""
+    ``KeyboardInterrupt``, so the step's cleanup runs, and note that it came (``terminated``) until the block ends.
+    Only the main thread can catch a signal; elsewhere nothing changes."""
     if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
         yield
         return
 
     def interrupt(signum, frame):
+        _TERMINATED.set()
         raise KeyboardInterrupt
 
+    _TERMINATED.clear()
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+        _TERMINATED.clear()
+
+
+def terminated() -> bool:
+    """Whether SIGTERM has reached the ``terminate_as_interrupt`` block running now.
+
+    The ``KeyboardInterrupt`` the block raises on SIGTERM can be lost. Python runs a signal handler wherever the main
+    thread is, and an exception raised inside a garbage-collector callback (jax registers one, which runs often
+    while a fit gets ready), a ``__del__`` or a weakref callback is printed and dropped. So
+    ``moseq2_common.report.checkpoint`` raises it again, and ``moseq2_common.records.atomic_output`` puts no output
+    in place: a step sent SIGTERM ends at its next checkpoint, and an output it was writing is not kept."""
+    return _TERMINATED.is_set()

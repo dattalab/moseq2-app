@@ -41,7 +41,10 @@ Each of ``items`` is one row: ``{"state", "done", "total", "step_times",
 (``moseq2_common.report.working_on``), ``starting`` until its bar begins, then
 ``running``, counting its steps with the times of the latest
 (``step_times``, as a progress file keeps them, from which the page estimates
-the time left), and ``done``, ``failed`` or ``stopped``. ``checked`` is when
+the time left), and ``done``, ``failed`` or ``stopped``. Work on an item that
+goes in stages, each counted on a bar of its own (``GuiReporter.stage_progress``:
+an extraction's two passes), adds ``stage``, the one being counted, and the row
+is ``done`` once the last stage ends. ``checked`` is when
 the page last heard how the run going on stands (``checked_now``): every
 change to a row, and every time the page asks while it shows the run going on
 (``_checked``), so its "Last updated" moves while the run does.
@@ -259,11 +262,14 @@ class _LineReporter:
 
 
 class _Row:
-    """The progress bar of one item's row: a run's progress labelled with the item's key."""
+    """The progress bar of one item's row: a run's progress labelled with the item's key, or one stage of the work
+    on the item (``GuiReporter.stage_progress``), after which the row is done only when the stage is the ``last``."""
 
-    def __init__(self, reporter: GuiReporter, key: str, total: int | None):
-        self._reporter, self._key = reporter, key
-        reporter.update(key, state="running", done=0, total=total, step_times=mark_step([], 0))
+    def __init__(self, reporter: GuiReporter, key: str, total: int | None, *, stage: str | None = None,
+                 last: bool = True):
+        self._reporter, self._key, self._last = reporter, key, last
+        begun = {"stage": stage} if stage is not None else {}
+        reporter.update(key, state="running", **begun, done=0, total=total, step_times=mark_step([], 0))
 
     def advance(self, n: int = 1) -> None:
         self._reporter.advance(self._key, n)
@@ -273,7 +279,8 @@ class _Row:
 
     def __exit__(self, kind, error, _traceback) -> None:
         if error is None or isinstance(error, GeneratorExit):
-            self._reporter.update(self._key, state="done")
+            if self._last:
+                self._reporter.update(self._key, state="done")
         elif isinstance(error, StepStopped):
             self._reporter.update(self._key, state="stopped")
         elif isinstance(error, Exception):
@@ -308,6 +315,14 @@ class GuiReporter:
     def progress(self, label: str, total: int | None = None, *, unit: str = ""):
         if label in self._keys:
             return _Row(self, label, total)
+        return _NoBar()
+
+    def stage_progress(self, key: str, stage: str, total: int | None = None, *, unit: str = "",
+                       last: bool = True):
+        """The bar of one stage of the work on the item ``key`` (an extraction's first or second pass): its row
+        says ``stage`` and counts the stage's steps from 0, and is done when the stage that is the ``last`` ends."""
+        if key in self._keys:
+            return _Row(self, key, total, stage=stage, last=last)
         return _NoBar()
 
     def stop_requested(self) -> bool:

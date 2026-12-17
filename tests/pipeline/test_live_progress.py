@@ -3,7 +3,9 @@
 Each row of a run (``moseq2_app.notebook._widget.RunningStep``) reads
 ``waiting`` until the work on its item begins (``moseq2_common.report.working_on``),
 ``starting`` until its bar begins, then ``running`` with the times of its latest
-steps (``step_times``), which the page turns into a time left
+steps (``step_times``), which the page turns into a time left. Work in stages
+(``GuiReporter.stage_progress``, an extraction's two passes) says the stage it
+is counting, counts each from zero, and is ``done`` once the last stage ends
 (``timeLeft`` in ``static/kit.js``: the steps left at the pace of the steps
 done since the bar began, none until three steps are done). The run
 carries ``checked``, when the page last heard how it stands, which its "Last
@@ -81,6 +83,31 @@ def test_a_row_reads_starting_from_when_its_work_begins_until_its_bar_does(tmp_p
     assert all(later >= earlier for m in marks for (earlier, _), (later, _) in zip(m, m[1:]))
     assert run["items"]["a"]["state"] == "done"
     assert run["items"]["b"]["state"] == "waiting", "a row whose work never began stays waiting"
+
+
+def test_a_row_in_stages_counts_each_from_zero_and_is_done_once_the_last_ends(tmp_path):
+    def work(reporter):
+        with working_on("a"):
+            with reporter.stage_progress("a", "Pass 1 of 2", 2, unit="frames", last=False) as bar:
+                bar.advance()
+                bar.advance()
+            with reporter.stage_progress("a", "Pass 2 of 2", 2, unit="frames", last=True) as bar:
+                bar.advance(2)
+
+    widget = _step(tmp_path, work)
+    seen = _watch(widget, "a")
+    widget.start()
+    run = widget.wait(30)
+
+    assert run["state"] == "finished", widget.problem
+    running = [(item.get("stage"), item.get("done"), item.get("total")) for item in seen
+               if item.get("state") == "running"]
+    assert running == [("Pass 1 of 2", 0, 2), ("Pass 1 of 2", 1, 2), ("Pass 1 of 2", 2, 2), ("Pass 2 of 2", 0, 2),
+                       ("Pass 2 of 2", 2, 2)], "the row stays running between the stages"
+    a = run["items"]["a"]
+    assert (a["state"], a["stage"], a["done"], a["total"]) == ("done", "Pass 2 of 2", 2, 2)
+    marks = [item["step_times"] for item in seen if item.get("stage") == "Pass 2 of 2"]
+    assert [done for _, done in marks[0]] == [0], "the second stage's times begin again"
 
 
 def test_a_row_whose_work_fails_before_its_bar_shows_the_problem(tmp_path):

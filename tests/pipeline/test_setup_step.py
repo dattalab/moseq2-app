@@ -299,8 +299,8 @@ def test_a_recording_that_cannot_be_measured_is_asked_for_once(tmp_path, raw_ses
 
 @pytest.mark.setup_measures
 def test_a_recording_whose_animal_cannot_be_measured_is_listed_with_its_fix(tmp_path, raw_sessions, in_folder):
-    """An empty file can't be opened: its probe fails once, the page lists it with the error's fix, and opening
-    the page again measures nothing."""
+    """A file that is not a video can't be opened: its probe fails once, the page lists it with the error's fix,
+    and opening the page again measures nothing."""
     from moseq2_extract import project as extraction
     from moseq2_extract.depth.reader import RecordingError
     from moseq2_extract.depth.run import measure_probe
@@ -308,23 +308,51 @@ def test_a_recording_whose_animal_cannot_be_measured_is_listed_with_its_fix(tmp_
     project = small_project(tmp_path / "project", raw_sessions, TWO)
     for key in KEYS:
         cache_probe(project, key, cable_score=0.0)
-    empty = Path(project.folder) / "empty" / "depth.avi"
-    empty.parent.mkdir()
-    empty.write_bytes(b"")
+    broken = Path(project.folder) / "broken" / "depth.avi"
+    broken.parent.mkdir()
+    broken.write_bytes(b"not a video")
     with pytest.raises(RecordingError) as raised:
-        measure_probe(empty)
+        measure_probe(broken)
 
     widget = _open(project.folder, in_folder)
     assert widget.idle(timeout=300)
 
     assert widget.failures == [{
-        "title": "empty: measuring the animal failed",
+        "title": "broken: measuring the animal failed",
         "text": f"{raised.value.headline} {extraction.PROBE_FAILED_NOTE}",
         "fix": raised.value.fix, "help": raised.value.help_page or "", "items": []}]
     assert _field(widget, "tethered")["hint"] == NO_CABLE
     again = _open(project.folder, in_folder)
     assert again._measurer is None and again.measuring == {}
     assert again.failures == widget.failures
+
+
+@pytest.mark.setup_measures
+def test_an_empty_recording_is_listed_as_empty_before_it_is_measured(tmp_path, raw_sessions, in_folder,
+                                                                   monkeypatch):
+    """The input check that says a file is empty comes before the startup probe, which would say only that the
+    file can't be opened as a video."""
+    from moseq2_extract import project as extraction
+    from moseq2_extract.depth import run as depth_run
+    from moseq2_extract.steps import RECORDING_ADVICE
+
+    project = small_project(tmp_path / "project", raw_sessions, TWO)
+    for key in KEYS:
+        cache_probe(project, key, cable_score=0.0)
+    empty = Path(project.folder) / "empty" / "depth.avi"
+    empty.parent.mkdir()
+    empty.write_bytes(b"")
+    measured = []
+    monkeypatch.setattr(depth_run, "measure_probe", lambda recording, **kwargs: measured.append(recording))
+
+    widget = _open(project.folder, in_folder)
+    assert widget.idle(timeout=300)
+
+    assert widget.failures == [{
+        "title": "empty: measuring the animal failed",
+        "text": f"extract needs {empty}, which is empty. {RECORDING_ADVICE} {extraction.PROBE_FAILED_NOTE}",
+        "fix": "", "help": "", "items": []}]
+    assert measured == []
 
 
 def test_each_recording_shows_its_camera_and_length(tmp_path, raw_sessions, in_folder):

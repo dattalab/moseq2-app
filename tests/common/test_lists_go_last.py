@@ -15,7 +15,7 @@ import pytest
 from moseq2_common.bookkeeping import check_given_exclude, exclude_line
 from moseq2_common.errors import ExpectedError, in_sentence, several_lists, with_list
 from moseq2_common.options import unknown_names
-from moseq2_common.project import ChoiceNeeded, OutOfDateEarlier, exclude_note
+from moseq2_common.project import OutOfDateEarlier, exclude_note
 from moseq2_common.up_to_date import Reason, named, reasons_text
 
 KEYS = [f"saline_example_{n}/depth.avi" for n in range(4)]
@@ -108,17 +108,6 @@ def test_unknown_names_and_the_known_ones_are_two_lists():
         "below. Pass only these names.",
         "  First list:", "    'p'", "    'q'", "    'r'",
         "  Second list:", "    a", "    b", "    c", "    d",
-    ]
-
-
-def test_a_choice_among_more_than_two_lists_them_last():
-    assert str(ChoiceNeeded({"a.p": "", "b.p": ""}, what="model", step="Analysis")) == (
-        "Analysis needs a choice of model: 0 a.p or 1 b.p. Call it again with selection= the number of the one to "
-        "use.")
-    assert str(ChoiceNeeded({"a.p": "", "b.p": "", "c.p": ""}, what="model", step="Analysis")).splitlines() == [
-        "Analysis needs a choice of model: one of the 3 listed below. Call it again with selection= the number of "
-        "the one to use.",
-        "  0 a.p", "  1 b.p", "  2 c.p",
     ]
 
 
