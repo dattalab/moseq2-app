@@ -239,12 +239,13 @@ def _pts(i, fps=30):
 def test_the_preview_of_an_mkv_reads_only_the_frames_it_shows(azure_recording, monkeypatch):
     """Its first 20 frames' times are read, for its frame rate; a point and a clip past them read their own frames,
     found by their times, and nothing past them, and show what a preview that read every frame's time shows."""
-    from depth_scenes import log_depth_reads
+    from depth_scenes import log_depth_reads, sample_without_counting
 
+    sample_without_counting(monkeypatch)
     monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
-    monkeypatch.setattr(depth_run, "PREVIEW_TIMED_FRAMES", 1000)
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 1000)
     whole = depth_run.Previewer(azure_recording)
-    monkeypatch.setattr(depth_run, "PREVIEW_TIMED_FRAMES", 20)
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 20)
     read = log_depth_reads(monkeypatch, sampling=False)
 
     previewer = depth_run.Previewer(azure_recording)
@@ -271,11 +272,13 @@ def test_a_preview_past_the_frames_an_mkv_holds_says_it_was_cut_short(azure_reco
     """A file that states a longer length than the frames it holds, as one cut short in copying can."""
     import dataclasses as dc
 
+    from depth_scenes import sample_without_counting
     from moseq2_extract.depth.reader import RecordingError
 
+    sample_without_counting(monkeypatch)
     real = depth_run.open_recording
     monkeypatch.setattr(depth_run, "open_recording", lambda path: dc.replace(real(path), duration_s=10.0))
-    monkeypatch.setattr(depth_run, "PREVIEW_TIMED_FRAMES", 20)
+    monkeypatch.setattr(depth_run, "TIMED_FRAMES", 20)
     monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
     previewer = depth_run.Previewer(azure_recording)
     assert previewer.n_frames > 250

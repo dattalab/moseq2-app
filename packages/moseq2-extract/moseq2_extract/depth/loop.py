@@ -16,7 +16,9 @@ reader, so a Stop lands within a frame even while the reader is still on its way
 the others stop and the first error is raised from ``stream``; on any exit the reader and the writer
 are stopped and joined before ``stream`` returns or raises. The reader stops through the
 ``threading.Event`` its loops check (``reader.Recording.frames``); after a Stop or a failure the
-writer drops the calls still queued, since the outputs they would write are discarded.
+writer drops the calls still queued, since the outputs they would write are discarded. A pass over a
+recording whose frames are counted as they are read (an ``.mkv``) ends with the file, and sizes its
+bar and its columns from the length the file states until then (``stream``'s ``counting``).
 
 A track is the hook the loop calls: ``run(frames)`` with the frames as ``(k, raw)`` in order (``k``
 counts from the first frame extracted). It hands each frame back once, in order, through
@@ -82,6 +84,8 @@ PREFETCH_FRAMES = 32
 _POLL_S = 0.5
 #: Blocks the writer holds before the loop waits for it.
 _WRITER_DEPTH = 64
+#: The fewest frames the columns of a pass that counts its recording grow by when it reads past them.
+_COUNTED_GROWTH = 1024
 #: Frames the cabled track's coarse locator runs on at once.
 COARSE_BATCH = 8
 #: How far, in grid pixels, the coarse locator follows the animal from one frame to the next.
@@ -112,7 +116,7 @@ class Prefetch:
     every ``_POLL_S`` seconds, which may raise to end the wait. ``close`` stops the reader and waits for it.
     """
 
-    def __init__(self, recording, start: int, stop: int, *, threads: int = 2, depth: int = PREFETCH_FRAMES,
+    def __init__(self, recording, start: int, stop: int | None, *, threads: int = 2, depth: int = PREFETCH_FRAMES,
                  waiting: Callable[[], None] | None = None):
         self._items: queue.Queue = queue.Queue(maxsize=max(1, int(depth)))
         self._stopping = threading.Event()
@@ -246,6 +250,18 @@ class Columns:
     def as_dict(self) -> dict[str, np.ndarray]:
         return {name: getattr(self, name) for name in _COLUMNS}
 
+    def resize(self, n: int) -> None:
+        """Hold ``n`` frames: each column cut to its first ``n``, or lengthened with its value before a frame is
+        filled in. A pass that counts its recording sizes the columns from the length the file states and
+        resizes them to the frames it read."""
+        n = int(n)
+        for name, (dtype, fill) in _COLUMNS.items():
+            column = np.full(n, fill, dtype=dtype)
+            kept = min(n, self.n)
+            column[:kept] = getattr(self, name)[:kept]
+            setattr(self, name, column)
+        self.n = n
+
 
 class FlipBatch:
     """The head and tail network's batches, filled in frame order (module docstring)."""
@@ -373,11 +389,15 @@ class UntetheredTrack:
 
 
 class CabledTrack:
-    """The cabled track's hook (module docstring). ``n`` is the number of frames extracted; ``grids`` the cable
-    model's grids on the arena grid at scale 1.0 (``refiner.cable_grid``)."""
+    """The cabled track's hook (module docstring). ``grids`` is the cable model's grids on the arena grid at
+    scale 1.0 (``refiner.cable_grid``).
+
+    The cable model's window is clamped to the last frame decoded: before the end, a target is sent only once
+    six frames past it are decoded, so no window reaches the clamp; at the end, the last frame decoded is the
+    recording's last, whether or not its length was known when the pass began."""
 
     def __init__(self, stage1: Stage1, probe: Probe, out: Pass1, flips: FlipBatch, segmenter_session,
-                 refiner: CableRefiner, grids: CableGrid, n: int):
+                 refiner: CableRefiner, grids: CableGrid):
         self.stage1 = stage1
         self.probe = probe
         self.out = out
@@ -387,7 +407,6 @@ class CabledTrack:
         self.refiner = refiner
         self.grids = grids
         self.grid = grids.grid
-        self.last = int(n) - 1
         self.cropper = FlipCropper.from_probe(stage1, probe)
         self.canvas = grid_canvas(stage1, self.grid)
         self.drift = FloorDrift.from_stage1(stage1)
@@ -450,7 +469,7 @@ class CabledTrack:
             if not force and available < CABLE_BATCH:
                 return
             targets = list(range(self._next, self._next + min(CABLE_BATCH, available)))
-            for refined in self.refiner.refine(targets, self._ring, self.last):
+            for refined in self.refiner.refine(targets, self._ring, self._end):
                 self._target(refined)
             self._next = targets[-1] + 1
             for old in [i for i in self._ring if i < self._next - _LOOK_AHEAD]:
@@ -499,28 +518,42 @@ class CabledTrack:
 # -- the pass ---------------------------------------------------------------------------------------------------------
 
 
-def stream(recording, first: int, last: int, track, out: Pass1, *, threads: int = 2) -> None:
-    """Run the streaming pass over ``recording``'s frames ``[first, last)`` through ``track`` (module docstring).
+def stream(recording, first: int, last: int | None, track, out: Pass1, *, threads: int = 2, counting: bool = False,
+           total: int | None = None) -> int:
+    """Run the streaming pass over ``recording``'s frames ``[first, last)`` through ``track`` (module docstring);
+    the number of frames read.
 
-    Every frame is committed to ``out`` in order when it returns, and the writer has written everything submitted.
-    Raises ``moseq2_common.errors.StepStopped`` when the person asks the step to stop, and whatever a thread
-    raised. The bar ends with whatever ended the pass, so a GUI's row reads stopped or failed rather than done.
+    With ``counting``, the recording's frames are being counted as the pass reads them (an ``.mkv``): the pass
+    reads up to ``last``, or to the end of the file when that comes first or ``last`` is None; the bar counts
+    towards ``total``, the length the file states (None when it states none); and ``out.columns`` is lengthened
+    as frames arrive past it. Every frame is committed to ``out`` in order when it returns, and the writer has
+    written everything submitted. Raises ``moseq2_common.errors.StepStopped`` when the person asks the step to
+    stop, and whatever a thread raised. The bar ends with whatever ended the pass, so a GUI's row reads stopped or
+    failed rather than done.
     """
     reader = Prefetch(recording, first, last, threads=threads, waiting=checkpoint)
     finished = False
+    read = 0
 
     def frames(bar):
+        nonlocal read
         for index, raw in reader:
             checkpoint()
-            yield index - first, raw
+            k = index - first
+            if counting and out.columns is not None and k >= out.columns.n:
+                out.columns.resize(max(k + 1, out.columns.n + max(_COUNTED_GROWTH, out.columns.n // 8)))
+            read += 1
+            yield k, raw
             bar.advance()
 
     try:
-        with progress(BAR, last - first) as bar:
+        with progress(BAR, total if counting else last - first) as bar:
             track.run(frames(bar))
-        if out.committed != last - first:
-            raise RuntimeError(f"the streaming pass handed back {out.committed} of {last - first} frames")
+        expected = read if counting else last - first
+        if out.committed != expected:
+            raise RuntimeError(f"the streaming pass handed back {out.committed} of {expected} frames")
         finished = True
     finally:
         reader.close()
         out.writer.close(raise_error=finished)
+    return read

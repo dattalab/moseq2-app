@@ -3,8 +3,9 @@
 The gaps where the camera dropped frames are every interval longer than 1.75 nominal ones, and a
 recording with no timestamps anywhere stops with the error every extraction gives for it. Matched to
 the frames, extra timestamps go unused, up to a second of frames past the last timestamp are left
-out, and more stops the extraction: no timestamp is made up. An mkv's own stamps are read no further
-than the frames asked for.
+out, and more stops the extraction: no timestamp is made up; an mkv counted no further than the rule
+looks, or counted by the extraction's pass, is named so in the error. An mkv's own stamps are read no
+further than the frames asked for.
 """
 
 from __future__ import annotations
@@ -146,6 +147,22 @@ def test_more_than_one_second_of_frames_past_the_last_timestamp_stops_the_extrac
     with pytest.raises(TimestampCountError) as raised:
         timestamps.match(ts, 100, 30.0, recording="s.tar.gz", source="depth_ts.txt inside s.tar.gz", in_tarball=True)
     assert "full timestamp file inside the tarball" in raised.value.fix
+
+
+def test_an_mkv_counted_only_past_the_rule_and_by_the_extraction_s_pass_says_so():
+    """An ``.mkv`` is counted only to one frame more than the rule allows, so its count and the shortfall are lower
+    bounds; counted by the streaming pass, the error comes once the pass has read up to the last timestamp."""
+    ts = np.arange(69, dtype=float) * 33.0
+    with pytest.raises(TimestampCountError) as raised:
+        timestamps.match(ts, 100, 30.0, recording="rec.mkv", source="/data/s/depth_ts.txt", at_least=True,
+                         after_pass=True)
+    assert str(raised.value) == (
+        "rec.mkv has at least 100 frames but /data/s/depth_ts.txt holds 69 timestamps, at least 31 fewer. A recording "
+        "can end at most 30 frames (one second) after its last timestamp, when the camera stopped while the timestamp "
+        "file was being written; this many fewer usually means the timestamp file belongs to another recording, was "
+        "cut short when copied, or could not be read in full. An .mkv's frames are counted as the extraction reads "
+        "them, so this was found only once it had read the recording up to the last timestamp; nothing it wrote was "
+        "kept.")
 
 
 @pytest.mark.parametrize("fps, allowed", [(30.0, 30), (29.97, 30), (15.0, 15), (90.0, 90)])

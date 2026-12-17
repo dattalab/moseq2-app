@@ -397,3 +397,15 @@ def log_depth_reads(monkeypatch, *, sampling: bool = True) -> list:
     monkeypatch.setattr(reader, "_open", lambda path: Logged(real_open(path)))
     monkeypatch.setattr(reader.Recording, "sample", sample)
     return read
+
+
+def sample_without_counting(monkeypatch) -> None:
+    """``Recording.sample`` reads through a copy of the recording from here on, so it counts nothing on the
+    recording itself. A recording as short as these is sampled by reading it whole, which counts its frames before
+    any pass; a long one is sampled by seeking, which counts nothing."""
+    import dataclasses
+
+    from moseq2_extract.depth import reader
+
+    real = reader.Recording.sample
+    monkeypatch.setattr(reader.Recording, "sample", lambda self, *a, **k: real(dataclasses.replace(self), *a, **k))
