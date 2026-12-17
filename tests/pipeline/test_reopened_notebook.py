@@ -30,7 +30,7 @@ from moseq2_common.project import Project
 
 VIEW = "application/vnd.jupyter.widget-view+json"
 #: Each step's GUI class, as its module defines it.
-STEP_GUIS = {"setup": "SetupWidget", "extract": "ExtractWidget",
+STEP_GUIS = {"setup": "SetupWidget", "preview": "PreviewWidget", "extract": "ExtractWidget",
              "diagnostics": "DiagnosticsWidget", "pca": "TrainPCAWidget", "scores": "ScoresWidget",
              "fit": "FitWidget", "apply": "ApplyWidget", "groups": "GroupsWidget", "analysis": "AnalysisWidget"}
 

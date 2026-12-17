@@ -1,0 +1,58 @@
+/* Extraction preview: the recording's facts and still, the timeline's lanes, the three views playing in step,
+   and what to do. The playbar, the tooltip, the axis and the clip placeholders are diagnostics.css's; the rest of
+   the shared pieces kit.css's. */
+
+.m2-preview { position: relative; }
+.m2-row.m2-row-wide { grid-template-columns: 1fr minmax(260px, 360px); }
+.m2-facts { font-size: 13px; color: var(--m2-soft); margin: 2px 0 10px 0; }
+.m2-notes { margin: 0 0 10px 0; display: grid; gap: 6px; }
+
+/* The still: the empty arena and how flat its floor is, side by side. */
+.m2-stills { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 4px 0 14px 0; }
+.m2-still { margin: 0; min-width: 0; }
+.m2-still img { display: block; width: 100%; max-width: 380px; height: auto; border-radius: 6px; background: var(--m2-wash); }
+.m2-still figcaption { font-size: 12.5px; color: var(--m2-soft); margin-top: 6px; max-width: 380px; }
+.m2-still figcaption b { color: var(--m2-ink); }
+.m2-still-wait { aspect-ratio: 4 / 3; max-width: 380px; border-radius: 6px; border: 1.5px dashed var(--m2-rule-strong); display: grid; place-items: center; color: var(--m2-soft); }
+.m2-colorbar { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--m2-soft); margin-top: 4px; max-width: 380px; }
+.m2-colorbar-ramp { flex: 1 1 auto; height: 8px; border-radius: 2px; background: linear-gradient(90deg, #2166ac, #92c5de, #f7f7f7, #f4a582, #b2182b); }
+
+/* The lanes: one per measure, over one time axis. */
+.m2-lanes { width: 100%; height: auto; display: block; overflow: visible; user-select: none; }
+.m2-lane-back { fill: var(--m2-wash); }
+.m2-lane-label { font-size: 12.5px; font-weight: 700; fill: var(--m2-ink); font-family: inherit; }
+.m2-lane-scale { font-size: 11px; fill: var(--m2-soft); font-family: inherit; }
+.m2-lane-line { fill: none; stroke: var(--m2-phase); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.m2-lane-dot { fill: var(--m2-phase); stroke: var(--m2-surface); stroke-width: 1; }
+.m2-lane-tick { stroke: var(--m2-phase); stroke-width: 2; }
+.m2-chosen { stroke: var(--m2-navy); stroke-width: 2; pointer-events: none; }
+.m2-choose { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 10px 0 14px 0; }
+.m2-choose-hint { font-size: 12.5px; color: var(--m2-soft); }
+
+/* The three views: the whole frame large, the two crops beside it. */
+.m2-views { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; margin: 0 0 10px 0; align-items: start; }
+.m2-views-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.m2-view { margin: 0; min-width: 0; }
+.m2-view-title { font-weight: 700; font-size: 13.5px; margin: 0 0 4px 0; }
+.m2-view figcaption { font-size: 12px; color: var(--m2-soft); margin-top: 4px; }
+.m2-preview-video { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; image-rendering: pixelated; }
+.m2-view .m2-clip-wait { aspect-ratio: 1 / 1; max-width: none; }
+.m2-clip-making { aspect-ratio: auto; min-height: 120px; max-width: none; margin: 0 0 14px 0; }
+.m2-view-legend { margin: 6px 0 0 0; gap: 4px 14px; font-size: 11.5px; }
+.m2-key { display: inline-flex; align-items: center; gap: 6px; }
+/* Each mark drawn as the overlay draws it, over the movie's colour for the floor (0 mm), so a white line shows on
+   either theme. */
+.m2-key-mark { display: inline-block; width: 22px; height: 14px; border-radius: 3px; background: #000080; box-sizing: border-box; }
+.m2-key-mark.arena { box-shadow: inset 0 0 0 3px #000080, inset 0 0 0 4px #ffffff; }
+.m2-key-mark.whole { box-shadow: inset 0 0 0 2px #000080, inset 0 0 0 5px #fab219; }
+.m2-key-mark.window { border: 1.5px dashed #ffffff; box-shadow: 0 0 0 2px #000080; margin: 0 2px; }
+.m2-key-mark.animal { background: radial-gradient(circle, #ffffff 0 2px, #e8340c 2.5px 4.5px, #000000 5px 5.5px, #ffffff 6px 7px, #000080 7.5px); }
+.m2-key-mark.nodepth { background: #e600e6; }
+.m2-key-ramp { display: inline-block; width: 40px; height: 8px; border-radius: 2px; background: linear-gradient(90deg, #000080, #0000ff, #00ffff, #ffff00, #ff0000, #800000); }
+
+/* What to do: three kinds of problem, each with where it leads. */
+.m2-pointer { border-left: 4px solid var(--m2-phase); background: var(--m2-phase-tint); border-radius: 0 8px 8px 0; padding: 8px 14px; margin: 0 0 10px 0; }
+.m2-pointer-title { font-weight: 700; }
+.m2-pointer-text { font-size: 13px; margin: 2px 0 4px 0; max-width: 680px; }
+.m2-pointer-links { font-size: 13px; }
+.m2-pointers .m2-doc { cursor: pointer; }
