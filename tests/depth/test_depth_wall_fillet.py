@@ -318,15 +318,15 @@ def _same(a, b, name):
 
 def test_on_a_walk_to_the_wall_only_the_crops_heights_move(walked):
     """Every frame's animal (the candidate and every one of its measurements), mask, centroid, axis, passes,
-    drift, hole fill and probability are the same with the curve and without; the crop's heights move only on
-    the animal and only up. Against the wall they move by up to the curve's height; on the walk round the
+    drift, hole fill and probability are the same with the curve and without; the crop's heights (and the
+    outline heights the soft outline reads) move; the crop's only on the animal and only up. Against the wall they move by up to the curve's height; on the walk round the
     centre, past the rim, not at all."""
     stage1, (new, old) = walked
     assert len(new) == len(old) == 40
     moved_by = []
     for a, b in zip(new, old):
         for f in fields(a):
-            if f.name == "crop_mm":
+            if f.name in ("crop_mm", "outline_mm"):
                 continue
             if f.name == "candidate":
                 assert (a.candidate is None) == (b.candidate is None)

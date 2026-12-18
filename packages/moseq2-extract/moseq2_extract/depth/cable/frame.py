@@ -35,6 +35,10 @@ pixels has no animal (``CabledFrame.found`` False). Otherwise:
    nearest-neighbour warp of their flag bits, and the heights zeroed off the body.
    ``flags`` packs the crop's masks: ``FLAG_BODY``, ``FLAG_CABLE`` (covered, on the body), ``FLAG_SEED``
    (the cable model's cable, on the body), ``FLAG_EXTERIOR`` (the cable model's cable anywhere).
+   For the soft outline (``crop.outline_weight``): ``outline_mm``, the heights off the body where a depth
+   was held and the pixel is neither cable nor outside the arena unaccepted, warped bilinearly with the
+   others; and ``outline_weight``, from the cable model's body logits brought onto the crop the same
+   way (-30 beyond the window), 0 off the body on the cable model's cable.
 6. **What the repair's fit reads.** ``body_px`` and ``cable_px``, the crop's body and covered pixels;
    ``cable_fraction``, their ratio; ``max_height_mm`` and ``height_p90_mm`` over the body's
    ``heights``; ``exterior_touch``, whether a cable blob of at least 6 crop pixels outside the body
@@ -55,6 +59,7 @@ import numpy as np
 
 from moseq2_extract.depth.cable.refiner import Refined
 from moseq2_extract.depth.cable.select import Selection, silhouette_moments
+from moseq2_extract.depth.crop import outline_weight
 from moseq2_extract.depth.heading.flip import crop_matrix, grid_mask_to_window
 from moseq2_extract.depth.heights import measured_heights
 from moseq2_extract.depth.roi3d import exterior_pixels
@@ -93,7 +98,7 @@ class CabledFrame:
     ``centroid_px`` ``(x, y)`` in the image; ``centroid_mm`` from the optical axis at the animal's depth;
     ``z_mouse_mm``; ``axis_rad``, the silhouette's axis in the image (the crop's rotation);
     ``length_mm``, ``width_mm``, ``elongation``; ``area_mm2``; the fit's scalars; and the crop's float32
-    ``heights`` and ``prior_heights`` and uint8 ``flags``. ``origin``, ``grid_mask``, ``cable_mask`` and
+    ``heights``, ``prior_heights``, ``outline_mm`` and ``outline_weight`` and uint8 ``flags``. ``origin``, ``grid_mask``, ``cable_mask`` and
     ``height_prior_mm`` are the window's, for ``window_arrays``.
     """
 
@@ -116,6 +121,8 @@ class CabledFrame:
     heights: np.ndarray | None = None
     prior_heights: np.ndarray | None = None
     flags: np.ndarray | None = None
+    outline_mm: np.ndarray | None = None
+    outline_weight: np.ndarray | None = None
     origin: tuple[int, int] = (0, 0)
     grid_mask: np.ndarray | None = None
     cable_mask: np.ndarray | None = None
@@ -245,10 +252,15 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
     else:
         with_prior = measured
 
+    off_body = np.where(valid & ~rejected & ~cable_p, h, 0.0).astype(np.float32)
     to_crop = crop_matrix(cx - px0, cy - py0, axis, z_mouse, intrinsics, size, pixel_mm)
     out = (size, size)
-    linear = cv2.warpAffine(np.dstack((measured, with_prior, body_p.astype(np.float32))), to_crop, out,
+    linear = cv2.warpAffine(np.dstack((measured, with_prior, body_p.astype(np.float32), off_body)), to_crop, out,
                             flags=_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    logits_p = cv2.warpAffine(refined.body_logits.astype(np.float32), to_patch, patch, flags=cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=-30.0)
+    c_logits = cv2.warpAffine(logits_p, to_crop, out, flags=_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                              borderValue=-30.0)
     bits = (covered.astype(np.uint8) * FLAG_CABLE) | (seed.astype(np.uint8) * FLAG_SEED) \
         | (cable_p.astype(np.uint8) * FLAG_EXTERIOR)
     nearest = cv2.warpAffine(bits, to_crop, out, flags=_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -257,6 +269,8 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
     c_cable = ((nearest & FLAG_CABLE) > 0) & c_body
     c_seed = ((nearest & FLAG_SEED) > 0) & c_body
     c_exterior = (nearest & FLAG_EXTERIOR) > 0
+    c_outline = np.where(c_body, 0.0, linear[:, :, 3]).astype(np.float32)
+    c_weight = outline_weight(c_logits, c_body, exclude=c_exterior)
     c_heights = np.where(c_body, c_heights, 0.0).astype(np.float32)
     c_prior = np.where(c_body, c_prior, 0.0).astype(np.float32)
     flags = ((c_body.astype(np.uint8) * FLAG_BODY) | (c_cable.astype(np.uint8) * FLAG_CABLE)
@@ -275,5 +289,6 @@ def cabled_frame(refined: Refined, selection: Selection, raw: np.ndarray, drift_
         body_px=body_px, cable_px=cable_px, cable_fraction=cable_px / max(body_px, 1.0),
         max_height_mm=float(on_body.max()) if on_body.size else 0.0,
         height_p90_mm=float(np.percentile(on_body, 90)) if on_body.size else math.nan,
-        exterior_touch=touch, heights=c_heights, prior_heights=c_prior, flags=flags, origin=refined.origin,
+        exterior_touch=touch, heights=c_heights, prior_heights=c_prior, flags=flags, outline_mm=c_outline,
+        outline_weight=c_weight, origin=refined.origin,
         grid_mask=mask, cable_mask=cable, height_prior_mm=prior)

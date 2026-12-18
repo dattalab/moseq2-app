@@ -31,8 +31,9 @@ when at least 8 are. Unlike filling, this replaces measured heights.
 
 ``animal_patch`` fills only when some pixel of the mask held no depth. Filling supplies only pixels
 that held no depth, and only the mask's heights, its filled pixels and its share of them leave the
-patch (the dip repair reads only the mask too), so a fill that could reach no mask pixel would
-change nothing that is extracted; such a patch's ``filled`` is None.
+patch, with the heights off the mask that held a depth (``Patch.outline``; the dip repair reads only
+the mask too), so a fill that could reach no mask pixel would change nothing that is extracted; such
+a patch's ``filled`` is None.
 """
 
 from __future__ import annotations
@@ -94,6 +95,9 @@ class Patch:
     ``heights``: float32 working heights, filled and dip-repaired; ``mask``: the animal's pixels;
     ``valid``: pixels that held a depth; ``filled``: pixels the hole fill supplied (None when no pixel
     was missing). ``filled_fraction`` and ``valid_fraction`` are over ``mask`` (0 and 1 when it is empty).
+    ``outline``: float32, the heights the soft outline reads (``crop.outline_weight``): ``heights`` on the mask,
+    and off it where a depth was held inside the arena or the 3D test accepted the pixel; 0 elsewhere, so a
+    wall next to the animal that the 3D test did not accept never reaches the frame.
     """
 
     y0: int
@@ -104,6 +108,7 @@ class Patch:
     filled: np.ndarray | None
     filled_fraction: float
     valid_fraction: float
+    outline: np.ndarray
 
 
 def fill_holes(heights: np.ndarray, valid: np.ndarray, rejected: np.ndarray, region: np.ndarray,
@@ -294,5 +299,6 @@ def animal_patch(raw: np.ndarray, previous: np.ndarray | None, following: np.nda
         valid_fraction = float(np.count_nonzero(valid & mask)) / n_mask
     else:
         filled_fraction, valid_fraction = 0.0, 1.0
+    outline = np.where(mask | (valid & (inside | accepted)), work, 0.0).astype(np.float32)
     return Patch(y0=py0, x0=px0, heights=work, mask=mask, valid=valid, filled=filled,
-                 filled_fraction=filled_fraction, valid_fraction=valid_fraction)
+                 filled_fraction=filled_fraction, valid_fraction=valid_fraction, outline=outline)

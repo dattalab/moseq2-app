@@ -274,7 +274,7 @@ def test_the_crop_cuts_the_masked_heights_unrotated():
     filled = np.zeros_like(mask)
     filled[40, 40] = True
     patch = Patch(y0=100, x0=200, heights=heights, mask=mask, valid=np.ones_like(mask), filled=filled,
-                  filled_fraction=1.0 / mask.sum(), valid_fraction=1.0)
+                  filled_fraction=1.0 / mask.sum(), valid_fraction=1.0, outline=heights)
     z = 670.0
     mm_px = z / ds.FX
     candidate = type("C", (), {"x_px": 240.0, "y_px": 140.0, "z_mouse_mm": z})()

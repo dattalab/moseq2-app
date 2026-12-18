@@ -288,12 +288,15 @@ class Pass1:
         self.movie = movie
         self.committed = 0
 
-    def commit(self, k: int, raw: np.ndarray, drift_mm: float, crop, mask, prior=None) -> None:
-        """Frame ``k``'s crop (None without an animal) and its picture, after its columns are filled in."""
+    def commit(self, k: int, raw: np.ndarray, drift_mm: float, crop, mask, prior=None, weight=None,
+               outline=None) -> None:
+        """Frame ``k``'s crop (None without an animal), with its soft outline's ``weight`` and, cabled, its height
+        ``prior`` and ``outline`` heights (``output.FrameCache.append``), and its picture, after its columns are
+        filled in."""
         if k != self.committed:
             raise RuntimeError(f"frame {k} was handed back out of order; expected {self.committed}")
         self.committed += 1
-        self.writer.submit(self.cache.append, crop, mask, prior)
+        self.writer.submit(self.cache.append, crop, mask, prior, weight, outline)
         if self.movie is not None:
             self.writer.submit(self.movie.write, raw, drift_mm)
 
@@ -371,7 +374,7 @@ class UntetheredTrack:
         self.cropper.crop(raw, result.centroid_px, result.axis_angle_rad, candidate.z_mouse_mm, result.drift_mm,
                           mask, exterior=(result.exterior_y, result.exterior_x), previous=previous,
                           following=following, out=self.flips.slot(k))
-        self.out.commit(k, raw, result.drift_mm, result.crop_mm, result.mask)
+        self.out.commit(k, raw, result.drift_mm, result.outline_mm, result.mask, weight=result.outline_weight)
 
 
 class CabledTrack:
@@ -438,7 +441,8 @@ class CabledTrack:
         self.cropper.crop(raw, frame.centroid_px, frame.axis_rad, frame.z_mouse_mm, drift, body,
                           exterior=tracked.exterior, cable_mask=cable, cable_height_mm=prior,
                           out=self.flips.slot(k, frame.cable_fraction))
-        self.out.commit(k, raw, drift, frame.heights, frame.flags, frame.prior_heights)
+        self.out.commit(k, raw, drift, frame.heights, frame.flags, frame.prior_heights, frame.outline_weight,
+                        frame.outline_mm)
 
 
 # -- the pass ---------------------------------------------------------------------------------------------------------

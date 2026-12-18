@@ -30,9 +30,11 @@ needs to put those pixels back without letting in wall reflections:
    grouped into components of at least ``Roi3D.min_seed_area_mm2`` with 70 mm² at least 16 mm in from
    the wall. From each seed, candidates join one step at a time (up to 55) when a neighbour within 2
    pixels already joined and their depths differ by at most 30 mm. In front of an opaque wall a
-   candidate must also be no taller than the seed's 95th-percentile height plus
-   ``max(25, min(155, 1.15 (h95 - 25)))``, so a glossy wall's reflection of a walking animal stays
-   out.
+   candidate must also be no taller than the whole seed component's 95th-percentile height plus
+   ``max(25, min(100, 0.50 (h95 - 25)))``, so a glossy wall's reflection of a walking animal stays
+   out. The 70 mm² part 16 mm in only says an animal is there: an animal rearing steeply against the
+   wall has its chest and head within 16 mm of it and only its haunches further in, so the height is
+   taken over the whole component.
 """
 
 from __future__ import annotations
@@ -248,8 +250,8 @@ def _seeds(raw_f, raw_ok, roi3d, d, box):
         component = labels == label
         component_core = component & core
         if int(np.count_nonzero(component_core)) >= min_core_px:
-            h95 = float(np.percentile(heights[component_core], 95))
-            cap = np.float32(h95 + max(25.0, min(155.0, 1.15 * max(0.0, h95 - 25.0))))
+            h95 = float(np.percentile(heights[component], 95))
+            cap = np.float32(h95 + max(25.0, min(100.0, 0.50 * max(0.0, h95 - 25.0))))
             seeds.append((component, cap))
     return seeds, heights
 

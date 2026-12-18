@@ -1,16 +1,21 @@
 """What one extraction writes: the pass-one cache, ``results.h5``, ``results.mp4`` and the acquisition metadata.
 
 **The pass-one cache** (``FrameCache``) holds each frame's crop on disk between the streaming pass and
-the second pass, so memory does not grow with the recording: float16 heights and uint8 masks (the
-cabled track's flags and its float16 height prior beside them), appended in blocks of
-``CACHE_BLOCK`` frames and read back in slabs or by index. It is a temporary file in the output
-folder, deleted when the extraction ends, however it ends.
+the second pass, so memory does not grow with the recording: float16 heights, uint8 masks and the soft
+outline's weight in 255ths (``crop.outline_weight``); the cabled track's flags in place of the masks, and
+beside them its float16 height prior and its float16 outline heights off the body. The untethered
+track's heights are its outline heights, not zeroed off the mask; the cabled track's are the body's
+alone, as its repair reads them. Appended in blocks of ``CACHE_BLOCK`` frames and read back in slabs or
+by index. It is a temporary file in the output folder, deleted when the extraction ends, however it
+ends.
 
 **``results.h5``** (``ResultsFile``), the contract every later step reads:
 
 - ``/frames``: uint8 ``(N, C, C)``, each frame's height above the floor in whole mm, cropped around
-  the animal at the project's pixel size and turned so the head points along ``+x``; zero where no
-  animal was found. ``/frames_mask``: bool, the animal's pixels in it.
+  the animal at the project's pixel size and turned so the head points along ``+x``, its outline soft
+  (``crop.outline_weight``), so heights fade to 0 over a few pixels either side of the mask; zero where
+  no animal was found. ``/frames_mask``: bool, the animal's pixels in it. The frames are not zero
+  outside the mask, so the mask is ``/frames_mask``, never ``frames > 0``.
 - ``/scalars/<name>``: the 17 float32 scalars (``heading.smooth.SCALAR_NAMES``), each with its
   ``description``; NaN where no animal was found, except areas and heights, which are 0.
 - ``/timestamps``: float64, each frame's time in ms, attribute ``unit`` ``milliseconds``.
@@ -162,10 +167,11 @@ def acquisition_metadata(recording) -> tuple[dict, Path | None]:
 class FrameCache:
     """The pass-one cache: each frame's crop on disk (module docstring).
 
-    ``size`` is the crop's side; ``cabled`` adds the height prior. ``append`` takes one frame's float32
-    ``crop``, its ``mask`` (bool, or the cabled track's uint8 flags) and, cabled, its float32 ``prior``.
-    ``close_writing`` flushes the last block; ``slab`` and ``take`` read back float32 heights and the
-    masks or flags.
+    ``size`` is the crop's side; ``cabled`` adds the height prior and the outline heights. ``append`` takes one
+    frame's float32 ``crop``, its ``mask`` (bool, or the cabled track's uint8 flags), its float32 soft outline
+    ``weight`` (the hard mask when None) and, cabled, its float32 ``prior`` and ``outline`` (0 when None). ``close_writing`` flushes the last block;
+    ``slab`` and ``take`` read back float32 heights and the masks or flags, and ``soft`` the weights and outline
+    heights.
     """
 
     def __init__(self, path: str | os.PathLike, size: int, *, cabled: bool = False):
@@ -181,24 +187,36 @@ class FrameCache:
                                                 chunks=chunks)
         self._priors = (self._file.create_dataset("priors", shape, np.float16, maxshape=(None, self.size, self.size),
                                                   chunks=chunks) if self.cabled else None)
+        self._weights = self._file.create_dataset("weights", shape, np.uint8, maxshape=(None, self.size, self.size),
+                                                  chunks=chunks)
+        self._outlines = (self._file.create_dataset("outlines", shape, np.float16,
+                                                    maxshape=(None, self.size, self.size), chunks=chunks)
+                          if self.cabled else None)
         self._block = np.zeros((CACHE_BLOCK, self.size, self.size), np.float16)
         self._block_masks = np.zeros((CACHE_BLOCK, self.size, self.size), np.uint8)
         self._block_priors = np.zeros((CACHE_BLOCK, self.size, self.size), np.float16) if self.cabled else None
+        self._block_weights = np.zeros((CACHE_BLOCK, self.size, self.size), np.uint8)
+        self._block_outlines = np.zeros((CACHE_BLOCK, self.size, self.size), np.float16) if self.cabled else None
         self._filled = 0
 
-    def append(self, crop: np.ndarray | None, mask: np.ndarray | None, prior: np.ndarray | None = None) -> None:
+    def append(self, crop: np.ndarray | None, mask: np.ndarray | None, prior: np.ndarray | None = None,
+               weight: np.ndarray | None = None, outline: np.ndarray | None = None) -> None:
         """Add the next frame; None for a frame without an animal."""
         k = self._filled
         if crop is None:
             self._block[k] = 0
             self._block_masks[k] = 0
+            self._block_weights[k] = 0
             if self.cabled:
                 self._block_priors[k] = 0
+                self._block_outlines[k] = 0
         else:
             self._block[k] = crop
             self._block_masks[k] = mask
+            self._block_weights[k] = _weight_u8(weight, mask)
             if self.cabled:
                 self._block_priors[k] = prior
+                self._block_outlines[k] = 0 if outline is None else outline
         self._filled += 1
         if self._filled == CACHE_BLOCK:
             self._flush()
@@ -209,7 +227,8 @@ class FrameCache:
             return
         start = self.n
         for dataset, block in ((self._crops, self._block), (self._masks, self._block_masks),
-                               (self._priors, self._block_priors)):
+                               (self._priors, self._block_priors), (self._weights, self._block_weights),
+                               (self._outlines, self._block_outlines)):
             if dataset is None:
                 continue
             dataset.resize(start + k, axis=0)
@@ -228,6 +247,13 @@ class FrameCache:
         masks = self._masks[start:stop]
         priors = self._priors[start:stop].astype(np.float32) if self.cabled else None
         return heights, masks, priors
+
+    def soft(self, start: int, stop: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """``(weights, outlines)`` of frames ``[start, stop)``: float32, the weights within ``[0, 1]`` and the outline
+        heights (None untethered, whose heights are its outline heights)."""
+        weights = self._weights[start:stop].astype(np.float32) / np.float32(255.0)
+        outlines = self._outlines[start:stop].astype(np.float32) if self.cabled else None
+        return weights, outlines
 
     def take(self, indices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """``(heights, masks)`` of the increasing frame ``indices``: float32 and uint8."""
@@ -255,17 +281,22 @@ class MemoryCache:
         self._crops: list[np.ndarray] = []
         self._masks: list[np.ndarray] = []
         self._priors: list[np.ndarray] = []
+        self._weights: list[np.ndarray] = []
+        self._outlines: list[np.ndarray] = []
 
     @property
     def n(self) -> int:
         return len(self._crops)
 
-    def append(self, crop, mask, prior=None) -> None:
+    def append(self, crop, mask, prior=None, weight=None, outline=None) -> None:
         shape = (self.size, self.size)
         self._crops.append(np.zeros(shape, np.float16) if crop is None else np.asarray(crop, np.float16))
         self._masks.append(np.zeros(shape, np.uint8) if mask is None else np.asarray(mask, np.uint8))
+        self._weights.append(np.zeros(shape, np.uint8) if crop is None else _weight_u8(weight, mask))
         if self.cabled:
             self._priors.append(np.zeros(shape, np.float16) if prior is None else np.asarray(prior, np.float16))
+            self._outlines.append(np.zeros(shape, np.float16) if crop is None or outline is None
+                                  else np.asarray(outline, np.float16))
 
     def close_writing(self) -> None:
         pass
@@ -277,6 +308,12 @@ class MemoryCache:
                   if self.cabled else None)
         return heights, masks, priors
 
+    def soft(self, start: int, stop: int):
+        weights = np.asarray(self._weights[start:stop], np.float32).reshape(-1, self.size, self.size) / np.float32(255)
+        outlines = (np.asarray(self._outlines[start:stop], np.float32).reshape(-1, self.size, self.size)
+                    if self.cabled else None)
+        return weights, outlines
+
     def take(self, indices):
         indices = [int(i) for i in indices]
         heights = np.asarray([self._crops[i] for i in indices], np.float32).reshape(-1, self.size, self.size)
@@ -287,6 +324,16 @@ class MemoryCache:
         self._crops.clear()
         self._masks.clear()
         self._priors.clear()
+        self._weights.clear()
+        self._outlines.clear()
+
+
+def _weight_u8(weight: np.ndarray | None, mask: np.ndarray) -> np.ndarray:
+    """A soft outline weight within ``[0, 1]`` in 255ths; with none given, the hard mask (the body's bit of the
+    cabled track's flags)."""
+    if weight is None:
+        return np.where((np.asarray(mask, dtype=np.uint8) & 1) > 0, 255, 0).astype(np.uint8)
+    return np.rint(np.clip(np.asarray(weight, dtype=np.float32), 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
 def _even(n: int) -> int:
