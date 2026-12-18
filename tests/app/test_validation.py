@@ -15,7 +15,12 @@ import pandas as pd
 import pytest
 
 from moseq2_app.validation import (
+    COMPARED,
+    FAR_FROM_OTHERS,
     count_frames_with_small_areas,
+    far_cut,
+    get_scalar_anomaly_sessions,
+    robust_z,
     count_stationary_frames,
     make_session_status_dicts,
 )
@@ -50,25 +55,73 @@ def test_a_frame_is_still_under_a_twentieth_of_a_millimetre_a_frame():
     assert count_stationary_frames(recording) == 2
 
 
-def test_small_areas_are_counted_against_the_recordings_own_mean():
-    """A frame is small when its area is two standard deviations under the mean.
+def test_small_areas_are_counted_against_the_recordings_own_median():
+    """A frame is very small when an animal is found and its area is under half the recording's median area.
 
     Measuring the same mouse in units five times larger flags the same frames.
     """
-    areas = pd.DataFrame({"area_px": [100.0] * 19 + [70.0]})
+    areas = pd.DataFrame({"area_px": [100.0] * 19 + [40.0]})
     assert count_frames_with_small_areas(areas) == 1
     assert count_frames_with_small_areas(areas * 5) == 1
 
 
-def test_a_frame_is_small_from_two_standard_deviations_under_the_mean():
-    """Areas with mean 100 and standard deviation 4: 94 is 1.5 below, 90 is 2.5 below.
-
-    Fourteen frames at 100 and one each at 94, 106, 90 and 110 give exactly
-    that mean and standard deviation, so only 90 is counted.
-    """
-    areas = pd.DataFrame({"area_px": [100.0] * 14 + [94.0, 106.0, 90.0, 110.0]})
-    assert areas["area_px"].mean() == 100 and areas["area_px"].std() == 4
+def test_a_frame_is_very_small_under_half_the_median_and_never_without_an_animal():
+    """Median 100 over the frames with an animal: 49 is very small, 50 and 70 are not (70 was, under the old rule
+    of two standard deviations under the mean), and a frame with no animal (area 0) is the missing-animal test's,
+    not this one's. A recording with no animal anywhere has no small frames."""
+    areas = pd.DataFrame({"area_px": [100.0] * 16 + [70.0, 50.0, 49.0, 0.0, 0.0]})
     assert count_frames_with_small_areas(areas) == 1
+    assert count_frames_with_small_areas(pd.DataFrame({"area_px": [0.0] * 5})) == 0
+
+
+def _scalars(means):
+    """A scalar table with two frames per session, each frame at the session's means for the compared measures."""
+    rows = []
+    for uuid, values in means.items():
+        rows += [{"uuid": uuid, **dict(zip(COMPARED, values))}] * 2
+    return pd.DataFrame(rows)
+
+
+def test_the_comparison_flags_only_a_session_far_from_the_others():
+    """Twenty sessions spread about the same means, as ordinary recordings are, flag none; one whose width is far off
+    (further from the median, in robust standard deviations, than ``far_cut``) is the only one flagged, where the
+    elliptic envelope it replaces named about one session in ten whatever they held."""
+    rng = np.random.default_rng(0)
+    ordinary = {f"s{i}": 1 + 0.05 * rng.standard_normal(len(COMPARED)) for i in range(20)}
+    status = {key: {"scalar_anomaly": False} for key in ordinary}
+    found = get_scalar_anomaly_sessions(_scalars(ordinary), status)
+    assert not any(flags["scalar_anomaly"] for flags in found.values())
+
+    odd = {**ordinary, "wide": np.array([1, 1, 2.0, 1, 1, 1])}
+    status = {key: {"scalar_anomaly": False} for key in odd}
+    found = get_scalar_anomaly_sessions(_scalars(odd), status)
+    assert [key for key, flags in found.items() if flags["scalar_anomaly"]] == ["wide"]
+
+
+def test_the_comparison_needs_three_sessions_and_ignores_a_measure_that_doesnt_vary():
+    """Two sessions have nothing to be far from. A measure equal in most sessions has no spread, so it flags no
+    one, while the other measures still compare."""
+    two = {"a": np.ones(len(COMPARED)), "b": 3 * np.ones(len(COMPARED))}
+    found = get_scalar_anomaly_sessions(_scalars(two), {k: {"scalar_anomaly": False} for k in two})
+    assert not any(flags["scalar_anomaly"] for flags in found.values())
+
+    rng = np.random.default_rng(1)
+    same = {f"s{i}": np.r_[1.0, 1 + 0.05 * rng.standard_normal(len(COMPARED) - 1)] for i in range(10)}
+    same["s9"][0] = 5.0
+    found = get_scalar_anomaly_sessions(_scalars(same), {k: {"scalar_anomaly": False} for k in same})
+    assert not any(flags["scalar_anomaly"] for flags in found.values())
+
+
+def test_the_cut_leaves_ordinary_projects_unflagged_19_times_in_20_at_every_size():
+    """The cut grows as the project shrinks, since a few sessions' spread is itself uncertain; at each size,
+    projects of ordinary sessions drawn afresh pass it about one time in twenty (``FAR_FROM_OTHERS``)."""
+    assert FAR_FROM_OTHERS == 0.05
+    cuts = [far_cut(n) for n in (5, 10, 21, 40)]
+    assert cuts == sorted(cuts, reverse=True) and 5.3 < far_cut(21) < 5.6
+    rng = np.random.default_rng(7)
+    for n in (5, 10, 21, 40):
+        most = np.abs(robust_z(rng.standard_normal((1000, n, len(COMPARED))))).max(axis=(1, 2))
+        assert 0.03 < (most > far_cut(n)).mean() < 0.07, n
 
 
 def _extraction(tmp_path, name, timestamps, unit):

@@ -43,6 +43,7 @@ from dataclasses import dataclass
 import click
 
 from moseq2_common.computing import ComputingOptions
+from moseq2_common.help_pages import ANIMALS_PAGE
 from moseq2_common.options import Control, Options, option
 from moseq2_extract.recordings import DEFAULT_MAX_DEPTH, RECORDING_EXTENSIONS
 
@@ -65,7 +66,7 @@ class CableOptions(Options):
         help="Whether the animals wear a cable or an implant. --cable extracts every recording with the cabled "
              "track, which tells the cable from the animal and repairs the parts of the body it hides; "
              "--no-cable extracts them with the untethered track. Setup suggests one from the recordings.",
-        control=Control("choice", "Animals", choices=CABLES, link="Why do you need to know what my animals are?",
+        control=Control("choice", "Animals", choices=CABLES, link=ANIMALS_PAGE,
                         help="Whether your animals wear a cable or an implant, which decides how they are "
                              "extracted."))
 

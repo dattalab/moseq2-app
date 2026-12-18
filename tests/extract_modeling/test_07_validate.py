@@ -6,8 +6,8 @@
 
 The pipeline notebook's Extraction diagnostics step (``moseq2_app.diagnostics.check_extractions``
 under its GUI). It reads every extraction in the project, measures what goes
-wrong often enough to be worth catching early, and names each recording that
-extracted unusually with why, in plain sentences.
+wrong often enough to be worth catching early, and names each recording with
+the most extreme values, a place to start looking, with why, in plain sentences.
 
 Four of the reasons are shares of a recording's frames and are given at five
 percent: frames whose scalars could not be measured, frames with no mouse,

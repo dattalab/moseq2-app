@@ -42,10 +42,13 @@ class Node {
     if (k === "checked") this.checked = true;
   }
   getAttribute(k) { return this.attrs[k]; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(kind, f) { (this.listeners[kind] ||= []).push(f); }
   dispatch(kind, event = {}) { for (const f of this.listeners[kind] || []) f({ target: this, ...event }); }
+  // as the DOM does, anything that isn't a node (an array, null) is appended as its text
   append(...nodes) {
-    for (const n of nodes) {
+    for (let n of nodes) {
+      if (!(n instanceof Node)) n = text(String(n));
       if (n.parent) n.parent.children = n.parent.children.filter((c) => c !== n);
       n.parent = this;
       this.children.push(n);
@@ -301,8 +304,9 @@ def test_the_dashboard_follows_recordings_and_asks_for_what_it_lacks(tmp_path):
       console.log(JSON.stringify(out));
     """)
 
-    assert "Recordings to check" in found["opened"]
-    assert "1 of 3 recordings extracted unusually." in found["opened"]
+    assert "Where to start looking" in found["opened"]
+    assert ("It's worth looking over a handful of extractions. This one had the most extreme values of the 3, so "
+            "it's a good place to start; most turn out fine.") in found["opened"]
     assert "Looks taller than in the other recordings" in found["opened"]
     assert "Keep recordingLeave out" in found["opened"] and "Show extraction" in found["opened"]
     assert "How every recording compares" in found["opened"] and "Export" in found["opened"]
@@ -317,8 +321,45 @@ def test_the_dashboard_follows_recordings_and_asks_for_what_it_lacks(tmp_path):
     assert found["picked"] == ["r1", "r2"]
     assert found["askedSecond"] == [{"action": "series", "id": "r2", "measure": "height_ave_mm"},
                                     {"action": "clips", "start": 5, "end": 15, "ids": ["r2"]}]
-    assert found["chips"] == ["firstflagged×", "second×"]
+    assert found["chips"] == ["firstworth a look×", "second×"]
     assert found["capped"] == ["r1", "r2"] and found["capNote"]
     assert found["cardButtons"] == ["Hide extraction"]
     assert "Left out: first" in found["footer"]
     assert found["afterRemove"] == ["r2"]
+
+
+def test_hovering_a_dot_shows_its_value_and_unit_not_markup(tmp_path):
+    """The tooltip of a dot reads the recording's name, what a click does, and its value with its unit, and "worth
+    a look" for a flagged one; nothing in it is an element turned to text ("[object …]") or a "null"."""
+    found = _node(tmp_path, """
+      const MEASURES = [{ key: "area_mm", label: "Mouse area", unit: "mm²" }];
+      const recordings = [
+        { id: "r1", label: "first", reasons: ["Looks bigger than in the other recordings"], movie: false,
+          values: { area_mm: 1800 } },
+        { id: "r2", label: "second", reasons: [], movie: false, values: { area_mm: 1000 } },
+      ];
+      const model = fakeModel({
+        phase: "extraction", problem: {}, exportable: false, recordings, left_out: [], saved_at: "",
+        measures: MEASURES, frame_measures: MEASURES, picked: [], measure: "area_mm", span: [],
+        limits: { picked: 2, longest: 30, clicked: 10, shown: 20 },
+      });
+      const el = new Node("div");
+      el.connected = true;
+      render({ model, el });
+      const strip = el.byTag("svg").find((s) => s.byClass("m2-hit").length);
+      const hit = strip.byClass("m2-hit")[0];
+      const dots = strip.byClass("m2-dot-flag").concat(strip.byClass("m2-dot"));
+      const tips = [];
+      for (const dot of dots) {
+        hit.dispatch("pointermove", { clientX: Number(dot.attrs.cx), clientY: 0 });
+        tips.push(el.byClass("m2-tip")[0].textContent);
+      }
+      console.log(JSON.stringify({ tips }));
+    """)
+
+    assert len(found["tips"]) == 2
+    flagged, other = found["tips"]
+    assert "first" in flagged and "worth a look" in flagged and "mm²" in flagged
+    assert "second" in other and "mm²" in other and "worth a look" not in other
+    for tip in found["tips"]:
+        assert "[object" not in tip and "null" not in tip, tip

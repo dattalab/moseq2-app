@@ -1,9 +1,10 @@
 """Apply model, as a GUI: labelling new recordings with the project's own model.
 
-``apply_model()`` opens it on the project in the notebook's folder; it is the
-notebook's last cell, after the steps, which the help page "How do I Apply a
-MoSeq Model to New Data?" has a person run after extracting new recordings into
-the project.
+``apply_model()`` opens it on the project in the notebook's folder. It is not
+one of the notebook's cells: the help page ``APPLY_PAGE`` ("Applying a model to
+new recordings") has a person add a cell with those two lines once they have
+extracted new recordings into the project, and the band under the sections links
+that page.
 Opening it reads the project and writes nothing. "Status" is
 ``moseq2_app.apply.status`` (waiting for Fit model, can't label and why, how
 many included recordings have no labels from the model yet, or up to date, when
@@ -35,9 +36,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import traitlets
+
 from moseq2_app.notebook._widget import static_text
 from moseq2_app.notebook.fit import FitWidget, _time_choices
 from moseq2_common.computing import available_cores
+from moseq2_common.help_pages import APPLY_PAGE, wiki_link
 from moseq2_common.options import from_gui, gui_fields, read_settings, to_gui
 from moseq2_model.options import ApplyComputing
 
@@ -60,6 +64,8 @@ class ApplyWidget(FitWidget):
     NAME = "Apply model"
     PHASE = "modeling"
     _esm = static_text("kit.js", "steps.js", "apply.js")
+    #: The help page the band under the sections links: its name and address.
+    help_page = traitlets.Dict(default_value={"page": APPLY_PAGE, "link": wiki_link(APPLY_PAGE)}).tag(sync=True)
 
     # ---- reading the project
     def _read_settings(self) -> tuple[dict, list]:

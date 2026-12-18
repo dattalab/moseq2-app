@@ -63,26 +63,15 @@ import traitlets
 from moseq2_app.notebook._widget import StepWidget, problem_of, session_labels, static_text
 from moseq2_common import capture
 from moseq2_common.errors import ExpectedError, StepStopped
+from moseq2_common.help_pages import FLIP_PAGE, REPORT_PAGE, SEGMENTATION_PAGE, wiki_link
 from moseq2_common.report import reporting
 
 __all__ = ["POINTERS", "PreviewWidget", "extraction_preview"]
 
-#: The wiki's address, and the help pages the pointers lead to (Claude's drafts, for John; not published yet).
-WIKI = "https://github.com/dattalab/moseq2-app/wiki/"
-REPORT_PAGE = "How do I Report a Problem Early in Extraction?"
-SEGMENTATION_PAGE = "How do I Fine-Tune the Segmentation and Tracking Model?"
-FLIP_PAGE = "How do I Fine-Tune the Head and Tail Classifier?"
 ISSUES = "https://github.com/dattalab/moseq2-app/issues"
 #: How long before a picked timeline point the clip starts, in seconds, so the point's stretch sits inside the clip
 #: with a lead-in.
 POINT_LEAD_S = 2.0
-
-
-def wiki_link(page: str) -> str:
-    """The wiki address of the page titled ``page``."""
-    from urllib.parse import quote
-
-    return WIKI + quote(page.replace(" ", "-"), safe="-")
 
 
 #: "What to do": each kind of problem the clips can show, what it means and where it leads (Claude's drafts, for

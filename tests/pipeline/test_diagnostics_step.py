@@ -2,7 +2,7 @@
 
 Running the cell compares every extracted recording, as 1.x's QC cell did
 (today's outlier test and per-recording tests, ``moseq2_app.validation``),
-and opens a GUI showing the recordings that extracted unusually, each with why
+and opens a GUI showing the recordings worth looking at first, each with why
 in a plain sentence, "Show extraction" and a switch between keeping it and
 leaving it out; how every recording compares; any recording's measures frame by
 frame; and two-panel clips of any stretch, made on request and sent to the page
@@ -803,8 +803,11 @@ def test_moseq2_check_extractions_prints_the_flagged_recordings_and_where_the_fi
     found = check(sessions)
     lines = result.stderr.splitlines()
     n = len(found.flagged)
-    assert lines[0] == (f"{n} of 4 recordings extracted unusually. Watch each one's clip and decide whether to leave "
-                        "it out; most turn out fine.")
+    assert lines[0] == (f"It's worth looking over a handful of extractions. These {n} had the most extreme values of "
+                        "the 4, so they're a good place to start: watch each one's clip. Most turn out fine."
+                        if n > 1 else
+                        "It's worth looking over a handful of extractions. This one had the most extreme values of "
+                        "the 4, so it's a good place to start: watch its clip. Most turn out fine.")
     for item in found.flagged:
         assert f"Warning: {item.key}: {'; '.join(item.reasons)}. Its clip: _diagnostics/clips/{item.clip.name}" \
             in lines

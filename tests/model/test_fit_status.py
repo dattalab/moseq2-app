@@ -38,7 +38,8 @@ def test_none_then_each_reason_of_its_own(tmp_path):
 
     set_exclude(project, [])
     assert _own(project)[1] == ["the model doesn't cover yak/depth.avi (Analysis leaves it out until Apply model "
-                                "labels it or the model is fitted again)"]
+                                "labels it or the model is fitted again; the help page "
+                                '"Applying a model to new recordings" says how to open Apply model)']
 
     set_exclude(project, ["xerus/depth.avi", "yak/depth.avi"])
     assert _own(project)[1] == ["the model includes xerus/depth.avi, which Setup now leaves out"]

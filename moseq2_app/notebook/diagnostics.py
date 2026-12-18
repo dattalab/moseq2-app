@@ -1,4 +1,4 @@
-"""Step 4, Extraction diagnostics, as a GUI: the recordings that extracted unusually, how every recording compares,
+"""Step 4, Extraction diagnostics, as a GUI: the recordings worth looking at first, how every recording compares,
 any recording's measures frame by frame, clips of any stretch of it, and leaving recordings out.
 
 ``diagnostics()`` opens it on the project in the notebook's folder. Opening it
@@ -13,7 +13,8 @@ naming each by its folder (W25).
 
 The page shows, top to bottom:
 
-- "Recordings to check": each flagged recording with why, in plain sentences, a
+- "Where to start looking": each flagged recording (the page calls it "worth a
+  look") with why, in plain sentences, a
   "Show extraction" button and, apart from it, a switch between "Keep
   recording" and "Leave out".
 - "How every recording compares": one row per measure, a dot per recording.
