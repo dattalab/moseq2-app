@@ -2,7 +2,10 @@
 
 Setup's recording list (``checklistControl``): "Include all shown" and "Leave
 out all shown" act on the recordings the filter shows, every recording when
-there is no filter, and the bar says how many are shown. The Export button
+there is no filter, and the bar says how many are shown. Rows are selected as a
+file manager selects files (``pickRows``): click, Ctrl-click, Shift-click and
+Ctrl+Shift-click, Ctrl-A and Esc; with rows selected the two buttons act on
+those. The Export button
 (``exportButton``): drawn only while the step has exports, it asks Python for
 them, joins the pieces that come back in order, downloads them as one file under
 the name Python gave, and says when there was nothing to export. A message
@@ -117,6 +120,59 @@ console.log(JSON.stringify({ steps: Object.fromEntries(steps), changes,
     assert [sorted(change) for change in seen["changes"]] == [
         ["saline_example_0", "saline_example_1"], [],
         ["amphetamine_example_0", "amphetamine_example_1", "saline_example_0", "saline_example_1"]]
+
+
+def test_rows_are_selected_as_a_file_manager_selects_files(tmp_path):
+    seen = _node(tmp_path, """
+const order = ["a", "b", "c", "d", "e", "f"];
+const ids = (sel) => [...sel.ids].sort();
+let sel = noSelection();
+const out = {};
+sel = pickRows(sel, "b", order); out.click = ids(sel);
+sel = pickRows(sel, "e", order, { shift: true }); out.shift = ids(sel);
+sel = pickRows(sel, "c", order, { ctrl: true }); out.ctrlOff = ids(sel);
+sel = pickRows(sel, "a", order); out.clickAgain = ids(sel);
+sel = pickRows(sel, "b", order, { shift: true }); out.range = ids(sel);
+sel = pickRows(sel, "d", order, { ctrl: true }); out.ctrlOn = ids(sel);
+sel = pickRows(sel, "f", order, { ctrl: true, shift: true }); out.ctrlShift = ids(sel);
+out.sortedRange = ids(pickRows({ ids: new Set(), anchor: "a" }, "c", ["c", "f", "a"], { shift: true }));
+out.ctrlA = ids(keyRows(sel, ["a", "b"], { ctrlKey: true, key: "a" }));
+out.esc = ids(keyRows(sel, order, { key: "Escape" }));
+out.other = keyRows(sel, order, { key: "x" });
+out.hidden = ids(shownRows({ ids: new Set(["a", "e"]), anchor: "e" }, ["a", "b"]));
+
+const field = { key: "picked", label: "Included", items: order.map((id) => ({ id, label: `rec_${id}` })) };
+const changes = [];
+const checklist = checklistControl(field, [], (left) => changes.push(left));
+const rowOf = (id) => checklist.all((n) => n.attrs["data-id"] === id)[0];
+const click = (id, mods = {}) => { for (const f of rowOf(id).listeners.click) f({ target: rowOf(id), ...mods }); };
+click("b"); click("d", { shiftKey: true });
+out.rowsSelected = checklist.byClass("selected").map((n) => n.attrs["data-id"]);
+out.selectedText = checklist.byClass("m2-selected-text")[0].textContent;
+out.buttons = checklist.all((n) => n.tag === "button").map((n) => n.textContent);
+checklist.button("Leave out selected").click();
+out.leftOut = changes.map((c) => [...c].sort());
+const list = checklist.byClass("m2-checklist")[0];
+for (const f of list.listeners.keydown) f({ key: "Escape", preventDefault() {} });
+out.afterEsc = checklist.all((n) => n.tag === "button").map((n) => n.textContent);
+console.log(JSON.stringify(out));
+""")
+
+    assert seen["click"] == ["b"]
+    assert seen["shift"] == ["b", "c", "d", "e"], "Shift-click selects from the last row clicked"
+    assert seen["ctrlOff"] == ["b", "d", "e"], "Ctrl-click takes a selected row out"
+    assert seen["clickAgain"] == ["a"], "a plain click selects that row alone"
+    assert seen["range"] == ["a", "b"]
+    assert seen["ctrlOn"] == ["a", "b", "d"], "Ctrl-click adds a row"
+    assert seen["ctrlShift"] == ["a", "b", "d", "e", "f"], "Ctrl+Shift-click adds the range from the last Ctrl-click"
+    assert seen["sortedRange"] == ["a", "c", "f"], "a range runs in the order the rows are shown"
+    assert seen["ctrlA"] == ["a", "b"] and seen["esc"] == [] and seen["other"] is None
+    assert seen["hidden"] == ["a"], "a row the filter hides leaves the selection"
+    assert seen["rowsSelected"] == ["b", "c", "d"]
+    assert seen["selectedText"] == "3 selected"
+    assert seen["buttons"] == ["Include selected", "Leave out selected"]
+    assert seen["leftOut"] == [["b", "c", "d"]], "the button acts on the selected rows only"
+    assert seen["afterEsc"] == ["Include all shown", "Leave out all shown"], "with none selected, on every row shown"
 
 
 def test_the_export_button_downloads_the_pieces_joined_in_order(tmp_path):

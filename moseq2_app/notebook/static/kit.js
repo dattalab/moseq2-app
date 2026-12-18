@@ -48,51 +48,123 @@ function choiceControl(field, value, onChange) {
   return h("div", {}, select, hint ? h("div", {}, noteChip(hint, warn)) : null);
 }
 
+// ---- Selecting rows of a list as a file manager selects files
+
+// A list's selection: `ids`, the rows selected, and `anchor`, the row a Shift-click's range starts from.
+function noSelection() {
+  return { ids: new Set(), anchor: null };
+}
+
+// The selection after a click on row `id`, the rows shown in `order` (as the list shows them, sorted and
+// filtered). A click selects that row alone; Ctrl-click (Cmd-click on a Mac) adds it or takes it out;
+// Shift-click selects every row shown from the last row clicked to this one; Ctrl+Shift-click adds that range.
+function pickRows(sel, id, order, { ctrl = false, shift = false } = {}) {
+  const from = order.indexOf(sel.anchor), to = order.indexOf(id);
+  if (shift && from >= 0 && to >= 0) {
+    const range = order.slice(Math.min(from, to), Math.max(from, to) + 1);
+    return { ids: new Set(ctrl ? [...sel.ids, ...range] : range), anchor: sel.anchor };
+  }
+  if (ctrl) {
+    const ids = new Set(sel.ids);
+    if (ids.has(id)) ids.delete(id); else ids.add(id);
+    return { ids, anchor: id };
+  }
+  return { ids: new Set([id]), anchor: id };
+}
+
+// `pickRows` for a click event.
+function clickRows(sel, id, order, event) {
+  return pickRows(sel, id, order, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey });
+}
+
+// The selection after a key pressed in the list: Ctrl-A (Cmd-A) selects every row shown, Esc clears it; null
+// for any other key, which the list leaves to the page.
+function keyRows(sel, order, event) {
+  if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "a") {
+    return { ids: new Set(order), anchor: sel.anchor };
+  }
+  if (event.key === "Escape") return noSelection();
+  return null;
+}
+
+// The selection kept to the rows shown: a filter that hides a selected row takes it out of the selection, so
+// the bar's actions never reach a row the person can't see.
+function shownRows(sel, order) {
+  const shown = new Set(order);
+  return { ids: new Set([...sel.ids].filter((id) => shown.has(id))), anchor: shown.has(sel.anchor) ? sel.anchor : null };
+}
+
+// What a list's bar says about its selection (Claude's draft, for John): how many are selected, or how to select.
+function selectionText(n) {
+  if (n) return `${n} selected`;
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || "");
+  return `Click to select a row; ${mac ? "⌘" : "Ctrl"}-click or Shift-click to select several`;
+}
+
 // Items to include or leave out: a filterable checklist, ticked means included.
-// `value` is the list of item ids left out. "Include all shown" and "Leave out all shown" act
-// on the items the filter shows, every item when there is no filter.
-const UI = {};  // per-control view state (filter text, scroll) that survives a repaint
+// `value` is the list of item ids left out. Each row's checkbox includes or leaves out that row; clicking the
+// rest of a row selects it (`pickRows`), and the bar's two buttons include or leave out the selected rows, or
+// every row the filter shows when none is selected.
+const UI = {};  // per-control view state (filter text, scroll, selection) that survives a repaint
 
 function checklistControl(field, value, onChange) {
   const off = new Set(value);
   const items = field.items;
   const wrap = h("div", {});
-  const ui = UI[field.key] || (UI[field.key] = { filter: "", scroll: 0 });
+  const ui = UI[field.key] || (UI[field.key] = { filter: "", scroll: 0, sel: noSelection(), focused: false });
   const visible = () => items.filter((it) => it.label.toLowerCase().includes(ui.filter));
+  const order = () => visible().map((it) => it.id);
+  const selected = () => shownRows(ui.sel, order()).ids;
+  // what the buttons act on: the selected rows, or every row shown when none is selected
+  const targets = () => { const sel = selected(); return sel.size ? visible().filter((it) => sel.has(it.id)) : visible(); };
 
   const countText = h("span", { class: "m2-count-text" });
   const meterFill = h("span", {});
   const count = h("div", { class: "m2-count" }, countText, h("div", { class: "m2-meter" }, meterFill));
   const shownText = h("span", { class: "m2-shown-text", "aria-live": "polite" });
-  const list = h("div", { class: "m2-checklist", role: "group", "aria-label": field.label,
-    onscroll: (e) => { ui.scroll = e.target.scrollTop; } });
-  const setShown = (included) => {
-    for (const it of visible()) if (included) off.delete(it.id); else off.add(it.id);
+  const selectedText = h("span", { class: "m2-selected-text", "aria-live": "polite" });
+  const select = (sel) => { ui.sel = sel; paint(); };
+  const list = h("div", { class: "m2-checklist", role: "listbox", "aria-multiselectable": "true",
+    "aria-label": field.label, tabindex: "0",
+    onscroll: (e) => { ui.scroll = e.target.scrollTop; },
+    onfocus: () => { ui.focused = true; }, onblur: () => { ui.focused = false; },
+    onkeydown: (e) => {
+      const sel = keyRows(ui.sel, order(), e);
+      if (sel) { e.preventDefault(); select(sel); }
+    } });
+  const setTargets = (included) => {
+    for (const it of targets()) if (included) off.delete(it.id); else off.add(it.id);
     paint();
     onChange([...off]);
   };
-  const includeShown = h("button", { class: "m2-button quiet", type: "button", onclick: () => setShown(true) },
-    "Include all shown");
-  const leaveShown = h("button", { class: "m2-button quiet", type: "button", onclick: () => setShown(false) },
-    "Leave out all shown");
+  const includeButton = h("button", { class: "m2-button quiet", type: "button", onclick: () => setTargets(true) });
+  const leaveButton = h("button", { class: "m2-button quiet", type: "button", onclick: () => setTargets(false) });
 
   function paint() {
     const shownItems = visible();
+    const sel = selected();
     countText.textContent = `${items.length - off.size} of ${items.length} included`;
     meterFill.style.width = `${100 * (items.length - off.size) / items.length}%`;
     shownText.textContent = shownItems.length === items.length
       ? `All ${items.length} shown` : `${shownItems.length} of ${items.length} shown`;
-    includeShown.disabled = !shownItems.some((it) => off.has(it.id));
-    leaveShown.disabled = !shownItems.some((it) => !off.has(it.id));
+    selectedText.textContent = selectionText(sel.size);
+    includeButton.textContent = sel.size ? "Include selected" : "Include all shown";
+    leaveButton.textContent = sel.size ? "Leave out selected" : "Leave out all shown";
+    includeButton.disabled = !targets().some((it) => off.has(it.id));
+    leaveButton.disabled = !targets().some((it) => !off.has(it.id));
     list.replaceChildren(...shownItems
       .map((it) => {
         const included = !off.has(it.id);
         const box = h("input", { class: "m2-box", type: "checkbox", checked: included,
+          "aria-label": `Include ${it.label}`,
           onchange: (e) => {
             if (e.target.checked) off.delete(it.id); else off.add(it.id);
             onChange([...off]);
           } });
-        return h("label", { class: included ? "m2-check" : "m2-check off" },
+        const classes = ["m2-check", included ? "" : "off", sel.has(it.id) ? "selected" : ""].filter(Boolean);
+        return h("div", { class: classes.join(" "), role: "option", "aria-selected": sel.has(it.id) ? "true" : "false",
+          "data-id": it.id,
+          onclick: (e) => { if (e.target !== box) select(clickRows(ui.sel, it.id, order(), e)); } },
           box,
           h("span", { class: "m2-check-name" }, it.label),
           included ? h("span", {}) : h("span", { class: "m2-tag" }, "left out"),
@@ -105,8 +177,12 @@ function checklistControl(field, value, onChange) {
     oninput: (e) => { ui.filter = e.target.value.toLowerCase(); paint(); } });
 
   paint();
-  wrap.append(h("div", { class: "m2-checklist-bar" }, count, search, shownText, includeShown, leaveShown), list);
-  requestAnimationFrame(() => { list.scrollTop = ui.scroll; });
+  wrap.append(h("div", { class: "m2-checklist-bar" }, count, search, shownText, includeButton, leaveButton),
+    h("div", { class: "m2-selection-line" }, selectedText), list);
+  requestAnimationFrame(() => {
+    list.scrollTop = ui.scroll;
+    if (ui.focused && list.focus) list.focus();
+  });
   return wrap;
 }
 

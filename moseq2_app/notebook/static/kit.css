@@ -399,3 +399,22 @@
 }
 .m2-export:disabled::before { opacity: 0.5; }
 .m2-export-note { font-size: 12.5px; color: var(--m2-soft); }
+
+/* Rows selected as a file manager selects files (`pickRows` in kit.js). */
+.m2-check, .m2-group-row .m2-check-name { user-select: none; -webkit-user-select: none; }
+.m2-check.selected, .m2-group-row.selected { background: var(--m2-navy-ring); }
+.m2-check.selected:hover, .m2-group-row.selected:hover { background: var(--m2-navy-ring); }
+.m2-checklist:focus-visible, .m2-plan:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--m2-navy-ring); }
+.m2-selection-line { font-size: 12.5px; color: var(--m2-soft); margin: -4px 0 6px 2px; }
+.m2-group-row { cursor: pointer; }
+
+/* Assign groups' table import: the column choices, the first rows, and what matched. */
+.m2-import { border: 1px solid var(--m2-rule); border-radius: 8px; padding: 10px 12px; margin: 0 0 10px 0; background: var(--m2-raised); display: grid; gap: 8px; }
+.m2-import-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.m2-import-choices { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.m2-import-choices label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.m2-import-table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+.m2-import-table th, .m2-import-table td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--m2-rule); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.m2-import-table th { color: var(--m2-soft); font-weight: 600; }
+.m2-import-table .chosen { background: var(--m2-navy-tint); }
+.m2-import-more { font-size: 12px; color: var(--m2-soft); }

@@ -192,11 +192,13 @@ def test_a_1_5_project_stops_before_anything_is_written(tmp_path, args):
     (["saline_example_1/depth.avi"], "1 argument (saline_example_1/depth.avi)"),
     (["--matching", "saline", "a", "b"], "--matching saline and 2 arguments (a b)"),
     (["--matching", "saline"], "--matching saline and 0 arguments"),
+    (["--from-table", "groups.csv", "a", "b"], "--from-table groups.csv and 2 arguments (a b)"),
 ])
-def test_other_arguments_are_a_usage_error_naming_the_three_forms(project, args, given):
+def test_other_arguments_are_a_usage_error_naming_the_four_forms(project, args, given):
     result = _run(["assign-groups", *args], project.folder)
 
     assert result.exit_code == 2
     assert (f"Error: `moseq2 assign-groups` was given {given}. It takes a recording and its group (`moseq2 "
-            "assign-groups RECORDING GROUP`), text and a group (`moseq2 assign-groups --matching TEXT GROUP`), or "
-            "nothing, to list each recording's group.") in " ".join(result.stderr.split())
+            "assign-groups RECORDING GROUP`), text and a group (`moseq2 assign-groups --matching TEXT GROUP`), a "
+            "table of groups (`moseq2 assign-groups --from-table FILE`), or nothing, to list each recording's "
+            "group.") in " ".join(result.stderr.split())
