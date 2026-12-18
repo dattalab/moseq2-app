@@ -5,7 +5,7 @@ where fitting runs.
 reads the project and writes nothing. "Status" is
 ``moseq2_app.status.step_status`` (not run yet, up to date, out of date and why,
 waiting for Scores and changepoints while that has never run, or how far a
-running fit has got, W43, "Getting ready…" until its first round ends,
+running fit has got, W43, or the stage it is at until its first round ends,
 ``moseq2_model.project.fit_running_text``; while the scores are out of date or
 being computed the button stays live with a note saying so, and asks first
 whether to go ahead with them, decision 9); "Results",

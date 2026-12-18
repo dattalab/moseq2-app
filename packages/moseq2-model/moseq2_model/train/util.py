@@ -13,6 +13,7 @@ from cytoolz import valmap, itemmap
 from collections import OrderedDict, defaultdict
 from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.report import checkpoint, current, progress
+from moseq2_model import stages
 
 # Importing jax, as jax_moseq does, draws from numpy's global random generator. The project layer imports this
 # module on a fit's first use rather than when it is imported, so the generator's state is put back: a fit seeded
@@ -21,6 +22,10 @@ _before_jax = np.random.get_state()
 from jax_moseq.utils import check_for_nans  # noqa: E402 -- between taking and putting back the state
 np.random.set_state(_before_jax)
 del _before_jax
+
+from moseq2_model.train.backend import use_compile_cache  # noqa: E402
+
+use_compile_cache()
 
 #: The progress bar of a fit's rounds, as the command line shows it (W31).
 FIT_BAR = "Fitting the model"
@@ -131,7 +136,7 @@ def round_line(i, n, median_frames, fps, target_frames=None):
     return line + f", aiming for {target_frames / fps:.2f} s."
 
 
-def train_model(model, num_iter=300, *, target_frames=None, fps=30.0, report_every=REPORT_EVERY):
+def train_model(model, num_iter=300, *, target_frames=None, fps=30.0, report_every=REPORT_EVERY, save=None):
     """Run ``num_iter`` rounds of fitting on ``model``, aiming its syllables at ``target_frames`` frames.
 
     After each round the labels' median syllable length is measured (``median_syllable_frames``); with
@@ -139,26 +144,52 @@ def train_model(model, num_iter=300, *, target_frames=None, fps=30.0, report_eve
     without it kappa stays as it is. Every round advances the bar ``FIT_BAR`` and checks whether the person asked
     the fit to stop (``moseq2_common.report.checkpoint``); every ``report_every`` rounds a status line says how
     long syllables last (``round_line``, at ``fps`` frames a second). A round that leaves a NaN in the model raises
-    ``FitNaNError`` and nothing more is fitted.
+    ``FitNaNError`` and nothing more is fitted. Before the first round a status line says jax is compiling the
+    sampler (``moseq2_model.stages.COMPILING``); a fit continued from its save says so instead
+    (``moseq2_model.stages.CONTINUING``), and says how long syllables last after its first round.
+
+    ``save`` (a ``moseq2_model.train.saves.FitSave``) is the fit's save: a save of this fit is continued from,
+    and the fit saves as it goes (``FitSave.due``), after its last round, and when it is stopped or ended by a
+    signal, at the last round it finished; a round that leaves a NaN is never saved.
 
     Returns ``(model, log_likelihood, labels, kappa_history, median_history)``: the kappa each round ran with and
     the median syllable length, in frames, it gave.
     """
     kappa_history, median_history = [], []
+    start = 0
     with progress(FIT_BAR, num_iter, unit="rounds") as bar:
-        for itr in range(num_iter):
-            checkpoint()
-            kappa = float(model.kappa)
-            model.resample_model()
-            check_model_for_nans(model, itr + 1, num_iter)
-            median = median_syllable_frames(model)
-            kappa_history.append(kappa)
-            median_history.append(median)
-            if target_frames is not None and itr + 1 < num_iter and np.isfinite(median) and median > 0:
-                model.set_kappa(kappa * target_frames / median)
-            bar.advance()
-            if (itr + 1) % report_every == 0 or itr + 1 == num_iter:
-                current().status(round_line(itr + 1, num_iter, median, fps, target_frames))
+        if save is not None:
+            resumed = save.resume(model)
+            if resumed is not None:
+                start, kappa_history, median_history = resumed.rounds, resumed.kappa_history, resumed.median_history
+                bar.advance(start)
+        if start == 0:
+            current().status(stages.COMPILING)
+        # The fit's state after the last round it finished, for the save made when it stops partway.
+        done = (start, getattr(model, "model_dict", None), float(model.kappa))
+        try:
+            for itr in range(start, num_iter):
+                checkpoint()
+                kappa = float(model.kappa)
+                model.resample_model()
+                check_model_for_nans(model, itr + 1, num_iter)
+                median = median_syllable_frames(model)
+                kappa_history.append(kappa)
+                median_history.append(median)
+                if target_frames is not None and itr + 1 < num_iter and np.isfinite(median) and median > 0:
+                    model.set_kappa(kappa * target_frames / median)
+                done = (itr + 1, model.model_dict if save is not None else None, float(model.kappa))
+                if save is not None and save.due(itr + 1):
+                    save.save(*done, kappa_history, median_history)
+                bar.advance()
+                if (itr + 1) % report_every == 0 or itr + 1 == num_iter or (start and itr == start):
+                    current().status(round_line(itr + 1, num_iter, median, fps, target_frames))
+        except FitNaNError:
+            raise
+        except BaseException:
+            if save is not None and done[0] > start:
+                save.save(*done, kappa_history, median_history)
+            raise
     return model, model.log_likelihood(), get_labels_from_model(model), kappa_history, median_history
 
 

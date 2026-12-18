@@ -27,7 +27,8 @@ import numpy as np
 from ruamel.yaml import YAML
 from ruamel.yaml.representer import RepresenterError
 
-__all__ = ["UnwritableValueError", "dump_block_yaml", "dump_yaml", "read_yaml", "write_config", "write_yaml"]
+__all__ = ["UnwritableValueError", "dump_block_yaml", "dump_yaml", "read_record_yaml", "read_yaml", "write_config",
+           "write_yaml"]
 
 _ADVICE = (
     "If you set this value, change it to text, a number, true/false, a list or a "
@@ -188,6 +189,80 @@ def read_yaml(path_or_stream):
         return _parser().load(path_or_stream)
     with open(path_or_stream, "r") as handle:
         return _parser().load(handle)
+
+
+#: YAML 1.2's core schema, as ``ruamel``'s safe loader resolves plain scalars: (tag, pattern, first characters).
+_CORE_SCHEMA = (
+    ("tag:yaml.org,2002:bool", r"^(?:true|True|TRUE|false|False|FALSE)$", "tTfF"),
+    ("tag:yaml.org,2002:int", r"^(?:[-+]?[0-9_]+|0o[0-7_]+|0x[0-9a-fA-F_]+)$", "-+0123456789"),
+    ("tag:yaml.org,2002:float",
+     r"^(?:[-+]?(?:[0-9][0-9_]*)(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|[-+]?\.[0-9_]+(?:[eE][-+]?[0-9]+)?"
+     r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$", "-+0123456789."),
+    ("tag:yaml.org,2002:null", r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
+    ("tag:yaml.org,2002:timestamp",
+     r"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?"
+     r"(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?"
+     r"(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$", "0123456789"),
+)
+
+
+def _core_int(loader, node):
+    text = loader.construct_scalar(node).replace("_", "")
+    sign = -1 if text.startswith("-") else 1
+    text = text.lstrip("+-")
+    if text.startswith("0o"):
+        return sign * int(text[2:], 8)
+    if text.startswith("0x"):
+        return sign * int(text[2:], 16)
+    return sign * int(text)
+
+
+def _ordered_map(loader, node):
+    """An ``!!omap`` (a sequence of one-pair mappings) as a dict in its order, as ``ruamel`` reads one."""
+    out = {}
+    for item in node.value:
+        for key, value in item.value:
+            out[loader.construct_object(key, deep=True)] = loader.construct_object(value, deep=True)
+    return out
+
+
+_FAST = None
+
+
+def _fast_loader():
+    """A PyYAML loader reading YAML 1.2's core schema as ``ruamel``'s safe loader does, on libyaml's C parser
+    (``CSafeLoader``) where PyYAML has it; None without PyYAML."""
+    global _FAST
+    if _FAST is None:
+        import re
+
+        try:
+            import yaml as pyyaml
+        except ImportError:
+            _FAST = False
+            return None
+
+        class Loader(getattr(pyyaml, "CSafeLoader", pyyaml.SafeLoader)):
+            yaml_implicit_resolvers: dict = {}
+
+        for tag, pattern, first in _CORE_SCHEMA:
+            Loader.add_implicit_resolver(tag, re.compile(pattern), list(first))
+        Loader.add_constructor("tag:yaml.org,2002:int", _core_int)
+        Loader.add_constructor("tag:yaml.org,2002:omap", _ordered_map)
+        _FAST = Loader
+    return _FAST or None
+
+
+def read_record_yaml(text: str):
+    """Parse a record's YAML text (``moseq2_common.records``) as ``read_yaml`` would, about twenty times as fast:
+    on libyaml's C parser, with YAML 1.2's core schema, which is how ``ruamel`` reads the plain scalars a record
+    holds. ``read_yaml`` reads it without PyYAML."""
+    loader = _fast_loader()
+    if loader is None:
+        return read_yaml(io.StringIO(text))
+    import yaml as pyyaml
+
+    return pyyaml.load(text, Loader=loader)
 
 
 def write_yaml(data, path_or_stream):

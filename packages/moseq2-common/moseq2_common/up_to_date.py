@@ -73,6 +73,7 @@ Nothing here computes an output or writes to the project.
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import importlib
 import importlib.util
@@ -518,9 +519,11 @@ class Walk:
         if key not in self._records:
             try:
                 if record_file is not None:
-                    from moseq2_common.yaml import read_yaml
+                    from moseq2_common.reading import kept
+                    from moseq2_common.yaml import read_record_yaml
 
-                    found = read_yaml(str(record_file))
+                    found = copy.deepcopy(kept("record", record_file,
+                                               lambda: read_record_yaml(Path(record_file).read_text())))
                 else:
                     from moseq2_common.records import read_record
 

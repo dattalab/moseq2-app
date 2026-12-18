@@ -69,6 +69,41 @@ BY_SYLLABLE = {
 LABELS = ("states", "z")
 
 
+def compile_cache_folder():
+    """Where jax keeps the samplers it compiles, across fits: ``JAX_COMPILATION_CACHE_DIR`` when set, else
+    ``moseq2/jax`` in the user's cache folder (``LOCALAPPDATA`` on Windows, ``~/Library/Caches`` on macOS,
+    ``XDG_CACHE_HOME`` or ``~/.cache`` elsewhere)."""
+    import os
+    import sys
+    from pathlib import Path
+
+    if os.environ.get("JAX_COMPILATION_CACHE_DIR"):
+        return Path(os.environ["JAX_COMPILATION_CACHE_DIR"])
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "moseq2" / "jax"
+
+
+def use_compile_cache():
+    """Turn on jax's persistent compilation cache in ``compile_cache_folder()``, so a fit after the first reuses
+    the sampler the first compiled for the same shapes rather than compiling it again. A folder that can't be made
+    leaves the cache off: the fit compiles as it would without it."""
+    import jax
+
+    folder = compile_cache_folder()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    jax.config.update("jax_compilation_cache_dir", str(folder))
+    # Every compile is kept, not only those over a second: a fit's set-up compiles many small functions.
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
+
+
 def ar_striding(data, nlags):
     """Rows of ``[x_t, ..., x_{t+nlags}]``, oldest lag first.
 
@@ -662,6 +697,18 @@ class JaxARHMM(object):
     def model_dict(self):
         """The underlying jax-moseq model, for saving and checkpointing."""
         return self._model
+
+    def restore_fit_state(self, state):
+        """Put the fit in the state ``state`` holds: a jax-moseq model dictionary as a fit's save holds it
+        (``moseq2_model.train.saves``), its arrays as numpy arrays. The parameters, states, hyperparameters and
+        the random number generator's key (``seed``) all come from it, so the next sweep is the one the saved fit
+        would have run next."""
+        import jax
+        import jax.numpy as jnp
+
+        self._model = jax.tree_util.tree_map(
+            lambda value: jnp.asarray(value) if isinstance(value, np.ndarray) else value, state)
+        self._clear_derived()
 
 
 # The four concrete classes carry the names the pyhsmm-backed classes had.
