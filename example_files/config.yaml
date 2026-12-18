@@ -58,7 +58,7 @@ computing:
   fit-model: {cluster_type: local, cores: null, partition: short, memory: 16GB, 
       wall_time: auto, prefix: ''}
   scores-and-changepoints: {cluster_type: local, cores: null, partition: short, 
-      memory: 32GB, wall_time: 6:00:00, prefix: ''}
-  train-pca: {cluster_type: local, cores: null, partition: short, memory: 64GB, 
+      memory: 8GB, wall_time: 6:00:00, prefix: ''}
+  train-pca: {cluster_type: local, cores: null, partition: short, memory: 8GB, 
       wall_time: 6:00:00, prefix: ''}
 exclude: []

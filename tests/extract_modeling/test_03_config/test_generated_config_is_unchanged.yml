@@ -33,14 +33,14 @@ computing:
   scores-and-changepoints:
     cluster_type: local
     cores: null
-    memory: 32GB
+    memory: 8GB
     partition: short
     prefix: ''
     wall_time: '6:00:00'
   train-pca:
     cluster_type: local
     cores: null
-    memory: 64GB
+    memory: 8GB
     partition: short
     prefix: ''
     wall_time: '6:00:00'
