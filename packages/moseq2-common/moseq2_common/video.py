@@ -43,10 +43,11 @@ class VideoWriter:
     Extraction and crowd movies write in chunks and keep the file open
     between them. ``communicate`` flushes whatever the encoder is still
     holding, writes the container's trailer and closes the file; calling it
-    twice is harmless.
+    twice is harmless. ``options`` are the encoder's own settings (x264's
+    ``preset``, for one), None for its defaults.
     """
 
-    def __init__(self, filename, codec, pix_fmt, frame_size, fps, threads):
+    def __init__(self, filename, codec, pix_fmt, frame_size, fps, threads, options=None):
         # The mp4 index goes ahead of the frames, so a browser can show the
         # first frame and seek without fetching the whole file. Other
         # containers ignore the flag.
@@ -61,6 +62,8 @@ class VideoWriter:
         self.stream.pix_fmt = pix_fmt
         self.stream.thread_type = "AUTO"
         self.stream.codec_context.thread_count = threads
+        if options:
+            self.stream.options = dict(options)
 
     def write(self, frame, format):
         """Encode one ``(height, width)`` or ``(height, width, 3)`` array."""

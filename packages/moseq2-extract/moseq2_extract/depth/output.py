@@ -37,9 +37,9 @@ so a recording is extracted exactly when its ``results.h5`` exists.
 **``results.mp4``** (``Movie``): one frame per extracted frame, H.264 in ``yuv420p`` with the index at
 the front, showing the heights over the arena's bounding box in matplotlib's ``jet`` from
 ``MOVIE_HEIGHTS_MM[0]`` to ``MOVIE_HEIGHTS_MM[1]`` mm, as the streaming pass measured them. Its frames
-are coloured on the streaming pass's writer thread (``loop.Writer``) and encoded on ``MOVIE_THREADS``
-threads of the encoder's own, whatever the extraction's thread count, so a recording's movie is the same
-file however many cores it was extracted with.
+are coloured on the streaming pass's writer thread (``loop.Writer``) and encoded at x264's ``MOVIE_PRESET`` on
+``MOVIE_THREADS`` threads of the encoder's own, whatever the extraction's thread count, so a recording's movie is
+the same file however many cores it was extracted with.
 """
 
 from __future__ import annotations
@@ -55,8 +55,8 @@ import numpy as np
 
 from moseq2_common.timestamps import FRAME_RATE_PATH
 
-__all__ = ["CACHE_BLOCK", "FLIPS_DESCRIPTION", "MISC_FILES", "MOVIE_HEIGHTS_MM", "MOVIE_THREADS", "SCALAR_DESCRIPTIONS",
-           "FrameCache", "MemoryCache", "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
+__all__ = ["CACHE_BLOCK", "FLIPS_DESCRIPTION", "MISC_FILES", "MOVIE_HEIGHTS_MM", "MOVIE_PRESET", "MOVIE_THREADS",
+           "SCALAR_DESCRIPTIONS", "FrameCache", "MemoryCache", "Movie", "ResultsFile", "acquisition_metadata", "write_misc_metadata"]
 
 #: Frames per block the cache appends, and its h5 chunk length.
 CACHE_BLOCK = 64
@@ -67,8 +67,13 @@ MOVIE_MAX_SIDE = 480
 #: The movie encoder's threads. x264 encodes a different (equally good) file for each thread count, so the count
 #: is fixed rather than taken from the cores an extraction is given.
 MOVIE_THREADS = 2
+#: The movie encoder's x264 preset. The movie is a preview: ``veryfast`` encodes a frame in about half the CPU time
+#: of x264's default (``medium``), time the streaming pass's networks share the extraction's cores with.
+MOVIE_PRESET = "veryfast"
 #: Frames per block written to ``results.h5``'s chunked datasets.
 _H5_CHUNK = 256
+#: ``results.h5``'s compression: gzip at level 1, which writes in about half the time of h5py's default level 4.
+_GZIP = {"compression": "gzip", "compression_opts": 1}
 
 #: Each scalar's description, as ``results.h5`` stores it.
 SCALAR_DESCRIPTIONS = {
@@ -311,7 +316,7 @@ class Movie:
         self.size = (_even(int(round(w * scale))), _even(int(round(h * scale))))
         self._colours = (matplotlib.colormaps["jet"](np.arange(256))[:, :3] * 255).astype(np.uint8)
         self._writer = VideoWriter(path, "h264", "yuv420p", self.size, fps if fps and math.isfinite(fps) else 30,
-                                   max(1, int(threads)))
+                                   max(1, int(threads)), options={"preset": MOVIE_PRESET})
         low, high = MOVIE_HEIGHTS_MM
         self._low, self._gain = np.float32(low), np.float32(255.0 / (high - low))
         self.n = 0
@@ -356,11 +361,11 @@ class ResultsFile:
         self.file = h5py.File(self.path, "w")
         chunks = (min(_H5_CHUNK, max(1, self.n)), self.size, self.size)
         self.frames = self.file.create_dataset("frames", (self.n, self.size, self.size), np.uint8,
-                                               chunks=chunks, compression="gzip")
+                                               chunks=chunks, **_GZIP)
         self.frames.attrs["description"] = ("Height above the floor in whole mm, cropped around the animal and "
                                             "turned so its head points along +x (frames x rows x columns)")
         self.masks = self.file.create_dataset("frames_mask", (self.n, self.size, self.size), bool, chunks=chunks,
-                                              compression="gzip")
+                                              **_GZIP)
         self.masks.attrs["description"] = "The animal's pixels in each frame: true is the animal"
 
     def write_frames(self, start: int, frames: np.ndarray, masks: np.ndarray) -> None:
@@ -373,13 +378,13 @@ class ResultsFile:
         """The 17 scalars, the timestamps and the flips, False on every frame."""
         for name, values in scalars.items():
             dataset = self.file.create_dataset(f"scalars/{name}", data=np.asarray(values, np.float32),
-                                               compression="gzip")
+                                               **_GZIP)
             dataset.attrs["description"] = SCALAR_DESCRIPTIONS[name]
-        ts = self.file.create_dataset("timestamps", data=np.asarray(timestamps_ms, np.float64), compression="gzip")
+        ts = self.file.create_dataset("timestamps", data=np.asarray(timestamps_ms, np.float64), **_GZIP)
         ts.attrs["description"] = "Each frame's time"
         ts.attrs["unit"] = "milliseconds"
         flipped = self.file.create_dataset("metadata/extraction/flips", data=np.zeros(len(timestamps_ms), bool),
-                                           compression="gzip")
+                                           **_GZIP)
         flipped.attrs["description"] = FLIPS_DESCRIPTION
 
     def write_metadata(self, *, uuid: str, fps: float, acquisition: dict, roi: np.ndarray, true_depth_mm: float,
@@ -399,7 +404,7 @@ class ResultsFile:
                 f.create_dataset(f"metadata/acquisition/{key}", data=json.dumps(value))
             else:
                 f.create_dataset(f"metadata/acquisition/{key}", data=value)
-        roi_set = f.create_dataset("metadata/extraction/roi", data=np.asarray(roi, bool), compression="gzip")
+        roi_set = f.create_dataset("metadata/extraction/roi", data=np.asarray(roi, bool), **_GZIP)
         roi_set.attrs["description"] = "The arena floor in the raw frame"
         depth = f.create_dataset("metadata/extraction/true_depth", data=float(true_depth_mm))
         depth.attrs["description"] = "The arena floor's depth, in mm"
@@ -410,7 +415,7 @@ class ResultsFile:
             group.attrs[key] = _plain(value)
         qc = f.create_group("metadata/extraction/qc")
         for key, values in qc_frames.items():
-            qc.create_dataset(key, data=values, compression="gzip")
+            qc.create_dataset(key, data=values, **_GZIP)
         qc.attrs["summary"] = json.dumps(qc_summary)
 
     def close(self) -> None:
