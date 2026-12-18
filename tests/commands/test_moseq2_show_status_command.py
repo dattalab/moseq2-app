@@ -273,7 +273,7 @@ def test_a_running_fit_says_how_far_it_has_got(tmp_path, in_folder, monkeypatch,
 
 
 @pytest.mark.parametrize("labelling", [False, True])
-def test_a_fit_before_its_first_round_ends_is_getting_ready(tmp_path, in_folder, monkeypatch, labelling):
+def test_a_fit_before_its_first_round_ends_says_it_is_starting(tmp_path, in_folder, monkeypatch, labelling):
     """A fit none of whose rounds has ended says it is getting ready, as its GUI does, never "round 0"; labelling
     counts recordings, so it says how many it has labelled from the first."""
     from moseq2_model import project as model

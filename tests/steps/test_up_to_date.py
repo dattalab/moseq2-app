@@ -492,6 +492,7 @@ def _counted(monkeypatch, read) -> tuple[int, dict]:
     """How many times ``read()`` parses ``moseq2-project.yaml``, and how many times it opens each extraction."""
     from collections import Counter
 
+    import moseq2_common.reading as reading
     import moseq2_common.yaml as common_yaml
 
     parses, opens = [0], Counter()
@@ -517,6 +518,8 @@ def _counted(monkeypatch, read) -> tuple[int, dict]:
     with monkeypatch.context() as patched:
         patched.setattr(common_yaml, "_parser", Counted)
         patched.setattr(h5py.File, "__init__", opened)
+        # what this process kept from earlier reads is dropped, so the count is of one read from cold
+        patched.setattr(reading, "_KEPT", {})
         read()
     return parses[0], dict(opens)
 

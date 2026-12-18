@@ -61,6 +61,7 @@ def test_kappa_follows_target_over_median_every_iteration():
     assert medians == [20, 5, 10, 8]
     assert model.kappa == 1000
     assert reporter.statuses == [
+        "Compiling the model for its first round; later rounds are faster…",
         "Round 2 of 4: syllables last 0.17 s at the median, aiming for 0.33 s.",
         "Round 4 of 4: syllables last 0.27 s at the median, aiming for 0.33 s.",
     ]
