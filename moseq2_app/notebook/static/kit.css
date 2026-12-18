@@ -418,3 +418,8 @@
 .m2-import-table th { color: var(--m2-soft); font-weight: 600; }
 .m2-import-table .chosen { background: var(--m2-navy-tint); }
 .m2-import-more { font-size: 12px; color: var(--m2-soft); }
+
+/* The notebook stopped answering while a run was shown going on (`pollWhile` in kit.js). */
+.m2-lost { margin: 0 0 8px 0; padding: 8px 12px; border-left: 3px solid var(--m2-warn); background: var(--m2-warn-tint);
+  font-size: 13px; }
+.m2-stale { opacity: 0.5; }

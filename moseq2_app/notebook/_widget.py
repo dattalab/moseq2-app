@@ -35,8 +35,12 @@ stays usable while it runs. A step whose work computes on this computer runs it
 in a process of its own (``_apart``, ``moseq2_common.apart.run_apart``), which
 gives back all its memory when it ends, ends the step rather than the kernel
 when it runs out of memory, and ends with the kernel; the background thread
-follows the process's log and replays it into the ``GuiReporter``. ``stop`` asks
-the work to stop at its next chunk; ``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
+follows the process's log and replays it into the ``GuiReporter``. The press
+changes the status at once, before any check the step makes, to ``CHECKING``,
+until the step says what it is doing. ``stop`` asks the work to stop at its next
+chunk; ``wait`` blocks until the run ends. Every ``{"action": "poll"}`` the page
+sends is answered with ``{"pong": true}``, so the page can say when the notebook
+has stopped answering (``pollWhile`` in ``static/kit.js``). The ``run`` trait is what the page draws:
 ``{"state", "where", "items", "checked", "finished_at"}``, ``state`` one of
 ``idle``, ``running``, ``finished``, ``failed``, ``stopped``.
 
@@ -99,6 +103,9 @@ __all__ = ["GuiReporter", "RunningStep", "StepWidget", "checked_now", "problem_o
 BUG_TITLE = "Something unexpected went wrong"
 BUG_TEXT = ("This looks like a bug in MoSeq2, not a problem with your data or settings. Please report it at "
             "https://github.com/dattalab/moseq2-app/issues and include the details below.")
+#: What a step's status says from the moment its button is pressed until the step says what it is doing
+#: (Claude's draft, for John).
+CHECKING = "Checking that the earlier steps are up to date…"
 #: What a step's output says in a saved notebook, reopened, until its cell runs again (Claude's draft, for John).
 REOPENED = "Run this cell to open {step}."
 
@@ -244,6 +251,8 @@ class StepWidget(anywidget.AnyWidget):
                 handler(content)
             except Exception as error:  # noqa: BLE001 -- shown in the GUI, never as a traceback in the cell
                 self.report_problem(error)
+        if content.get("action") == "poll":
+            self.send({"pong": True})  # the page says when these stop coming (``pollWhile`` in kit.js)
 
 
 class _LineReporter:
@@ -443,6 +452,7 @@ class RunningStep(StepWidget):
             with self._lock:
                 self.problem = dict(shown.get("problem") or {})
                 self.lines = list(shown.get("lines") or [])
+                self.status = dict(shown.get("status") or {})
             self._ask(error.found, self._started_with)
             return dict(shown.get("run") or {"state": "idle", "items": {}})
         if error is None:
@@ -560,6 +570,9 @@ class RunningStep(StepWidget):
             self.lines = []
             self._stopping.clear()
             self._finished.clear()
+            self._shown_before["status"] = dict(self.status)
+            self.status = {key: value for key, value in self.status.items() if key not in ("question", "behind")} | {
+                "state": "running", "text": CHECKING, "blocked": False}
             keys = self._items()
             self.run = {"state": "running", "where": self._where(settings), "checked": checked_now(),
                         "items": {key: {"state": "waiting", "done": 0, "total": None, "problem": {}} for key in keys}}

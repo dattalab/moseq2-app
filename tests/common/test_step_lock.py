@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 
 import pytest
@@ -100,9 +101,9 @@ def test_a_lock_on_another_computer_is_never_taken_over(tmp_path):
     assert lock.exists()
 
 
-def test_a_lock_on_another_computer_says_how_to_clear_it(tmp_path):
+def test_a_lock_on_another_computer_says_when_it_lapses(tmp_path):
     """A run started on another computer may have ended there without removing its lock (a notebook kernel on
-    a cluster node whose allocation ended): the fix says which file to delete if that run is no longer going."""
+    a cluster node whose allocation ended): the fix says when such a lock counts as ended."""
     project = Project.at(tmp_path)
     lock = tmp_path / ".moseq2" / "extract.running"
     lock.parent.mkdir()
@@ -113,9 +114,61 @@ def test_a_lock_on_another_computer_says_how_to_clear_it(tmp_path):
         with step_lock(project, "extract", where="command line"):
             pass
 
-    assert refused.value.fix == ("wait for it to finish, or stop it where it was started. If that run is no longer "
-                                 f"going, delete {lock} and start it again.")
+    assert refused.value.fix == ("wait for it to finish, or stop it where it was started. A run that ended there "
+                                 "without saying so counts as ended 2 minutes after it last checked in; start it "
+                                 "again then.")
     assert lock.exists()
+
+
+def _other_computers_lock(tmp_path, *, seconds_ago: float):
+    lock = tmp_path / ".moseq2" / "extract.running"
+    lock.parent.mkdir(exist_ok=True)
+    lock.write_text(json.dumps({"pid": 1, "host": "another-computer", "started": "2026-11-23T09:00:00-05:00",
+                                "where": "notebook"}))
+    when = time.time() - seconds_ago
+    os.utime(lock, (when, when))
+    return lock
+
+
+def test_a_lock_from_another_computer_not_refreshed_is_taken_over(tmp_path):
+    """Item 18: a notebook reopened on a new node after the old one's kernel was killed is not stuck."""
+    from moseq2_common.project import LOCK_STALE_AFTER, lock_holder
+
+    project = Project.at(tmp_path)
+    lock = _other_computers_lock(tmp_path, seconds_ago=LOCK_STALE_AFTER + 30)
+
+    assert lock_holder(project, "extract") is None
+    with step_lock(project, "extract", where="notebook"):
+        assert json.loads(lock.read_text())["host"] == socket.gethostname()
+    assert not lock.exists()
+
+
+def test_a_lock_from_another_computer_refreshed_lately_is_held(tmp_path):
+    from moseq2_common.project import LOCK_STALE_AFTER, lock_holder
+
+    project = Project.at(tmp_path)
+    lock = _other_computers_lock(tmp_path, seconds_ago=LOCK_STALE_AFTER - 30)
+
+    assert lock_holder(project, "extract")["host"] == "another-computer"
+    with pytest.raises(StepRunning):
+        with step_lock(project, "extract", where="notebook"):
+            pass
+    assert lock.exists()
+
+
+def test_a_running_step_keeps_its_lock_fresh(tmp_path, monkeypatch):
+    """A run holding its lock longer than a lock lasts unrefreshed keeps it: the lock is refreshed as it runs."""
+    from moseq2_common import project as projects
+
+    monkeypatch.setattr(projects, "LOCK_REFRESH_EVERY", 0.1)
+    monkeypatch.setattr(projects, "LOCK_STALE_AFTER", 0.5)
+    project = Project.at(tmp_path)
+    lock = tmp_path / ".moseq2" / "extract.running"
+    with step_lock(project, "extract", where="notebook"):
+        time.sleep(1.5)
+        assert time.time() - lock.stat().st_mtime < 0.5
+        monkeypatch.setattr(socket, "gethostname", lambda: "another-computer")  # as another computer sees it
+        assert projects.lock_holder(project, "extract") is not None
 
 
 def test_a_lock_on_this_computer_needs_no_file_named(tmp_path):

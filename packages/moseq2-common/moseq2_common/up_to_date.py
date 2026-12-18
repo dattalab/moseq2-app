@@ -811,8 +811,19 @@ class Walk:
 
 def running_where(holder: Mapping) -> str:
     """Where the run whose lock ``holder`` holds (``moseq2_common.project.lock_holder``) was started, as a status
-    line says it after the time: " on the command line"; empty when the lock doesn't say."""
-    return _RUNNING_WHERE.get(holder.get("where"), "")
+    line says it after the time: " on the command line"; empty when the lock doesn't say. A cluster job adds its
+    job (" on the cluster as job 1234"), a run on another computer that computer (" in a notebook on node-7", " on
+    the command line of node-7")."""
+    import socket
+
+    where = _RUNNING_WHERE.get(holder.get("where"), "")
+    if holder.get("job"):
+        return f"{where or ' on the cluster'} as job {holder['job']}"
+    if holder.get("host") and holder.get("host") != socket.gethostname():
+        if holder.get("where") == "command line":
+            return f" on the command line of {holder['host']}"
+        return f"{where} on {holder['host']}"
+    return where
 
 
 def running_line(holder: Mapping) -> str:

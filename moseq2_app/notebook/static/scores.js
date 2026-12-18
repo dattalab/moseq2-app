@@ -119,14 +119,11 @@ function render({ model, el }) {
     paint();
   });
   paint();
-  // Ask where a job this page shows running stands, and after a run that is not this page's until it ends.
-  const poll = setInterval(() => {
-    const run = model.get("run");
-    if ((run.state === "running" && run.where === "the cluster") || model.get("status").elsewhere) {
-      model.send({ action: "poll" });
-    }
-  }, POLL_EVERY);
-  return () => { clearInterval(poll); root.remove(); };
+  // Ask where a run this page shows going on stands (a job's progress; for a run on this computer, only whether
+  // the notebook still answers), and after a run that is not this page's until it ends.
+  const stopPolling = pollWhile(model, el, root, POLL_EVERY,
+    () => model.get("run").state === "running" || (model.get("status") || {}).elsewhere);
+  return () => { stopPolling(); root.remove(); };
 }
 
 export default { render };

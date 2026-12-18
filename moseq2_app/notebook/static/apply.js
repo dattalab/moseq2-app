@@ -129,10 +129,9 @@ function render({ model, el }) {
   });
   paint();
   // Ask where running labelling stands while this page shows it.
-  const poll = setInterval(() => {
-    if (model.get("run").state === "running" || model.get("status").elsewhere) model.send({ action: "poll" });
-  }, POLL_EVERY);
-  return () => { clearInterval(poll); root.remove(); };
+  const stopPolling = pollWhile(model, el, root, POLL_EVERY,
+    () => model.get("run").state === "running" || (model.get("status") || {}).elsewhere);
+  return () => { stopPolling(); root.remove(); };
 }
 
 export default { render };

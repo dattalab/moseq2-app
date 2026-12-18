@@ -63,6 +63,7 @@ import contextlib
 import json
 import os
 import socket
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
@@ -589,12 +590,29 @@ def process_running(pid: int) -> bool:
     return True
 
 
-def _holder_gone(holder: Mapping | None) -> bool:
-    """Whether the process a lock file names has ended: only known for a process on this computer."""
+#: How often, in seconds, a run refreshes its step's lock (``step_lock``), and how long after its last refresh a lock
+#: from another computer counts as ended. The two minutes allow for the clocks of a cluster's nodes, which share the
+#: project's filesystem, being some seconds apart.
+LOCK_REFRESH_EVERY = 10.0
+LOCK_STALE_AFTER = 120.0
+
+
+def _lock_age(path: Path) -> float | None:
+    """Seconds since the lock ``path`` was last refreshed; None when it can't be read."""
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _holder_gone(holder: Mapping | None, path: Path | None = None) -> bool:
+    """Whether the run a lock file names has ended: its process, on this computer; on another computer, a lock
+    ``path`` not refreshed for ``LOCK_STALE_AFTER`` seconds."""
     if holder is None:
         return True
     if holder.get("host") != socket.gethostname():
-        return False
+        age = _lock_age(path) if path is not None else None
+        return age is not None and age > LOCK_STALE_AFTER
     try:
         pid = int(holder.get("pid"))
     except (TypeError, ValueError):
@@ -610,7 +628,7 @@ def lock_holder(project: Project, step: str) -> dict | None:
     if not path.is_file():
         return None
     holder = _lock_holder(path)
-    if not holder or _holder_gone(holder):
+    if not holder or _holder_gone(holder, path):
         return None
     return holder
 
@@ -625,7 +643,8 @@ def _already_running(step: str, holder: Mapping, path: Path) -> StepRunning:
     started = where_started(holder)
     fix = "wait for it to finish, or stop it where it was started."
     if holder.get("host") != socket.gethostname():
-        fix += f" If that run is no longer going, delete {path} and start it again."
+        fix += (f" A run that ended there without saying so counts as ended {LOCK_STALE_AFTER / 60:g} minutes after "
+                "it last checked in; start it again then.")
     return StepRunning(
         f"{_step_name(step)} is already running in this project: it was started "
         f"{time_of_day(holder.get('started'), at=True)} {started} "
@@ -666,10 +685,12 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
     ``where`` (``notebook``, ``command line``, ``script``, or ``cluster`` for a cluster job; by default the front
     end the run was started from), for a cluster job its SLURM job (``job``, from ``SLURM_JOB_ID``), and inside a
     ``part_of`` block the step the run is part of (``part_of``). When the block ends it is removed if it still
-    names this run: a lock taken over meanwhile, by a newer run that found this one ended, is that run's. A lock
-    held by a process still running, or on another computer, raises ``StepRunning`` saying who holds it (W8), and
-    for a holder on another computer, which may have ended there without removing it, which file to delete then;
-    one left by a process on this computer that has ended is taken over.
+    names this run: a lock taken over meanwhile, by a newer run that found this one ended, is that run's. While
+    the block runs, the lock's modification time is refreshed every ``LOCK_REFRESH_EVERY`` seconds. A lock held by
+    a process still running on this computer, or refreshed within ``LOCK_STALE_AFTER`` seconds on another, raises
+    ``StepRunning`` saying who holds it (W8), and for a holder on another computer, when it will count as ended if
+    it ended there without removing it; one left by a process on this computer that has ended, or on another
+    computer not refreshed for that long (a notebook on a cluster node whose job ended), is taken over.
     """
     folder = Path(project.folder) / LOCK_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -687,7 +708,7 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
             holder = _lock_holder(path)
             if holder == {}:
                 continue  # removed meanwhile
-            if _holder_gone(holder):
+            if _holder_gone(holder, path):
                 with contextlib.suppress(FileNotFoundError):
                     path.unlink()
                 continue
@@ -698,9 +719,23 @@ def step_lock(project: Project, step: str, *, where: str | None = None) -> Itera
     else:
         raise StepRunning(f"{_step_name(step)} could not take its lock, {path}.",
                           fix=f"delete {path} if no run of it is going, then start it again.")
+    ended = threading.Event()
+    refresher = threading.Thread(target=_refresh, args=(path, mine, ended), name="moseq2-step-lock", daemon=True)
+    refresher.start()
     try:
         yield
     finally:
+        ended.set()
+        refresher.join()
         if _lock_holder(path) == mine:
             with contextlib.suppress(FileNotFoundError):
                 path.unlink()
+
+
+def _refresh(path: Path, mine: Mapping, ended: threading.Event) -> None:
+    """Refresh the lock ``path`` every ``LOCK_REFRESH_EVERY`` seconds while it names ``mine``, until ``ended``."""
+    while not ended.wait(LOCK_REFRESH_EVERY):
+        if _lock_holder(path) != mine:
+            return
+        with contextlib.suppress(OSError):
+            os.utime(path)

@@ -56,7 +56,7 @@ def test_extract_shows_a_run_elsewhere_and_follows_it_to_its_end(tmp_path, raw_s
     lock, when = hold(project, "extract")
 
     widget.refresh()
-    assert widget.status == {"state": "running", "text": f"Running: started {when} on the command line.",
+    assert widget.status == {"state": "running", "text": f"Running: started {when} on the command line of another-computer.",
                              "blocked": False, "elsewhere": True}
     assert [(r["plan"], r.get("reason")) for r in widget.recordings] == [
         ("in progress", f"in the run started at {when} on the command line")] * 2
@@ -82,7 +82,7 @@ def test_train_pca_holds_its_first_run_while_one_runs_elsewhere_and_notices_it_e
     lock, when = hold(project, "train-pca")
 
     widget.refresh()
-    assert widget.status == {"state": "running", "text": f"Running: started {when} on the command line.",
+    assert widget.status == {"state": "running", "text": f"Running: started {when} on the command line of another-computer.",
                              "blocked": False, "made": False, "elsewhere": True}
 
     # a press is refused at once, before any extraction is read
@@ -108,5 +108,5 @@ def test_a_run_in_another_notebook_is_said_to_be_in_a_notebook(tmp_path, in_fold
     _, when = hold(project, "scores-and-changepoints", where="notebook")
 
     widget.refresh()
-    assert widget.status["text"] == f"Running: started {when} in a notebook."
+    assert widget.status["text"] == f"Running: started {when} in a notebook on another-computer."
     assert widget.status["elsewhere"] is True
