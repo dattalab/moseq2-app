@@ -239,10 +239,10 @@ def test_with_nothing_covered_the_height_prior_is_never_brought_to_the_patch(sta
     monkeypatch.setattr(frame_module.cv2, "warpAffine", counting)
     clean = cabled_frame(refined, selection, raw, 0.0, stage1, grid, probe())
     assert not decode_flags(clean.flags)[1].any()
-    assert np.float32 not in warps[:-2]
+    assert np.float32 not in warps[:-4]  # the crop's own: its heights, the body logits twice and its flags
     warps.clear()
     holed = cabled_frame(refined, selection, _hole(raw, ANIMAL), 0.0, stage1, grid, probe())
-    assert decode_flags(holed.flags)[1].any() and np.float32 in warps[:-2]
+    assert decode_flags(holed.flags)[1].any() and np.float32 in warps[:-4]
 
 
 def test_the_3d_test_the_packing_ran_is_reused(stage1, grid, monkeypatch):

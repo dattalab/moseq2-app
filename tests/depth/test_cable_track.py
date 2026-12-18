@@ -219,7 +219,7 @@ class _Cache:
     def __init__(self):
         self.items = []
 
-    def append(self, crop, mask, prior):
+    def append(self, crop, mask, prior, weight=None, outline=None):
         self.items.append((crop, mask, prior))
 
 

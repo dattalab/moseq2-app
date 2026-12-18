@@ -187,8 +187,9 @@ def animal_patch(raw, previous, following, stage1, drift_mm, candidate, exterior
         valid_fraction = float(np.count_nonzero(valid & mask)) / n_mask
     else:
         filled_fraction, valid_fraction = 0.0, 1.0
+    outline = np.where(mask | (valid & (inside | accepted)), work, 0.0).astype(np.float32)
     return Patch(y0=py0, x0=px0, heights=work, mask=mask, valid=valid, filled=filled,
-                 filled_fraction=filled_fraction, valid_fraction=valid_fraction)
+                 filled_fraction=filled_fraction, valid_fraction=valid_fraction, outline=outline)
 
 
 # -- the heading model -------------------------------------------------------------------------------------------------

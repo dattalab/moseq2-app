@@ -49,6 +49,7 @@ from moseq2_extract.depth.reader import open_recording
 from moseq2_extract.depth.roi3d import with_min_seed_area
 from moseq2_extract.depth.segment import grid_canvas
 from moseq2_extract.depth.stage1 import build_stage1
+from moseq2_extract.depth.drift import FloorDrift
 from moseq2_extract.depth.track import AnimalTracker, with_neighbours
 from moseq2_extract.depth.types import Probe
 
@@ -127,6 +128,14 @@ def _recording_frames(name):
     return ref, stage1, ((k, raw) for k, (_, raw) in enumerate(recording.frames(start, start + n)))
 
 
+class _RunningAverage(FloorDrift):
+    """The research measured every frame against the floor's running average, not the frame's own offset."""
+
+    def update(self, raw, exclude_box=None):
+        super().update(raw, exclude_box)
+        return self.drift_mm
+
+
 @pytest.fixture(scope="module", params=TRACKED)
 def tracked(request, session):
     ref, stage1, source = _recording_frames(request.param)
@@ -140,6 +149,7 @@ def tracked(request, session):
 
     tracker = AnimalTracker(depth_scenes.without_fillet(stage1), RESEARCH_DEFAULTS, session, reference_every=1)
     curved = AnimalTracker(stage1, RESEARCH_DEFAULTS, session, reference_every=1)
+    tracker.drift.__class__ = curved.drift.__class__ = _RunningAverage
     results, with_fillet = [], []
     for item in with_neighbours(frames(), pts if np.all(np.isfinite(pts)) else None, float(ref["track_nominal_ms"])):
         results += tracker.push(*item)

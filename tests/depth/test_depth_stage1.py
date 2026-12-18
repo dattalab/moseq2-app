@@ -175,11 +175,39 @@ def _drifting(drift, seed=3):
     return SCENE.frame([Animal(CX, CY)], drift=drift, rng=np.random.default_rng(seed))
 
 
-def test_the_drift_follows_a_warming_camera(stage1):
+def test_each_frame_is_measured_against_its_own_floor(stage1):
     tracker = FloorDrift.from_stage1(stage1)
     assert 300 < tracker.n_pixels < 1000
     assert tracker.update(_drifting(6.0)) == pytest.approx(6.0, abs=0.3)
-    assert tracker.update(_drifting(10.0, seed=4)) == pytest.approx(6.0 + 0.1 * 4.0, abs=0.3)
+    assert tracker.update(_drifting(10.0, seed=4)) == pytest.approx(10.0, abs=0.3)
+    assert tracker.drift_mm == pytest.approx(6.0 + 0.1 * 4.0, abs=0.3)
+
+
+def test_a_frame_wide_flicker_is_removed_from_the_heights(stage1):
+    """Every pixel of each frame moves by a shared random amount (about 1 mm SD, as on the flickering cameras); the
+    animal's height, measured against each frame's offset, comes out as it stands."""
+    rng = np.random.default_rng(40)
+    flicker = rng.normal(0.0, 1.0, 40)
+    walker = Animal(CX + 15, CY + 5, height=40.0)
+    body = walker.heights(SCENE.rows, SCENE.cols) > 35
+    tracker = FloorDrift.from_stage1(stage1)
+    errors, offsets = [], []
+    for k, shift in enumerate(flicker):
+        frame = SCENE.frame([walker], drift=3.0 + shift, rng=np.random.default_rng(100 + k))
+        offset = tracker.update(frame, exclude_box=(CX - 50, CY - 40, CX + 80, CY + 50))
+        offsets.append(offset)
+        heights = segmenter_heights(frame, stage1, offset).mm
+        errors.append(float(np.median(heights[body] - walker.heights(SCENE.rows, SCENE.cols)[body])))
+    assert np.std(np.asarray(offsets) - (3.0 + flicker)) < 0.6
+    assert np.std(errors) < 0.6 and np.std(flicker) > 0.8
+
+
+def test_a_frame_without_flicker_keeps_its_heights(stage1):
+    tracker = FloorDrift.from_stage1(stage1)
+    walker = Animal(CX + 15, CY + 5, height=40.0)
+    offsets = [tracker.update(SCENE.frame([walker], drift=5.0, rng=np.random.default_rng(200 + k)))
+               for k in range(10)]
+    assert np.abs(np.asarray(offsets) - 5.0).max() < 0.5
 
 
 def test_a_jump_beyond_the_guard_is_ignored(stage1):
@@ -189,12 +217,14 @@ def test_a_jump_beyond_the_guard_is_ignored(stage1):
     assert tracker.update(_drifting(55.0, seed=5)) == before
 
 
-def test_a_frame_with_too_few_floor_pixels_leaves_the_drift(stage1):
+def test_a_frame_with_too_few_floor_pixels_falls_back_to_the_running_average(stage1):
     tracker = FloorDrift.from_stage1(stage1)
-    tracker.update(_drifting(6.0))
+    for k, drift in enumerate((6.0, 7.0, 5.0, 6.5)):
+        tracker.update(_drifting(drift, seed=k))
     before = tracker.drift_mm
     assert tracker.update(_drifting(12.0), exclude_box=(0, 0, 511, 423)) == before
     assert tracker.update(np.zeros((424, 512), np.uint16)) == before
+    assert abs(before - 6.5) < 1.0
 
 
 def test_the_animal_does_not_pull_the_drift(stage1):
@@ -317,6 +347,28 @@ def test_a_rearing_head_over_the_opaque_wall_is_kept_in_part(stage1):
     truth = rear.heights(SCENE.rows, SCENE.cols) > 0
     ys, xs = exterior_pixels(SCENE.frame([rear]), 0.0, stage1.roi3d)
     assert xs.size > 30 and truth[ys, xs].all()
+
+
+def test_a_steep_rear_against_the_opaque_wall_keeps_its_head(stage1):
+    """Against an opaque wall, only the haunches (43 mm) sit 16 mm or more inside the arena; the chest rises to
+    95 mm within 16 mm of the wall and the head (105-115 mm) is past it. The head's cap comes from the whole
+    body, so the head is kept, while a taller artefact on the wall beyond it (140 then 160 mm) is not."""
+    sd = stage1.roi3d.signed_dist_mm
+    lateral = SCENE.r * (np.arctan2(SCENE.rows - CY, SCENE.cols - CX) - np.pi / 2)
+    heights = np.zeros(sd.shape)
+    across = np.abs(lateral) < 11
+    heights[across & (sd >= 16) & (sd < 80)] = 43.0
+    chest = across & (sd >= 0) & (sd < 16)
+    heights[chest] = 95.0 - 35.0 * sd[chest] / 16.0
+    narrow = np.abs(lateral) < 9
+    head = narrow & (sd >= -8) & (sd < 0)
+    heights[head] = 105.0 - 10.0 * sd[head] / 8.0
+    artefact = narrow & (sd >= -18) & (sd < -8)
+    heights[artefact] = np.where(sd[artefact] >= -12, 140.0, 160.0)
+    frame = SCENE.frame(blobs=[(heights > 0, SCENE.plane() - heights)], rng=np.random.default_rng(31))
+    found = _pairs(*exterior_pixels(frame, 0.0, stage1.roi3d))
+    assert len(found & _pairs(*np.nonzero(head))) >= 0.8 * head.sum()
+    assert not found & _pairs(*np.nonzero(artefact))
 
 
 def test_a_reflection_on_the_wall_is_not_part_of_the_animal(stage1):

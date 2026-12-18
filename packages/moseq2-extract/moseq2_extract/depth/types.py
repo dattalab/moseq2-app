@@ -204,6 +204,9 @@ found, measured at the animal's own depth.
 - ``candidate``: the ``Candidate`` tracking chose.
 - ``probability_crop``: float32 ``(C, C)``, the segmenter's probability over ``crop_mm``'s window,
   not masked; under 1e-12 where the pass that found the animal did not reach.
+- ``outline_mm``: float32 ``(C, C)``, the heights over ``crop_mm``'s window with no mask
+  (``crop.crop_outline``), and ``outline_weight``, float32, the soft outline's weight
+  (``crop.outline_weight``): the written frame is their product, warped.
 - ``max_probability``: its highest probability over the animal's pixels.
 - ``filled``: bool ``(C, C)``, the animal's pixels whose height the hole fill supplied.
 - ``filled_fraction``, ``valid_fraction``: the fraction of the animal's pixels (in the image) that
@@ -470,3 +473,5 @@ class FrameResult:
     exterior_y: np.ndarray | None = None
     exterior_x: np.ndarray | None = None
     window_px: tuple[float, float, float, float] | None = None
+    outline_mm: np.ndarray | None = None
+    outline_weight: np.ndarray | None = None

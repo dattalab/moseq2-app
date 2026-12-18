@@ -18,9 +18,15 @@ Frames before the first found one take its state.
 angle ``crop_angle`` (0 for an unrotated crop), to the smoothed centroid and heading, so the head
 points along ``+x``. The mask is warped bilinearly and re-thresholded at 0.5; heights outside it are
 0 and inside it are clipped to ``[0, max_height_mm]``. A frame whose smoothed pose is within 1e-4
-radians and 1e-3 pixels of its crop's is copied unchanged. ``quantize`` turns the result into the
-uint8 frames written out. Bicubic interpolation can overshoot by 1-2 mm at a sharp edge inside the
-body.
+radians and 1e-3 pixels of its crop's is copied unchanged. Bicubic interpolation can overshoot by
+1-2 mm at a sharp edge inside the body.
+
+``warp_outlines``: the same warp for the soft outline (``crop.outline_weight``): the outline heights,
+with no mask, bicubically and clipped to ``[0, max_height_mm]``, the weight bilinearly and clipped to
+``[0, 1]``, and the mask as above, each returned on its own: the frame written is heights times weight,
+and a frame's mean height is measured on the unweighted heights inside the mask (``crop_area_height``),
+where the weight would pull the edge's pixels down. ``quantize`` turns either result into the uint8
+frames written out.
 
 ``trajectory_scalars``: the 17 per-frame scalars every downstream step reads, from the smoothed
 trajectory, in the conventions moseq2 has always written: centroids in camera pixels relative to the
@@ -40,7 +46,7 @@ from moseq2_extract.depth.types import Intrinsics
 
 __all__ = ["CENTROID_MEASUREMENT_NOISE", "CENTROID_PROCESS_NOISE", "HEADING_SIGMA_FRAMES", "HEADING_WEIGHT_FLOOR",
            "SCALAR_NAMES", "crop_area_height", "quantize", "smooth_centroid", "smooth_heading", "trajectory_scalars",
-           "warp_crop", "warp_crops"]
+           "warp_crop", "warp_crops", "warp_outline", "warp_outlines"]
 
 HEADING_SIGMA_FRAMES = 1.2
 HEADING_WEIGHT_FLOOR = 0.15
@@ -160,6 +166,28 @@ def smooth_centroid(x_mm: np.ndarray, y_mm: np.ndarray, found: np.ndarray) -> tu
     return np.array(sx0, dtype=np.float64), np.array(sy0, dtype=np.float64)
 
 
+def _to_crop(width: int, crop_angle_rad: float, heading_rad: float, dx_px: float, dy_px: float) -> np.ndarray | None:
+    """The inverse map from the smoothed pose to the crop, or None where the warp is the identity or undefined."""
+    turn = float(_wrap(heading_rad - crop_angle_rad))
+    if not (math.isfinite(turn) and math.isfinite(dx_px) and math.isfinite(dy_px)):
+        return None
+    if abs(turn) < _IDENTITY_RAD and abs(dx_px) < _IDENTITY_PX and abs(dy_px) < _IDENTITY_PX:
+        return None
+    center = (width - 1) * 0.5
+    ca, sa = math.cos(turn), math.sin(turn)
+    cr, sr = math.cos(float(crop_angle_rad)), math.sin(float(crop_angle_rad))
+    tx = cr * dx_px + sr * dy_px
+    ty = -sr * dx_px + cr * dy_px
+    return np.array([[ca, -sa, center + tx - (ca * center - sa * center)],
+                     [sa, ca, center + ty - (sa * center + ca * center)]], dtype=np.float32)
+
+
+def _warp(image: np.ndarray, to_crop: np.ndarray, interpolation: int) -> np.ndarray:
+    height, width = image.shape
+    return cv2.warpAffine(np.asarray(image, dtype=np.float32), to_crop, (width, height),
+                          flags=interpolation | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+
+
 def warp_crop(frame: np.ndarray, mask: np.ndarray, crop_angle_rad: float, heading_rad: float, dx_px: float,
               dy_px: float, max_height_mm: float) -> tuple[np.ndarray, np.ndarray]:
     """One frame's crop, float32, and its mask, bool, at the smoothed pose; see the module docstring.
@@ -168,26 +196,27 @@ def warp_crop(frame: np.ndarray, mask: np.ndarray, crop_angle_rad: float, headin
     ``dx_px``, ``dy_px``: the smoothed centroid minus the one the crop was cut around, in crop pixels
     along the image's ``x`` and ``y``.
     """
-    turn = float(_wrap(heading_rad - crop_angle_rad))
-    if not (math.isfinite(turn) and math.isfinite(dx_px) and math.isfinite(dy_px)):
+    to_crop = _to_crop(frame.shape[1], crop_angle_rad, heading_rad, dx_px, dy_px)
+    if to_crop is None:
         return np.asarray(frame, dtype=np.float32), np.asarray(mask, dtype=bool)
-    if abs(turn) < _IDENTITY_RAD and abs(dx_px) < _IDENTITY_PX and abs(dy_px) < _IDENTITY_PX:
-        return np.asarray(frame, dtype=np.float32), np.asarray(mask, dtype=bool)
-    height, width = frame.shape
-    center = (width - 1) * 0.5
-    ca, sa = math.cos(turn), math.sin(turn)
-    cr, sr = math.cos(float(crop_angle_rad)), math.sin(float(crop_angle_rad))
-    tx = cr * dx_px + sr * dy_px
-    ty = -sr * dx_px + cr * dy_px
-    to_crop = np.array([[ca, -sa, center + tx - (ca * center - sa * center)],
-                        [sa, ca, center + ty - (sa * center + ca * center)]], dtype=np.float32)
-    heights = cv2.warpAffine(np.asarray(frame, dtype=np.float32), to_crop, (width, height),
-                             flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT,
-                             borderValue=0.0)
-    warped_mask = cv2.warpAffine(np.asarray(mask, dtype=np.float32), to_crop, (width, height),
-                                 flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT,
-                                 borderValue=0.0) >= 0.5
+    heights = _warp(frame, to_crop, cv2.INTER_CUBIC)
+    warped_mask = _warp(mask, to_crop, cv2.INTER_LINEAR) >= 0.5
     return np.where(warped_mask, np.clip(heights, 0.0, max_height_mm), 0.0).astype(np.float32), warped_mask
+
+
+def warp_outline(heights: np.ndarray, mask: np.ndarray, weight: np.ndarray, crop_angle_rad: float, heading_rad: float,
+                 dx_px: float, dy_px: float, max_height_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(heights, weight, mask)`` at the smoothed pose for the soft outline: float32, float32 and bool (module
+    docstring); the arguments as ``warp_crop``'s, with the outline ``heights`` and the soft outline's ``weight``."""
+    to_crop = _to_crop(heights.shape[1], crop_angle_rad, heading_rad, dx_px, dy_px)
+    if to_crop is None:
+        warped, warped_weight, warped_mask = heights, weight, np.asarray(mask, dtype=bool)
+    else:
+        warped = _warp(heights, to_crop, cv2.INTER_CUBIC)
+        warped_weight = _warp(weight, to_crop, cv2.INTER_LINEAR)
+        warped_mask = _warp(mask, to_crop, cv2.INTER_LINEAR) >= 0.5
+    return (np.clip(np.asarray(warped, dtype=np.float32), 0.0, max_height_mm),
+            np.clip(np.asarray(warped_weight, dtype=np.float32), 0.0, 1.0), warped_mask)
 
 
 def warp_crops(frames: np.ndarray, masks: np.ndarray, found: np.ndarray, crop_angle_rad: np.ndarray,
@@ -211,9 +240,30 @@ def warp_crops(frames: np.ndarray, masks: np.ndarray, found: np.ndarray, crop_an
     return out_frames, out_masks
 
 
-def quantize(frames: np.ndarray, masks: np.ndarray) -> np.ndarray:
-    """uint8 frames: heights rounded to whole mm inside the mask, 0 outside."""
-    return np.where(masks, np.rint(np.clip(frames, 0.0, 255.0)), 0.0).astype(np.uint8)
+def warp_outlines(heights: np.ndarray, masks: np.ndarray, weights: np.ndarray, found: np.ndarray,
+                  crop_angle_rad: np.ndarray, heading_rad: np.ndarray, x_mm: np.ndarray, y_mm: np.ndarray,
+                  x_smoothed_mm: np.ndarray, y_smoothed_mm: np.ndarray, pixel_size_mm: float,
+                  max_height_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``warp_outline`` over a slab of frames: float32 heights, float32 weights and bool masks, zero where not found;
+    the arguments as ``warp_crops``'s, with the soft outline's ``weights``."""
+    out_heights = np.zeros(heights.shape, dtype=np.float32)
+    out_weights = np.zeros(heights.shape, dtype=np.float32)
+    out_masks = np.zeros(masks.shape, dtype=bool)
+    pixel = float(pixel_size_mm)
+    for i in range(len(heights)):
+        if not found[i]:
+            continue
+        dx = float(x_smoothed_mm[i] - x_mm[i]) / pixel
+        dy = float(y_smoothed_mm[i] - y_mm[i]) / pixel
+        out_heights[i], out_weights[i], out_masks[i] = warp_outline(
+            heights[i], masks[i], weights[i], float(crop_angle_rad[i]), float(heading_rad[i]), dx, dy, max_height_mm)
+    return out_heights, out_weights, out_masks
+
+
+def quantize(frames: np.ndarray, masks: np.ndarray | None = None) -> np.ndarray:
+    """uint8 frames: heights rounded to whole mm, inside the mask (0 outside), or everywhere with no mask."""
+    rounded = np.rint(np.clip(frames, 0.0, 255.0))
+    return (rounded if masks is None else np.where(masks, rounded, 0.0)).astype(np.uint8)
 
 
 def crop_area_height(frame: np.ndarray, mask: np.ndarray, pixel_size_mm: float) -> tuple[float, float]:

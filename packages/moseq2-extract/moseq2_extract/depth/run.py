@@ -39,9 +39,10 @@
 3. *The trajectory* (``trajectory``): the heading model over every frame
    (``heading.hmm.heading_hmm``), each frame's crop angle (its body axis, turned by half a turn where
    the heading points against it), and the smoothed heading and centroid (``heading.smooth``).
-4. *The second pass*, slab by slab over the cache (``second_pass``). Untethered: each crop, cut
-   unrotated, is warped to the smoothed pose (``heading.smooth.warp_crops``), heights capped at
-   ``min(height clip, ceiling)`` of the probe. Cabled: the repair model is fitted once on the
+4. *The second pass*, slab by slab over the cache (``second_pass``). Untethered: each crop's outline
+   heights, cut unrotated, are warped to the smoothed pose with the soft outline's weight
+   (``heading.smooth.warp_outlines``, ``crop.outline_weight``), heights capped at ``min(height clip,
+   ceiling)`` of the probe. Cabled: the repair model is fitted once on the
    recording's clean frames (``cable.repair.fit_repair_model``); per slab of
    ``cable.repair.SLAB_FRAMES`` with its halo, each crop is turned half a turn where its heading
    flipped, the body under the cable repaired (``cable.repair.repair_slab``), the share of the body
@@ -49,9 +50,11 @@
    ``cable.frame.HEIGHT_CAP_MM``); the warped frames are then cleaned of the cable's striations
    (``cable.striation.clean_striation_slab``) with ``cable.striation.HALO`` frames carried between
    slabs, so every frame is cleaned exactly as cleaning the whole recording would clean it, and the
-   stubs the cleaner trims leave the written mask too. Both tracks write the frames in whole mm
-   (``heading.smooth.quantize``) and measure each frame's area and mean height on what was written;
-   a frame whose written mask is empty keeps the streaming pass's area.
+   stubs the cleaner trims leave the written mask too; the cleaned body and the measured heights off it,
+   warped at the same pose, are then weighted by the soft outline. Both tracks write the frames in whole
+   mm (``heading.smooth.quantize``) and measure each frame's area on the written mask and its mean height
+   on the unweighted heights inside it; a frame whose written mask is empty keeps the streaming pass's
+   area.
 
 Then the 17 scalars (``heading.smooth.trajectory_scalars``), the per-frame confidence and its summary
 (``qc``), and the contact sheet.
@@ -121,6 +124,7 @@ from moseq2_extract.depth.heading.smooth import (
     smooth_heading,
     trajectory_scalars,
     warp_crops,
+    warp_outlines,
 )
 from moseq2_extract.depth.intrinsics import resolve as resolve_intrinsics
 from moseq2_extract.depth.loop import (FIRST_PASS, SECOND_PASS, CabledTrack, Columns, FlipBatch, Pass1,
@@ -577,11 +581,11 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     written = _Written(area_mm2=np.zeros(n, np.float32), height_mm=np.full(n, np.nan, np.float32),
                        cable_cleaned=np.zeros(n, np.float32))
 
-    def emit(start: int, frames: np.ndarray, masks: np.ndarray) -> None:
-        write(start, quantize(frames, masks), masks)
+    def emit(start: int, frames: np.ndarray, masks: np.ndarray, heights: np.ndarray) -> None:
+        write(start, quantize(frames), masks)
         for j in range(len(frames)):
             if found[start + j]:
-                written.area_mm2[start + j], written.height_mm[start + j] = crop_area_height(frames[j], masks[j],
+                written.area_mm2[start + j], written.height_mm[start + j] = crop_area_height(heights[j], masks[j],
                                                                                              pixel)
 
     if not tethered:
@@ -593,10 +597,11 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
             checkpoint()
             s1 = min(n, s0 + SLAB_FRAMES)
             heights, masks, _ = cache.slab(s0, s1)
-            frames, kept = warp_crops(heights, masks > 0, found[s0:s1], zero[s0:s1], path.heading[s0:s1],
-                                      columns.x_mm[s0:s1], columns.y_mm[s0:s1], path.x_mm[s0:s1], path.y_mm[s0:s1],
-                                      pixel, clip)
-            emit(s0, frames, kept)
+            weights, _ = cache.soft(s0, s1)
+            outline, weight, kept = warp_outlines(
+                heights, masks > 0, weights, found[s0:s1], zero[s0:s1], path.heading[s0:s1], columns.x_mm[s0:s1],
+                columns.y_mm[s0:s1], path.x_mm[s0:s1], path.y_mm[s0:s1], pixel, clip)
+            emit(s0, outline * weight, kept, outline)
             if bar is not None:
                 bar.advance(s1 - s0)
         return written
@@ -612,6 +617,8 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     k = kernels(pixel, float(output.width_mm))
     held_frames = np.zeros((0, output.crop_size_px, output.crop_size_px), np.float32)
     held_masks = np.zeros((0, output.crop_size_px, output.crop_size_px), bool)
+    held_soft = np.zeros((0, output.crop_size_px, output.crop_size_px), np.float32)
+    held_weights = np.zeros((0, output.crop_size_px, output.crop_size_px), np.float32)
     held_from = 0  # the frame the held warped frames start at
     cleaned_to = 0  # the next frame to clean and write
     if bar is not None:
@@ -619,11 +626,11 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
     for s0, s1, h0, h1 in slabs(n, CABLE_SLAB_FRAMES):
         checkpoint()
         heights, flags, priors = cache.slab(h0, h1)
+        weights, outlines = cache.soft(h0, h1)
         turn = path.flips[h0:h1]
         if np.any(turn):
-            heights[turn] = heights[turn, ::-1, ::-1]
-            priors[turn] = priors[turn, ::-1, ::-1]
-            flags[turn] = flags[turn, ::-1, ::-1]
+            for images in (heights, priors, flags, weights, outlines):
+                images[turn] = images[turn, ::-1, ::-1]
         repaired, cable = repair_slab(heights, priors, flags, found[h0:h1], model)
         lo, hi = s0 - h0, s1 - h0
         body = (flags[lo:hi] & FLAG_BODY) > 0
@@ -631,22 +638,31 @@ def second_pass(cache, columns: Columns, path: Trajectory, output: Probe, write,
         rebuilt = (cable[lo:hi] & body).sum(axis=(1, 2))
         written.cable_cleaned[s0:s1] = np.where(found[s0:s1] & (body_px > 0),
                                                 rebuilt / np.maximum(body_px, 1), 0.0).astype(np.float32)
-        frames, kept = warp_crops(repaired[lo:hi], body, found[s0:s1], path.crop_angle[s0:s1], path.heading[s0:s1],
-                                  columns.x_mm[s0:s1], columns.y_mm[s0:s1], path.x_mm[s0:s1], path.y_mm[s0:s1],
-                                  pixel, HEIGHT_CAP_MM)
+        pose = (found[s0:s1], path.crop_angle[s0:s1], path.heading[s0:s1], columns.x_mm[s0:s1], columns.y_mm[s0:s1],
+                path.x_mm[s0:s1], path.y_mm[s0:s1], pixel, HEIGHT_CAP_MM)
+        frames, kept = warp_crops(repaired[lo:hi], body, *pose)
+        # The soft outline: the repaired body and the measured heights off it, the two never overlapping.
+        soft, weight, _ = warp_outlines(np.where(body, repaired[lo:hi], outlines[lo:hi]), body, weights[lo:hi], *pose)
         held_frames = np.concatenate([held_frames, frames])
         held_masks = np.concatenate([held_masks, kept])
+        held_soft = np.concatenate([held_soft, soft])
+        held_weights = np.concatenate([held_weights, weight])
         clean_to = s1 if s1 == n else s1 - HALO
         if clean_to > cleaned_to:
             # The cleaner returns the frames it cleaned, [a, b) of the held frames, and nothing else.
             a, b = cleaned_to - held_from, clean_to - held_from
             cleaned, _, stubs = clean_striation_slab(held_frames, held_masks, a, b, k)
             masks = held_masks[a:b] & ~stubs
-            emit(cleaned_to, np.where(masks, cleaned, 0.0), masks)
+            inside = np.where(masks, cleaned, 0.0)
+            # Off the body the measured heights; a stub the cleaner trimmed was body, and stays out.
+            soft = np.where(masks, cleaned, np.where(held_masks[a:b], 0.0, held_soft[a:b]))
+            emit(cleaned_to, soft * held_weights[a:b], masks, inside)
             cleaned_to = clean_to
         keep_from = max(0, cleaned_to - HALO)
         held_frames = held_frames[keep_from - held_from:]
         held_masks = held_masks[keep_from - held_from:]
+        held_soft = held_soft[keep_from - held_from:]
+        held_weights = held_weights[keep_from - held_from:]
         held_from = keep_from
         if bar is not None:
             bar.advance(s1 - s0)
@@ -820,7 +836,7 @@ def _extract_into(prepared: Prepared, first: int, last: int | None, folder: Path
 class _NoCache:
     """A pass-one cache that keeps nothing, for the timeline's points, which need only the per-frame numbers."""
 
-    def append(self, crop, mask, prior=None) -> None:
+    def append(self, crop, mask, prior=None, weight=None, outline=None) -> None:
         pass
 
     def close_writing(self) -> None:
@@ -1223,7 +1239,8 @@ class Previewer:
             shown = slice(start - first, stop - first)
             crops, masks, _ = cache.slab(start - first, stop - first)
             values = {key: value[shown] for key, value in columns.as_dict().items()}
-            unrotated = _upright(crops, values["axis"]) if tethered else crops
+            unrotated = _upright(crops, values["axis"]) if tethered else crops * cache.soft(start - first,
+                                                                                           stop - first)[0]
             traces = qc_of(columns, path.confidence, written.cable_cleaned, tethered=tethered)
             traces = {key: value[shown] for key, value in traces.items()}
             traces["jump_mm"] = _steps_mm(columns)[shown]

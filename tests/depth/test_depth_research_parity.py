@@ -130,7 +130,8 @@ def test_the_same_drift_and_heights_frame_by_frame(real):
     seen = 0
     for k, (index, raw) in enumerate(recording.frames(start, start + n)):
         assert index == start + k and sha(raw) == str(ref["frame_sha"][k]), f"frame {index} differs"
-        drift = tracker.update(raw, exclude_box=box if k % 2 else None)
+        tracker.update(raw, exclude_box=box if k % 2 else None)
+        drift = tracker.drift_mm  # the research's drift is the running average
         assert drift == float(ref["drift"][k]), f"frame {index}"
         heights = segmenter_heights(raw, stage1, drift, y0, x0, y1, x1, out=out)
         assert (sha(heights.mm), sha(heights.valid)) == (str(ref["heights_sha"][k]), str(ref["valid_sha"][k]))
@@ -203,4 +204,5 @@ def test_the_synthetic_drift_matches(synthetic):
     box = tuple(int(v) for v in ref["walk_box"])
     for k, frame in enumerate(walk):
         assert sha(frame) == str(ref["walk_sha"][k])
-        assert tracker.update(frame, exclude_box=box if k % 2 else None) == float(ref["walk_drift"][k])
+        tracker.update(frame, exclude_box=box if k % 2 else None)
+        assert tracker.drift_mm == float(ref["walk_drift"][k])

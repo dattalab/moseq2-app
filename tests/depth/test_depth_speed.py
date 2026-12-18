@@ -294,6 +294,7 @@ def test_skipping_the_hole_fill_when_no_mask_pixel_is_missing_changes_nothing_ex
         np.testing.assert_array_equal(np.where(patch.mask, patch.heights, 0.0),
                                       np.where(every.mask, every.heights, 0.0))
         assert (patch.filled_fraction, patch.valid_fraction) == (every.filled_fraction, every.valid_fraction)
+        np.testing.assert_array_equal(patch.outline, every.outline)
         for a, b in zip(crop_heights(patch, candidate, stage1_.intrinsics, 80, 1.5),
                         crop_heights(every, candidate, stage1_.intrinsics, 80, 1.5)):
             np.testing.assert_array_equal(a, b)

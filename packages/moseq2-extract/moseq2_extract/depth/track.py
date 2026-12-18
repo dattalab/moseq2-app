@@ -36,9 +36,10 @@
 start, while the animal is lost, every ``FULL_PASS_EVERY`` (120) frames, and after a time step of
 0.5 s or more; otherwise the local window runs around the prediction, and the full pass runs after it
 when it found nothing, when the candidate nearest the prediction comes within 14 mm of the window's
-edge (at least 4 pixels), or when that candidate's peak probability is under 0.85. It keeps the floor
-drift (``drift.FloorDrift``), excluding the box 75 mm around the animal's last position, and for the
-chosen candidate fills the holes (``holes``) and cuts the crops (``crop``) into a ``FrameResult``.
+edge (at least 4 pixels), or when that candidate's peak probability is under 0.85. It keeps the
+floor's offset (``drift.FloorDrift``), each frame against its own floor, excluding the box 75 mm around the
+animal's last position, and for the chosen candidate fills the holes (``holes``) and cuts the crops, the
+outline heights and the soft outline's weight (``crop``) into a ``FrameResult``.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from moseq2_extract.depth import timestamps
-from moseq2_extract.depth.crop import crop_heights, crop_probability
+from moseq2_extract.depth.crop import crop_heights, crop_logits, crop_outline, outline_weight
 from moseq2_extract.depth.drift import FloorDrift
 from moseq2_extract.depth.holes import animal_patch, hole_kernels
 from moseq2_extract.depth.segment import Pass, Segmenter
@@ -523,16 +524,18 @@ class AnimalTracker:
                                  (found.exterior_y, found.exterior_x), clip_mm=self.probe.height_clip_mm,
                                  ceiling_mm=self.probe.ceiling_mm, kernels=self.kernels)
             crop, mask, filled = crop_heights(patch, chosen, intrinsics, size, self.pixel_size_mm)
+            logits = crop_logits(found.logits, found.raw_to_logits, chosen, intrinsics, size, self.pixel_size_mm)
             result = FrameResult(
                 index=index, lost=False, centroid_px=(chosen.x_px, chosen.y_px), mask=mask, crop_mm=crop,
                 flip_channels=np.empty((0,), dtype=np.float32), probability=chosen.mean_probability,
                 full_arena_pass=found.full_arena, candidate=chosen,
-                probability_crop=crop_probability(found.logits, found.raw_to_logits, chosen, intrinsics, size,
-                                                  self.pixel_size_mm),
+                probability_crop=(1.0 / (1.0 + np.exp(-logits))).astype(np.float32),
                 max_probability=chosen.max_probability, filled=filled, filled_fraction=patch.filled_fraction,
                 valid_fraction=patch.valid_fraction, axis_angle_rad=step.angle_rad, drift_mm=drift,
                 jump_mm=step.jump_mm, n_blobs=found.n_blobs, pixel_size_mm=self.pixel_size_mm,
-                exterior_y=found.exterior_y, exterior_x=found.exterior_x, window_px=_window_box(found))
+                exterior_y=found.exterior_y, exterior_x=found.exterior_x, window_px=_window_box(found),
+                outline_mm=crop_outline(patch, chosen, intrinsics, size, self.pixel_size_mm),
+                outline_weight=outline_weight(logits, mask))
         self._exclude = self.tracker.exclude_box(self.stage1.arena.mm_per_px)
         return result
 
