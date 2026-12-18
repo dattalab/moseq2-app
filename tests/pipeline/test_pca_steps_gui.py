@@ -131,16 +131,16 @@ def test_scores_where_it_runs_shows_the_jobs_partition_memory_and_time(tmp_path,
     assert (widget.saved["partition"], widget.saved["memory"]) == ("short", 40)
 
 
-def test_train_pca_where_it_runs_asks_64_gb_per_job_by_default(tmp_path, in_folder):
-    """Train PCA's job asks for 64 GB by default, Scores and changepoints' for 32 GB: training holds every training
-    frame in memory at once."""
+def test_each_pca_job_asks_8_gb_by_default(tmp_path, in_folder):
+    """Both PCA steps' jobs ask for 8 GB by default: each reads one recording at a time, so the memory it needs is
+    set by the frame size, not the project's size."""
     project = pca_project(tmp_path / "project")
 
     train = _open(project, in_folder, "train_pca")
     scores = _open(project, in_folder, "scores_and_changepoints")
 
     assert list(_where(train)) == WHERE_IT_RUNS
-    assert (train.saved["memory"], scores.saved["memory"]) == (64, 32)
+    assert (train.saved["memory"], scores.saved["memory"]) == (8, 8)
 
 
 def test_each_cluster_job_may_run_six_hours_by_default(tmp_path, in_folder):
