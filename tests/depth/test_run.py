@@ -477,8 +477,8 @@ def test_a_rat_on_the_cabled_track_is_refused_in_the_words_of_how_it_was_run(rec
 
 
 def test_the_same_frames_in_an_avi_and_a_dat_give_the_same_background_and_probe(tmp_path, monkeypatch):
-    """With 40 background samples the 200-frame ``.avi`` is sampled by seeking to each frame, as a long
-    recording is with 200."""
+    """With 40 background samples, 5 frames apart, the 200-frame ``.avi`` has too few keyframes for a keyframe
+    each, so it is sampled by seeking to each frame itself."""
     monkeypatch.setattr(depth_run, "SAMPLE_FRAMES", 40)
     segmenter = models.session("segmenter", 2)
     avi = depth_run.prepare(walking_recording(tmp_path / "avi", "avi", 200), segmenter)
@@ -486,7 +486,6 @@ def test_the_same_frames_in_an_avi_and_a_dat_give_the_same_background_and_probe(
 
     np.testing.assert_array_equal(avi.sample_indices, np.unique(np.linspace(0, 199, 40, dtype=np.int64)))
     np.testing.assert_array_equal(avi.sample_indices, dat.sample_indices)
-    np.testing.assert_array_equal(avi.samples, dat.samples)
     np.testing.assert_array_equal(avi.stage1.background.depth_mm, dat.stage1.background.depth_mm)
     np.testing.assert_array_equal(avi.stage1.arena.mask, dat.stage1.arena.mask)
     assert avi.probe == dat.probe

@@ -737,3 +737,47 @@ def test_a_failed_recording_is_resubmitted_by_a_plain_rerun(tmp_path, raw_sessio
     assert str(_submitted(project, TWO[0])["job_id"]) == "1002"
     assert not (_folder(project, TWO[0]) / "extract-progress.json").exists(), "the old job's progress is cleared"
     assert "Submitted 1 job (1002)." in result.stderr
+
+
+def test_recordings_not_measured_yet_are_measured_by_jobs_the_extraction_jobs_wait_for(tmp_path, raw_sessions,
+                                                                                       fake_slurm, monkeypatch):
+    """Nothing is measured in the process that submits: each recording not measured yet gets a measuring job, and
+    every extraction job starts once they have all ended, deciding the project's crop then."""
+    from moseq2_extract import project as extraction
+    from moseq2_extract.depth import run as depth_run
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, probes=False)
+    monkeypatch.setattr(depth_run, "measure", lambda *a, **k: pytest.fail("the submitting process measured"))
+
+    run = _extract(project)
+
+    calls = fake_slurm.calls("sbatch")
+    assert len(calls) == 4
+    measuring, extracting = calls[:2], calls[2:]
+    ids = sorted(fake_slurm.jobs())[:2]
+    for args, name in zip(measuring, TWO):
+        assert args[args.index("-o") + 1] == str(_folder(project, name) / extraction.MEASURE_JOB_LOG)
+        assert not any(word.startswith("--dependency") for word in args)
+    for args in extracting:
+        assert f"--dependency=afterany:{ids[0]}:{ids[1]}" in args
+    assert sorted(run.jobs) == list(KEYS)
+    for name in TWO:
+        job = read_yaml(str(_folder(project, name) / "extract-job.yaml"))["job"]
+        assert "pixel_size_mm" not in job
+        assert read_yaml(str(_folder(project, name) / "measure-job.yaml"))["job"]["measure"] is True
+
+
+def test_a_measuring_job_keeps_the_probe_and_stage1(tmp_path, raw_sessions, fake_slurm):
+    from moseq2_extract import project as extraction
+
+    fake_slurm.hold()
+    project = _project(tmp_path, raw_sessions, TWO[:1], probes=False)
+    _extract(project)
+    recording = Path(project.folder) / KEYS[0]
+    assert extraction.cached_probe(project, recording) is None
+
+    extraction.run_job(_folder(project, TWO[0]) / "measure-job.yaml", reporter=CollectingReporter())
+
+    assert extraction.cached_probe(project, recording) is not None
+    assert extraction.cached_stage1(project, recording) is not None

@@ -1,22 +1,14 @@
-"""The project's startup probes, the cable suggestion Setup shows, and the time a cluster job asks for.
+"""Measuring a project's recordings (the startup probe and Stage 1), and the time a cluster job asks for.
 
-Each recording's startup probe is measured once and cached in the project under the recording's
-fingerprint (``moseq2_extract.project.probe_file``), so a recording replaced by another is measured
-again, and a damaged cache file, or one measured by another segmenter than the one installed, is measured
-again rather than read. A recording that cannot be measured is left out of the probes; an empty one is not
+Each recording is measured once and its startup probe and Stage 1 kept in the project under the recording's
+fingerprint (``moseq2_extract.project.probe_file``, ``stage1_file``), so a recording replaced by another is
+measured again, and a damaged probe file, or one measured by another segmenter than the one installed, is
+measured again rather than read; a Stage 1 file from another version is not read. A recording that cannot be measured is left out of the probes; an empty one is not
 measured at all, and fails with Extract's input check, which says it is empty. Its error is kept
 beside the probes (``probe_failure``), so it is not measured again until the recording, the file beside
-it, the segmenter or the package changes: Setup lists it with the error, the Extraction preview raises it,
+it, the segmenter or the package changes: the Extraction preview raises it,
 Extract's plan and status line show it as failing, and a run records it as the recording's failure
 without extracting or submitting it.
-
-``suggest_cable`` reads every probe's cable score: rat-sized recordings are never flagged, half the
-mouse recordings or more showing a cable suggests the cabled track, and a few showing one says the
-project looks mixed. ``CableSuggestion.line`` is what Setup shows under Animals, with a second sentence
-when the project's setting is not the suggestion, and the cabled track's refusal in its place when the
-setting is Cable or implant and recordings show rats; ``CableSuggestion.warns`` says when that is a
-caution. ``moseq2 setup`` says each in its own words, naming its flags where Setup names the page's
-choices.
 
 A cluster job asks for ``WALL_TIME_FACTOR`` times its recording's length for its track
 (``job_hours``), rounded up to whole hours.
@@ -49,18 +41,29 @@ def project(tmp_path):
 
 
 def _measurements(monkeypatch):
-    """Each recording ``moseq2_extract.depth.run.measure_probe`` measures, as it measures it."""
+    """Each recording ``moseq2_extract.depth.run.measure`` measures, as it measures it."""
     from moseq2_extract.depth import run as depth_run
 
     measured = []
-    real = depth_run.measure_probe
+    real = depth_run.measure
 
     def measure(recording, **kwargs):
         measured.append(str(recording))
         return real(recording, **kwargs)
 
-    monkeypatch.setattr(depth_run, "measure_probe", measure)
+    monkeypatch.setattr(depth_run, "measure", measure)
     return measured
+
+
+def _failures(project):
+    """The kept failure of each included recording without a probe (``probe_failure``), by key."""
+    out = {}
+    for key, recording in extraction.included_recordings(project):
+        if extraction.cached_probe(project, recording) is None:
+            failed = extraction.probe_failure(project, recording)
+            if failed is not None:
+                out[key] = failed
+    return out
 
 
 # ------------------------------------------------------------------------------- the probe cache
@@ -73,8 +76,9 @@ def test_a_probe_is_measured_once_and_read_from_the_cache_after(project, monkeyp
     probes = extraction.measure_probes(project, reporter=first)
 
     assert list(probes) == [KEY]
-    assert first.statuses == [extraction.PROBE_LINE.format(key=KEY)]
+    assert first.statuses == [extraction.MEASURING_LINE.format(key=KEY, k=1, n=1)]
     assert extraction.probe_file(project, Path(project.folder) / KEY).is_file()
+    assert extraction.stage1_file(project, Path(project.folder) / KEY).is_file()
     again = CollectingReporter()
     assert extraction.measure_probes(project, reporter=again) == probes
     assert again.statuses == []
@@ -125,7 +129,7 @@ def test_two_threads_asking_at_once_measure_a_recording_once(project, monkeypatc
     measured = _measurements(monkeypatch)
     recording = Path(project.folder) / KEY
     probes = []
-    threads = [threading.Thread(target=lambda: probes.append(extraction.recording_probe(project, recording)))
+    threads = [threading.Thread(target=lambda: probes.append(extraction.measure_recording(project, recording)[0]))
                for _ in range(2)]
 
     for thread in threads:
@@ -135,8 +139,8 @@ def test_two_threads_asking_at_once_measure_a_recording_once(project, monkeypatc
 
     assert measured == [str(recording)]
     assert len(probes) == 2 and probes[0] == probes[1]
-    assert [p.name for p in extraction.probe_file(project, recording).parent.iterdir()] == \
-        [extraction.probe_file(project, recording).name]
+    assert sorted(p.name for p in extraction.probe_file(project, recording).parent.iterdir()) == \
+        sorted([extraction.probe_file(project, recording).name, extraction.stage1_file(project, recording).name])
 
 
 BROKEN = "broken/depth.avi"
@@ -166,17 +170,17 @@ def test_a_failed_probe_is_kept_and_not_measured_again(project, monkeypatch):
     broken = _broken_recording(project)
     measured = _measurements(monkeypatch)
     with pytest.raises(RecordingError) as raised:
-        extraction.recording_probe(project, broken)
+        extraction.measure_recording(project, broken)
     first = CollectingReporter()
     extraction.measure_probes(project, reporter=first)
-    assert first.statuses == [extraction.PROBE_LINE.format(key=KEY)]
+    assert first.statuses == [extraction.MEASURING_LINE.format(key=KEY, k=1, n=1)]
     assert measured == [str(broken), str(Path(project.folder) / KEY)]
 
     again = CollectingReporter()
     assert list(extraction.measure_probes(project, reporter=again)) == [KEY]
     with pytest.raises(extraction.ProbeFailedError) as kept:
-        extraction.recording_probe(project, broken)
-    failures = extraction.probe_failures(project)
+        extraction.measure_recording(project, broken)
+    failures = _failures(project)
 
     assert again.statuses == []
     assert measured == [str(broken), str(Path(project.folder) / KEY)]
@@ -206,7 +210,7 @@ def test_a_failed_probe_is_forgotten_when_what_it_read_changes(project, monkeypa
         monkeypatch.setitem(models.MODELS, "segmenter", replace(models.MODELS["segmenter"], sha256="0" * 64))
 
     assert extraction.probe_failure(project, broken) is None
-    assert extraction.probe_failures(project) == {}
+    assert _failures(project) == {}
 
 
 def test_a_failed_probe_forgotten_is_measured_again(project, monkeypatch):
@@ -218,7 +222,7 @@ def test_a_failed_probe_forgotten_is_measured_again(project, monkeypatch):
     extraction.measure_probes(project)
 
     assert measured == [str(broken)]
-    assert list(extraction.probe_failures(project)) == [BROKEN]
+    assert list(_failures(project)) == [BROKEN]
 
 
 def test_a_failed_probe_kept_for_a_copy_names_the_copy(project, monkeypatch):
@@ -232,7 +236,7 @@ def test_a_failed_probe_kept_for_a_copy_names_the_copy(project, monkeypatch):
     extraction.measure_probes(project)
     measured = _measurements(monkeypatch)
 
-    failures = extraction.probe_failures(project)
+    failures = _failures(project)
 
     assert measured == []
     assert sorted(failures) == [BROKEN, "broken_too/depth.avi"]
@@ -253,8 +257,8 @@ def test_an_empty_recording_fails_with_the_input_check_without_being_measured(pr
     measured = _measurements(monkeypatch)
 
     with pytest.raises(InputError) as raised:
-        extraction.recording_probe(project, empty)
-    failures = extraction.probe_failures(project)
+        extraction.measure_recording(project, empty)
+    failures = _failures(project)
 
     assert raised.value.message == f"Extract needs {empty}, which is empty. {RECORDING_ADVICE}"
     assert measured == []
@@ -272,7 +276,7 @@ def test_a_recording_that_comes_good_is_measured(project):
 
     assert extraction.probe_failure(project, broken) is None
     assert sorted(extraction.measure_probes(project)) == [BROKEN, KEY]
-    assert extraction.probe_failures(project) == {}
+    assert _failures(project) == {}
 
 
 def test_a_probe_failing_otherwise_is_not_kept(project, monkeypatch):
@@ -284,13 +288,13 @@ def test_a_probe_failing_otherwise_is_not_kept(project, monkeypatch):
     def offline(recording, **kwargs):
         raise ExpectedError("The segmenter could not be downloaded.")
 
-    monkeypatch.setattr(depth_run, "measure_probe", offline)
+    monkeypatch.setattr(depth_run, "measure", offline)
     recording = Path(project.folder) / KEY
     with pytest.raises(ExpectedError):
-        extraction.recording_probe(project, recording)
+        extraction.measure_recording(project, recording)
 
     assert extraction.probe_failure(project, recording) is None
-    assert extraction.probe_failures(project) == {}
+    assert _failures(project) == {}
 
 
 def test_extract_records_a_failed_probe_without_extracting(project, monkeypatch):
@@ -385,125 +389,50 @@ def test_a_recording_moved_away_keeps_the_crop_its_probe_asked_for(project):
     assert extraction.project_crop(project, {KEY: mouse_probe()}) == extraction.Crop(4.5, 80)
 
 
-# ------------------------------------------------------------------------------- the cable suggestion
+# ------------------------------------------------------------------------------- the Stage 1 kept
 
 
-def _mice(*scores, cable_score_85=0.0):
-    return [mouse_probe(cable_score=score, cable_score_85=cable_score_85) for score in scores]
+def test_extraction_reads_the_kept_stage1_and_reads_no_sample_frames(project, monkeypatch):
+    """Measuring keeps the recording's Stage 1 (its background and arena) beside its probe, and the extraction
+    builds on it rather than reading the sample frames again."""
+    import numpy as np
+
+    from moseq2_extract.depth import run as depth_run
+    from moseq2_extract.depth.reader import Recording
+
+    recording = Path(project.folder) / KEY
+    extraction.measure_probes(project)
+    probe, stage1 = extraction.measure_recording(project, recording)
+    assert stage1 is not None
+    built = depth_run.measure(recording)[1]
+    np.testing.assert_array_equal(stage1.background.depth_mm, built.background.depth_mm)
+    np.testing.assert_array_equal(stage1.arena.mask, built.arena.mask)
+
+    monkeypatch.setattr(Recording, "sample", lambda *a, **k: pytest.fail("the sample frames were read again"))
+    segmenter = depth_run.models.session("segmenter", 1)
+    prepared = depth_run.prepare(recording, segmenter, probe=probe, stage1=stage1)
+    assert prepared.sample_indices is None
+    np.testing.assert_array_equal(prepared.raw_stage1.background.depth_mm, built.background.depth_mm)
 
 
-def _rats(n):
-    return [mouse_probe(grid_scale=0.45, cable_score=0.9) for _ in range(n)]
+def test_a_stage1_kept_by_another_version_is_not_read(project, monkeypatch):
+    recording = Path(project.folder) / KEY
+    extraction.measure_probes(project)
+    assert extraction.cached_stage1(project, recording) is not None
+    monkeypatch.setattr("moseq2_extract.__version__", "0.0.0")
+
+    assert extraction.cached_stage1(project, recording) is None
+    assert extraction.measure_recording(project, recording)[1] is None
 
 
-@pytest.mark.parametrize("probes, tethered, confidence, message", [
-    (_mice(0.0, 0.1, 0.05), False, "moderate",
-     "No cable or implant shows in any of the 3 recordings. A thin dark cable can go unseen; pick Cable or implant "
-     "if your animals wear one."),
-    (_mice(0.6, 0.7, 0.55, cable_score_85=0.3), True, "high", "A cable or implant shows in 3 of the 3 recordings."),
-    (_mice(0.3, 0.3, 0.0, 0.0), True, "moderate", "A cable or implant shows in 2 of the 4 recordings."),
-    (_mice(0.3, 0.0, 0.0, 0.0, 0.0), False, "mixed",
-     "A cable or implant shows in only 1 of the 5 recordings. If some animals wear one and some don't, extract "
-     "them in separate projects."),
-    (_mice(0.6, 0.6, 0.0, 0.0, 0.0), True, "mixed",
-     "A cable or implant shows in only 2 of the 5 recordings. If some animals wear one and some don't, extract "
-     "them in separate projects."),
-    (_rats(2), False, "not applicable",
-     "The recordings show rats, and the cable repair is for mice, so they are extracted without it."),
-    (_rats(1), False, "not applicable",
-     "The recording shows a rat, and the cable repair is for mice, so it is extracted without it."),
-    (_rats(1) + _mice(0.6, 0.6), False, "mixed species",
-     "1 of the 3 recordings shows a rat and the rest mice. The cable repair is for mice only, so the project is "
-     "extracted without it. A project holding rats and mice is cut at the rats' scale, which shows the mice in "
-     "less than half the detail. To keep the mice's detail, extract the rats in a separate project."),
-    (_rats(2) + _mice(0.0), False, "mixed species",
-     "2 of the 3 recordings show rats and the rest mice. The cable repair is for mice only, so the project is "
-     "extracted without it. A project holding rats and mice is cut at the rats' scale, which shows the mice in "
-     "less than half the detail. To keep the mice's detail, extract the rats in a separate project."),
-    (_mice(0.6), True, "moderate", "A cable or implant shows in the recording."),
-    (_mice(0.0), False, "moderate",
-     "No cable or implant shows in the recording. A thin dark cable can go unseen; pick Cable or implant if your "
-     "animals wear one."),
-], ids=["none", "high", "half", "one of five", "two surely of five", "rats", "one rat", "a rat and mice",
-        "rats and a mouse", "one cabled mouse", "one mouse"])
-def test_the_suggestion_reads_every_recordings_cable_score(probes, tethered, confidence, message):
-    suggestion = extraction.suggest_cable(probes)
+def test_measuring_counts_its_frames_then_stage1_then_the_probe(project):
+    from moseq2_extract.depth.run import MEASURE_STEPS, SAMPLE_FRAMES
 
-    assert (suggestion.tethered, suggestion.confidence, suggestion.message) == (tethered, confidence, message)
-    assert suggestion.n_recordings == len(probes)
-    if "pick Cable or implant" not in message:
-        assert suggestion.command_line_message == message
+    counted = []
+    extraction.measure_recording(project, Path(project.folder) / KEY, advance=counted.append)
 
-
-def test_the_command_lines_message_names_its_flag():
-    """``moseq2 setup`` has no choice to pick: where Setup's message names one, the command line's names the
-    flag."""
-    assert extraction.suggest_cable(_mice(0.0, 0.1)).command_line_message == (
-        "No cable or implant shows in any of the 2 recordings. A thin dark cable can go unseen; if your animals wear "
-        "one, run `moseq2 setup --cable`.")
-
-
-def test_no_probe_suggests_nothing():
-    assert extraction.suggest_cable([]) is None
-
-
-def test_setups_line_adds_that_the_setting_decides_when_it_disagrees():
-    (suggestion,) = [extraction.suggest_cable(_mice(0.6, 0.6))]
-    assert suggestion.line(True) == "A cable or implant shows in 2 of the 2 recordings."
-    assert suggestion.line(False) == ("A cable or implant shows in 2 of the 2 recordings. Animals is set to No "
-                                      "cable, so the recordings are extracted as that says.")
-    assert suggestion.line(True, command_line=True) == suggestion.line(True)
-    assert suggestion.line(False, command_line=True) == (
-        "A cable or implant shows in 2 of the 2 recordings. The project is set to --no-cable, so the recordings are "
-        "extracted as that says.")
-
-
-@pytest.mark.parametrize("probes, who, them", [
-    (_rats(2), "The recordings show rats", "them"),
-    (_rats(1), "The recording shows a rat", "it"),
-    (_rats(1) + _mice(0.6, 0.6), "1 of the 3 recordings shows a rat", "it"),
-    (_rats(2) + _mice(0.6), "2 of the 3 recordings show rats", "them"),
-], ids=["rats", "one rat", "one rat of three", "two rats of three"])
-def test_setups_line_says_the_cabled_track_refuses_rats(probes, who, them):
-    suggestion = extraction.suggest_cable(probes)
-
-    assert suggestion.refuses(True) and not suggestion.refuses(False)
-    assert suggestion.line(True) == (
-        f"{who}, and the cable repair was trained on mice and can't be used on a rat's recording, so with Animals "
-        f"set to Cable or implant, extracting {them} stops with an error. Set Animals to No cable to extract {them} "
-        "without the cable repair.")
-    assert suggestion.line(True, command_line=True) == (
-        f"{who}, and the cable repair was trained on mice and can't be used on a rat's recording, so with the "
-        f"project set to --cable, extracting {them} stops with an error. Run `moseq2 setup --no-cable` to extract "
-        f"{them} without the cable repair.")
-    assert suggestion.line(False) == suggestion.message
-
-
-def test_mice_are_never_refused():
-    assert not extraction.suggest_cable(_mice(0.6, 0.0)).refuses(True)
-
-
-@pytest.mark.parametrize("probes, warns", [
-    (_mice(0.6, 0.6), {True: False, False: True}),
-    (_mice(0.0, 0.0), {True: True, False: False}),
-    (_mice(0.3, 0.0, 0.0, 0.0, 0.0), {True: True, False: True}),
-    (_rats(1) + _mice(0.0), {True: True, False: True}),
-    (_rats(2), {True: True, False: False}),
-], ids=["cabled", "no cable", "mixed", "rats and mice", "rats"])
-def test_a_choice_warns_when_it_is_not_the_suggestion_is_refused_or_the_recordings_look_mixed(probes, warns):
-    suggestion = extraction.suggest_cable(probes)
-
-    assert {tethered: suggestion.warns(tethered) for tethered in (True, False)} == warns
-
-
-def test_the_suggestion_from_the_cache_measures_nothing(project, monkeypatch):
-    measured = _measurements(monkeypatch)
-    assert extraction.cable_suggestion(project, measure=False) is None
-
-    cache_probe(project, KEY, cable_score=0.0)
-    assert extraction.cable_suggestion(project, measure=False).message.startswith(
-        "No cable or implant shows in the recording.")
-    assert measured == []
+    assert sum(counted) == MEASURE_STEPS == SAMPLE_FRAMES + 2
+    assert counted[-2:] == [1, 1]
 
 
 # ------------------------------------------------------------------------------- time on the cluster

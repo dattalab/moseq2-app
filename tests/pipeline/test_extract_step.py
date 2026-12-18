@@ -27,6 +27,8 @@ from pathlib import Path
 import pytest
 
 from moseq2_common.computing import available_cores
+from moseq2_extract.depth.run import MEASURE_STEPS
+from moseq2_extract.project import MEASURING
 from moseq2_common.project import step_lock
 from moseq2_common.yaml import read_yaml, write_config
 from moseq2_extract.depth.loop import FIRST_PASS, SECOND_PASS
@@ -98,8 +100,13 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
 
     assert run["state"] == "finished", widget.problem
     progress = [(item.get("state"), item.get("stage"), item.get("done"), item.get("total")) for item in seen if item]
+    # the recording measured first, its sample frames read, then its Stage 1 and its probe
+    measuring = [step for step in progress if step[:2] == ("running", MEASURING)]
+    assert measuring[0] == ("running", MEASURING, 0, MEASURE_STEPS)
+    assert measuring[-1] == ("running", MEASURING, MEASURE_STEPS, MEASURE_STEPS)
+    assert progress.index(measuring[-1]) < progress.index(("starting", MEASURING, MEASURE_STEPS, MEASURE_STEPS))
     # each frame of the first pass, then the second pass a slab of frames at a time: all 20 in one slab here
-    assert [step for step in progress if step[0] == "running"] == [
+    assert [step for step in progress if step[0] == "running" and step[1] != MEASURING] == [
         *[("running", FIRST_PASS, done, 20) for done in range(21)],
         ("running", SECOND_PASS, 0, 20), ("running", SECOND_PASS, 20, 20)]
     assert progress[-1] == ("done", SECOND_PASS, 20, 20)
@@ -119,9 +126,13 @@ def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_fra
     run = widget.wait(300)
 
     assert run["state"] == "finished", widget.problem
-    states = [item.get("state") for item in seen if item]
+    seen = [item for item in seen if item]
+    states = [item.get("state") for item in seen]
     assert states[0] == "waiting"
-    assert "starting" in states and states.index("starting") < states.index("running")
+    assert "starting" in states
+    assert all(item.get("stage") == MEASURING for item in seen[1:states.index("starting")]), \
+        "the recording is measured before its extraction starts"
+    assert "running" in states[states.index("starting"):]
     assert "waiting" not in states[states.index("starting"):]
     running = [item for item in seen if item.get("state") == "running"]
     first = [item for item in running if item.get("stage") == FIRST_PASS][-1]
@@ -311,8 +322,8 @@ def test_this_project_shows_the_crop_and_the_animals_as_facts(tmp_path, raw_sess
     project = small_project(tmp_path / "project", raw_sessions, TWO)
 
     widget = _open(project, in_folder)
-    assert _facts(widget) == {"Crop": "Measured when extraction starts, or when Setup opens.",
-                              "Animals": "Measured when extraction starts, or when Setup opens."}
+    assert _facts(widget) == {"Crop": "Measured when extraction starts.",
+                              "Animal size": "Measured when extraction starts."}
     assert all(fact["help"] for fact in widget.facts)
     assert not any(field["key"] in ("crop_size", "max_height", "use_tracking_model")
                    for section in widget.sections for field in section["fields"])
@@ -321,12 +332,12 @@ def test_this_project_shows_the_crop_and_the_animals_as_facts(tmp_path, raw_sess
     widget.refresh()
     so_far = " (1 of 2 recordings measured so far)"
     assert _facts(widget) == {"Crop": f"80 by 80 pixels at 1.25 mm a pixel, 100 mm across{so_far}",
-                              "Animals": f"Mice, in the one recording{so_far}"}
+                              "Animal size": f"Mouse-sized, in the one recording{so_far}"}
 
     cache_probe(project, f"{TWO[1]}/depth.avi", pixel_size_mm=2.5, crop_size_px=80, grid_scale=0.45)
     widget.refresh()
     assert _facts(widget) == {"Crop": "80 by 80 pixels at 2.50 mm a pixel, 200 mm across",
-                              "Animals": "Mice in 1 recording, rats in 1 recording"}
+                              "Animal size": "Mouse-sized in 1 recording, rat-sized in 1 recording"}
 
 
 def test_a_recording_whose_animal_cannot_be_measured_shows_it_cant_be_extracted(tmp_path, raw_sessions, in_folder):
@@ -351,7 +362,8 @@ def test_a_recording_whose_animal_cannot_be_measured_shows_it_cant_be_extracted(
     assert (problem["title"], problem["text"], problem["fix"]) == (FAILING_TITLE, failed.headline, failed.fix)
     assert rows[f"{TWO[0]}/depth.avi"]["problem"] == {}
     assert widget._items() == [f"{TWO[0]}/depth.avi"]
-    assert _facts(widget)["Animals"] == "Mice, in the one recording (1 of 2 recordings measured; measuring 1 failed)"
+    assert _facts(widget)["Animal size"] == ("Mouse-sized, in the one recording (1 of 2 recordings measured; "
+                                             "measuring 1 failed)")
 
 
 def test_the_facts_name_one_size_class_over_every_recording():
@@ -359,8 +371,8 @@ def test_the_facts_name_one_size_class_over_every_recording():
 
     facts = {"crop": {"pixel_size_mm": 1.0, "crop_size_px": 80}, "scales": {"mice": 4}, "measured": 4,
              "recordings": 4}
-    assert project_facts(facts)[1]["value"] == "Mice, in all 4 recordings"
+    assert project_facts(facts)[1]["value"] == "Mouse-sized, in all 4 recordings"
     facts = {**facts, "scales": {"rats": 1, "mice": 3}}
-    assert project_facts(facts)[1]["value"] == "Mice in 3 recordings, rats in 1 recording"
+    assert project_facts(facts)[1]["value"] == "Mouse-sized in 3 recordings, rat-sized in 1 recording"
     facts = {**facts, "measured": 2, "failed": 1}
     assert project_facts(facts)[0]["value"].endswith(" (2 of 4 recordings measured so far; measuring 1 failed)")

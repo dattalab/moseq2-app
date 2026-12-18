@@ -14,27 +14,30 @@ two compute the same thing.
 1. saves the settings it was given (``settings=``) where they belong: the
    ``extract`` section of ``config.yaml`` (``tethered`` at its top level) and
    the ``computing.extract`` block;
-2. measures the startup probe of every included recording that has none yet
-   (``measure_probes``), each cached in the project folder (``PROBES_FOLDER``),
-   so the project's output crop (``project_crop``) is decided from all of them
-   before any recording is extracted;
+2. on this computer, measures every included recording not measured yet, one
+   at a time, each saying which of how many and counting its frames read
+   (``measure_probes``), and keeps its startup probe and Stage 1 in the project
+   folder (``PROBES_FOLDER``), so the project's output crop (``project_crop``)
+   is decided from all of them before any recording is extracted;
 3. decides what the run will do (``plan``): every included recording is new,
    up to date, to be redone and why, or failing, its startup probe having failed;
 4. lists every planned recording as a session in ``moseq2-project.yaml``
    before any extraction starts, so no separate step lists them afterwards;
 5. extracts what the plan says on this computer, one recording at a time with
    ``threads`` and ``compress_threads`` set to the cores it may use, each with
-   its cached probe and the project's crop, a failure recorded and the rest
-   extracted; or, on a SLURM cluster, fetches the cable model first when the
-   project is cabled (``moseq2_extract.depth.models.model_path``), so no job
-   downloads it, then writes each recording's job settings file in its session
-   folder and submits one job per recording
-   (``moseq2_common.slurm.submit``), each asking for ``JOB_CPUS`` cores and
-   running ``moseq2 run-job`` (``run_job``) through the Python that submitted
-   it, and records the submission beside the recording's outputs
-   (``SUBMITTED_FILE``: the job's id, when, the ``sbatch`` line run, the job's
-   settings file and its log, ``JOB_LOG``). It returns once the jobs are
-   submitted.
+   the probe and Stage 1 kept for it and the project's crop, a failure recorded
+   and the rest extracted; or, on a SLURM cluster, fetches the cable model first
+   when the project is cabled (``moseq2_extract.depth.models.model_path``), so
+   no job downloads it, submits one measuring job per recording not measured
+   yet (``_submit_measuring``, its log ``MEASURE_JOB_LOG``), then writes each
+   recording's job settings file in its session folder and submits one job per
+   recording (``moseq2_common.slurm.submit``), each starting once every
+   measuring job has ended and then deciding the project's crop, asking for
+   ``JOB_CPUS`` cores and running ``moseq2 run-job`` (``run_job``) through the
+   Python that submitted it, and records the submission beside the recording's
+   outputs (``SUBMITTED_FILE``: the job's id, when, the ``sbatch`` line run, the
+   job's settings file and its log, ``JOB_LOG``). It returns once the jobs are
+   submitted, so nothing is measured in the process that submits them.
 
 On a cluster, each job reports through a ``ProgressFileReporter`` into its
 recording's ``PROGRESS_FILE``. ``cluster_runs`` reads the submission records,
@@ -48,18 +51,25 @@ reports each job's changes until every one has ended. Nothing depends on the
 process that submitted the jobs staying alive: a notebook opened later, or
 ``moseq2 extract`` run again, reads the same records.
 
-**The startup probe** (``moseq2_extract.depth.probe``) measures a recording's
-animal: its size, the segmenter's scale, whether it is a pup, and whether a
-cable shows. It runs once per recording and is cached under ``PROBES_FOLDER``
-in a file named by the recording's fingerprint (``probe_file``), so a moved or
-renamed recording keeps its probe and a changed one is measured again. The file
-records the SHA-256 of the segmenter that measured it, so a probe from another
-segmenter (a release that ships a retrained one) is measured again too. Setup
-and Extract read the cache (``cached_probe``). A probe that fails on the
-recording itself is kept beside the probes with its error (``probe_failure``),
-so the recording is not measured again until it, the file beside it, the
-segmenter or this package changes: Setup lists it with what to do, Extract's
-plan shows it as failing with that error, and a run of Extract and the
+**Measuring a recording** (``measure_recording``,
+``moseq2_extract.depth.run.measure``) reads its sample frames, builds its Stage 1
+(the background and the arena) and runs the startup probe
+(``moseq2_extract.depth.probe``) on them, which measures its animal: its size,
+the segmenter's scale, whether it is a pup, and whether a cable shows. It runs
+once per recording, the first time Extract or the Extraction preview needs it,
+and both results are kept under ``PROBES_FOLDER`` in files named by the
+recording's fingerprint (``probe_file``, ``stage1_file``), so a moved or renamed
+recording keeps them and a changed one is measured again. The probe's file
+records the SHA-256 of the segmenter that measured it, and the Stage 1's file
+the version of this package that wrote it, so either from another segmenter or
+version is measured again too. Every extraction and preview of the recording
+reads them (``cached_probe``, ``cached_stage1``) rather than reading its sample
+frames again; a recording whose probe is kept without its Stage 1 (one
+written by another version) has its Stage 1 built by each extraction. A
+measurement that fails on the recording itself is kept beside
+the probes with its error (``probe_failure``), so the recording is not measured
+again until it, the file beside it, the segmenter or this package changes:
+Extract's plan shows it as failing with that error, and a run of Extract and the
 Extraction preview stop at it with the same error.
 
 **The project's output crop** (``project_crop``) is the largest pixel size any
@@ -67,18 +77,12 @@ included recording's probe asks for, at the probe's crop size: every session of
 a project is cut at one scale, so its frames are comparable in PCA. A change to
 it makes every extracted recording read out of date.
 
-**The cable suggestion** (``suggest_cable``, ``cable_suggestion``) is what
-Setup's Animals setting defaults to and the message under it: from every
-included recording's probe, whether the animals wear a cable, how sure that is,
-and whether the project's ``tethered`` agrees.
-
 ``extract_recording`` extracts one recording in the project, as a job does.
 
 ``set_up(folder)`` is the Setup step, which ``moseq2 setup`` and the notebook's
 Setup step call: it writes the folder's ``config.yaml`` when there is none,
 making the folder a project, and saves the project's own settings (``tethered``
-and the recordings left out). A new project given no ``tethered`` takes the
-cable suggestion's. ``recordings_info`` lists every recording with the
+and the recordings left out), reading no recording. ``recordings_info`` lists every recording with the
 camera it shows and its length, as Setup shows them.
 
 ``generate_config`` takes the project's config file rather than a ``Project``,
@@ -97,7 +101,6 @@ import math
 import os
 import shlex
 import socket
-import statistics
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -138,13 +141,13 @@ from moseq2_extract.recordings import find_recordings, project_keys, session_out
 from moseq2_extract.steps import extraction_summary, failure_lines
 from moseq2_extract.util import filter_warnings
 
-__all__ = ["CABLE_CAUTIOUS", "CABLE_HIGH", "CABLE_THRESHOLD", "FAILING_COUNT", "JOB_CPUS", "JOB_LOG", "JOB_NAME",
-           "PROBES_FOLDER", "PROBE_FAILED_NOTE", "PROBE_FAILED_TITLE", "PROGRESS_FILE", "STALLED_AFTER",
-           "SUBMITTED_FILE", "WALL_TIME_FACTOR", "CableSuggestion", "Crop", "ExtractRun", "PlannedRecording",
-           "ProbeFailedError", "RecordingInfo", "RecordingRun", "cable_suggestion", "cached_probe", "cluster_runs",
-           "extract", "extract_recording", "follow", "generate_config", "included_recordings", "job_hours",
-           "measure_probes", "pass_label", "plan", "probe_failure", "probe_failures", "probe_file", "project_crop",
-           "recording_keys", "recording_probe", "recordings_info", "run_job", "set_up", "stop", "suggest_cable"]
+__all__ = ["FAILING_COUNT", "JOB_CPUS", "JOB_LOG", "JOB_NAME", "MEASURE_JOB_HOURS", "MEASURE_JOB_LOG", "MEASURING",
+           "MEASURING_LINE", "PROBES_FOLDER", "PROGRESS_FILE", "STALLED_AFTER", "SUBMITTED_FILE", "WALL_TIME_FACTOR",
+           "Crop", "ExtractRun", "PlannedRecording", "ProbeFailedError", "RecordingInfo", "RecordingRun",
+           "cached_probe", "cached_stage1", "cluster_runs", "extract", "extract_recording", "follow",
+           "generate_config", "included_recordings", "job_hours", "measure_probes", "measure_recording",
+           "pass_label", "plan", "probe_failure", "probe_file", "project_crop", "recording_keys", "recordings_info",
+           "run_job", "set_up", "stage1_file", "stop"]
 
 #: The CPU cores each extraction job on a cluster asks for; its reading and compressing threads follow.
 JOB_CPUS = 4
@@ -157,6 +160,10 @@ PROGRESS_FILE = "extract-progress.json"
 
 #: SLURM's log of a recording's job (the job's output), in its session folder.
 JOB_LOG = "extract-job.log"
+
+#: SLURM's log of a recording's measuring job, in its session folder, and the hours the job asks for.
+MEASURE_JOB_LOG = "measure-job.log"
+MEASURE_JOB_HOURS = 1
 
 #: The name extraction jobs have in the cluster's queue.
 JOB_NAME = "moseq2-extract"
@@ -176,8 +183,10 @@ WALL_TIME_FACTOR = {False: 5, True: 15}
 #: Where a project keeps each recording's startup probe, below its folder.
 PROBES_FOLDER = Path(LOCK_FOLDER) / "probes"
 
-#: What a step says while it measures a recording's animal, the first time the recording is seen (Claude's draft).
-PROBE_LINE = "{key}: measuring the animal (first time only)…"
+#: What a run says as it measures each recording before extracting any (Claude's draft, for John).
+MEASURING_LINE = "Measuring the animal in {key} ({k} of {n})."
+#: The stage a recording's row shows while it is measured, before its extraction (Claude's draft, for John).
+MEASURING = "Measuring"
 
 
 def probe_file(project: Project, recording: str | os.PathLike) -> Path:
@@ -185,6 +194,13 @@ def probe_file(project: Project, recording: str | os.PathLike) -> Path:
     (``moseq2_common.records.fingerprint``: its size and the SHA-256 of its first and last 1 MB)."""
     print_ = fingerprint(recording)
     return Path(project.folder) / PROBES_FOLDER / f"{print_['sha256'][:24]}-{print_['size']}.yaml"
+
+
+def stage1_file(project: Project, recording: str | os.PathLike) -> Path:
+    """Where ``project`` keeps the Stage 1 of ``recording`` (its background and arena): beside its probe file
+    (``probe_file``), named the same with ``.stage1.pkl.gz``."""
+    path = probe_file(project, recording)
+    return path.with_name(f"{path.stem}.stage1.pkl.gz")
 
 
 def cached_probe(project: Project, recording: str | os.PathLike):
@@ -205,45 +221,92 @@ def cached_probe(project: Project, recording: str | os.PathLike):
         return None
 
 
-#: One lock per probe file, so two GUIs measuring the same recording at once (Setup and the Extraction preview)
+def cached_stage1(project: Project, recording: str | os.PathLike):
+    """The Stage 1 ``project`` kept for ``recording`` when it measured it (``measure_recording``), before the probe
+    is applied; None when there is none, the recording is gone, or the file cannot be read or was written by
+    another version of this package; the recording is then measured again."""
+    import gzip
+    import pickle
+
+    from moseq2_extract import __version__
+
+    try:
+        path = stage1_file(project, recording)
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    try:
+        with gzip.open(path, "rb") as f:
+            kept = pickle.load(f)
+    except Exception:  # noqa: BLE001 -- a damaged file is measured again
+        return None
+    if not isinstance(kept, Mapping) or kept.get("version") != __version__:
+        return None
+    return kept.get("stage1")
+
+
+def _write_stage1(project: Project, recording: str | os.PathLike, stage1) -> None:
+    import gzip
+    import pickle
+
+    from moseq2_extract import __version__
+
+    path = stage1_file(project, recording)
+    partial = path.with_name(f".{path.name}.{uuid4().hex}.partial")
+    with gzip.open(partial, "wb", compresslevel=1) as f:
+        pickle.dump({"version": __version__, "stage1": stage1}, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(partial, path)
+
+
+#: One lock per probe file, so two GUIs measuring the same recording at once (Extract and the Extraction preview)
 #: measure it once: the second waits, then reads the first's cache.
 _PROBE_LOCKS: dict[str, threading.Lock] = {}
 _PROBE_LOCKS_GUARD = threading.Lock()
 
 
-def recording_probe(project: Project, recording: str | os.PathLike, *, threads: int = 2):
-    """The startup probe of ``recording``: the one ``project`` cached, else measured now and cached
-    (``moseq2_extract.depth.run.measure_probe``), written through a temporary name of its own renamed into place.
-    One thread at a time measures a recording; another asking meanwhile waits and reads the cache.
+def measure_recording(project: Project, recording: str | os.PathLike, *, threads: int = 2, advance=None):
+    """``(probe, stage1)``: the startup probe and the Stage 1 (background and arena, before the probe is applied)
+    of ``recording``. When ``project`` keeps its probe, that probe and the Stage 1 kept with it (None when none
+    is, and whoever extracts the recording builds its own); else both measured now
+    (``moseq2_extract.depth.run.measure``, its frames read on ``threads`` threads) and kept (``probe_file``,
+    ``stage1_file``), each written through a temporary name of its own renamed into place. ``advance``, when
+    given, counts ``moseq2_extract.depth.run.MEASURE_STEPS``, all at once when nothing is measured. One thread at
+    a time measures a recording; another asking meanwhile waits and reads what it kept.
 
     Before it is measured, a recording that is empty or cannot be read stops with Extract's input check
-    (``moseq2_common.records.check_inputs``), which says so in those words. A probe that fails on the recording
-    itself (``moseq2_common.records.InputError``: that check, wrong depth units, a camera whose lens is unknown, an
-    animal found in too few frames, a file that cannot be opened as a video) is kept beside the probes with its
-    error (``probe_failure``), and asking again raises that error, ``ProbeFailedError``, without measuring the
-    recording again."""
+    (``moseq2_common.records.check_inputs``), which says so in those words. A measurement that fails on the
+    recording itself (``moseq2_common.records.InputError``: that check, wrong depth units, a camera whose lens is
+    unknown, an animal found in too few frames, a file that cannot be opened as a video) is kept beside the probes
+    with its error (``probe_failure``), and asking again raises that error, ``ProbeFailedError``, without measuring
+    the recording again."""
     from moseq2_extract.depth.probe import write_probe
-    from moseq2_extract.depth.run import measure_probe
+    from moseq2_extract.depth.run import MEASURE_STEPS, measure
 
-    probe = cached_probe(project, recording)
-    if probe is not None:
-        return probe
-    failed = probe_failure(project, recording)
-    if failed is not None:
-        raise failed
+    def kept():
+        probe = cached_probe(project, recording)
+        if probe is not None:
+            if advance is not None:
+                advance(MEASURE_STEPS)
+            return probe, cached_stage1(project, recording)
+        failed = probe_failure(project, recording)
+        if failed is not None:
+            raise failed
+        return None
+
+    found = kept()
+    if found is not None:
+        return found
     path = probe_file(project, recording)
     with _PROBE_LOCKS_GUARD:
         lock = _PROBE_LOCKS.setdefault(str(path), threading.Lock())
     with lock:
-        probe = cached_probe(project, recording)
-        if probe is not None:
-            return probe
-        failed = probe_failure(project, recording)
-        if failed is not None:
-            raise failed
+        found = kept()
+        if found is not None:
+            return found
         try:
             check_inputs("Extract", {recording: steps.RECORDING_ADVICE})
-            probe = measure_probe(recording, threads=threads)
+            probe, stage1 = measure(recording, threads=threads, advance=advance)
         except InputError as error:
             _write_failure(project, recording, error)
             raise
@@ -251,14 +314,9 @@ def recording_probe(project: Project, recording: str | os.PathLike, *, threads: 
         partial = path.with_name(f".{path.name}.{uuid4().hex}.partial")
         write_probe(probe, partial)
         os.replace(partial, path)
+        _write_stage1(project, recording, stage1)
         _failure_file(project, recording).unlink(missing_ok=True)
-        return probe
-
-
-#: What Setup says of a recording whose startup probe failed, before the error's message, and after it (Claude's
-#: drafts, for John).
-PROBE_FAILED_TITLE = "{key}: measuring the animal failed"
-PROBE_FAILED_NOTE = "Extract stops at this recording, and the Animals suggestion leaves it out."
+        return probe, stage1
 
 
 class ProbeFailedError(InputError):
@@ -303,7 +361,7 @@ def _write_failure(project: Project, recording: str | os.PathLike, error: Expect
 
 def probe_failure(project: Project, recording: str | os.PathLike) -> ProbeFailedError | None:
     """The error the startup probe of ``recording`` failed with when ``project`` last measured it
-    (``recording_probe``), as a ``ProbeFailedError`` saying the same; None when it has not failed, or failed on
+    (``measure_recording``), as a ``ProbeFailedError`` saying the same; None when it has not failed, or failed on
     another version of this package, another segmenter or another file beside the recording (``_failure_inputs``),
     which is measured again. The recording's own changes give it another fingerprint, and so no failure.
 
@@ -335,42 +393,42 @@ def probe_failure(project: Project, recording: str | os.PathLike) -> ProbeFailed
                             items=[here(item) for item in kept.get("items") or ()], table=True)
 
 
-def probe_failures(project: Project, *, recordings: Sequence[tuple[str, Path]] | None = None) -> dict:
-    """The error each of ``recordings`` (session key, path; every included recording when None) failed its
-    startup probe with (``probe_failure``), by key, for those whose file is there and whose probe failed."""
-    out = {}
-    for key, recording in (included_recordings(project) if recordings is None else recordings):
-        if Path(recording).is_file() and cached_probe(project, recording) is None:
-            failed = probe_failure(project, recording)
-            if failed is not None:
-                out[key] = failed
-    return out
-
-
 def measure_probes(project: Project, *, recordings: Sequence[tuple[str, Path]] | None = None,
                    reporter: Reporter | None = None, threads: int | None = None) -> dict:
     """The startup probe of each of ``recordings`` (session key, path; every included recording when None), by
-    key: cached ones read, the rest measured and cached, each with a status line. A recording whose probe cannot
-    be measured is left out: one whose file is missing, and one whose probe failed, which is measured only the
-    first time (``recording_probe``; ``probe_failures`` says why each failed)."""
+    key: those kept read, the rest measured and kept with their Stage 1 (``measure_recording``), one at a time.
+    A recording whose probe cannot be measured is left out: one whose file is missing, and one whose measurement
+    failed, which is measured only the first time (``probe_failure`` says why).
+
+    Each recording measured says so first (``MEASURING_LINE``: which, and how many of how many) and counts its
+    steps on a bar (``moseq2_extract.depth.run.MEASURE_STEPS``: its sample frames read, then its Stage 1 and its
+    probe): a reporter that draws a row per recording (a notebook GUI's ``stage_progress``) shows it in the
+    recording's row as the stage ``MEASURING``, any other as a bar labelled with the session key."""
+    from moseq2_extract.depth.run import MEASURE_STEPS
+
     with reporting(reporter) as reporter:
         threads = threads or min(JOB_CPUS, available_cores())
-        out = {}
+        out, todo = {}, []
         for key, recording in (included_recordings(project) if recordings is None else recordings):
             if not Path(recording).is_file():
                 continue
             probe = cached_probe(project, recording)
-            if probe is None:
-                if probe_failure(project, recording) is not None:
-                    continue
-                reporter.status(PROBE_LINE.format(key=key))
-                try:
-                    probe = recording_probe(project, recording, threads=threads)
-                except StepStopped:
-                    raise
-                except Exception:  # noqa: BLE001 -- probe_failures and extracting the recording say what is wrong
-                    continue
-            out[key] = probe
+            if probe is not None:
+                out[key] = probe
+            elif probe_failure(project, recording) is None:
+                todo.append((key, recording))
+        stage = getattr(reporter, "stage_progress", None)
+        for k, (key, recording) in enumerate(todo, 1):
+            reporter.status(MEASURING_LINE.format(key=key, k=k, n=len(todo)))
+            bar = stage(key, MEASURING, MEASURE_STEPS, unit="steps", last=False) if stage is not None \
+                else reporter.progress(pass_label(key, MEASURING), MEASURE_STEPS, unit="steps")
+            try:
+                with bar:
+                    out[key], _ = measure_recording(project, recording, threads=threads, advance=bar.advance)
+            except StepStopped:
+                raise
+            except Exception:  # noqa: BLE001 -- probe_failure and extracting the recording say what is wrong
+                pass
             checkpoint()
         return out
 
@@ -421,175 +479,6 @@ def _kept_crops(project: Project, recordings: Sequence[tuple[str, Path]]) -> lis
         except Exception:  # noqa: BLE001 -- no record, or one without a probe: nothing to keep
             continue
     return out
-
-
-# ------------------------------------------------------------------------------- the cable suggestion
-
-
-#: A recording's cable score from which the probe flags a cable, and from which the flag is sure.
-CABLE_THRESHOLD = 0.25
-CABLE_HIGH = 0.50
-
-#: What Setup says under Animals, by what the probes found (Claude's drafts, for John). ``{rats_show}`` says which
-#: recordings show rats (``_rats_show``), ``{they_are}`` refers to the recordings, ``{flagged_of}`` names those
-#: with a cable showing ("2 of the 5 recordings", or "the recording" in a project of one) and ``{any_of}`` all of
-#: them ("any of the 5 recordings", or "the recording").
-CABLE_MESSAGES = {
-    "not applicable": "{rats_show}, and the cable repair is for mice, so {they_are} extracted without it.",
-    "mixed species": "{rats_show} and the rest mice. The cable repair is for mice only, so the project is extracted "
-                     "without it. A project holding rats and mice is cut at the rats' scale, which shows the mice "
-                     "in less than half the detail. To keep the mice's detail, extract the rats in a separate "
-                     "project.",
-    "high": "A cable or implant shows in {flagged_of}.",
-    "moderate cable": "A cable or implant shows in {flagged_of}.",
-    "mixed": "A cable or implant shows in only {flagged_of}. If some animals wear one and some don't, extract them "
-             "in separate projects.",
-    "none": "No cable or implant shows in {any_of}. A thin dark cable can go unseen; pick Cable or implant if your "
-            "animals wear one.",
-}
-#: The messages ``moseq2 setup`` says in its own words, where Setup's name the page's choices (Claude's drafts,
-#: for John); the rest it says as Setup does.
-CABLE_MESSAGES_COMMAND_LINE = {
-    "none": "No cable or implant shows in {any_of}. A thin dark cable can go unseen; if your animals wear one, run "
-            "`moseq2 setup --cable`.",
-}
-#: The line after it when the project's setting disagrees with the suggestion, in Setup's words and in
-#: ``moseq2 setup``'s (Claude's drafts, for John). ``{flag}`` is ``--cable`` or ``--no-cable``.
-CABLE_DISAGREES = "Animals is set to {setting}, so the recordings are extracted as that says."
-CABLE_DISAGREES_COMMAND_LINE = "The project is set to {flag}, so the recordings are extracted as that says."
-#: What Setup says in place of the message when Animals is Cable or implant and recordings show rats, which the
-#: cabled track refuses (``moseq2_extract.depth.cable.refiner.require_mouse_scale``), and what ``moseq2 setup``
-#: says (Claude's drafts, for John). ``{who}`` says which recordings (``_rats_show``), ``{them}`` refers to them.
-CABLE_REFUSED = ("{who}, and the cable repair was trained on mice and can't be used on a rat's recording, so with "
-                 "Animals set to Cable or implant, extracting {them} stops with an error. Set Animals to No cable to "
-                 "extract {them} without the cable repair.")
-CABLE_REFUSED_COMMAND_LINE = ("{who}, and the cable repair was trained on mice and can't be used on a rat's "
-                              "recording, so with the project set to --cable, extracting {them} stops with an "
-                              "error. Run `moseq2 setup --no-cable` to extract {them} without the cable repair.")
-
-#: The suggestions whose message is a caution whichever Animals is set to: some recordings show a cable and most
-#: don't, or the project holds rats and mice.
-CABLE_CAUTIOUS = ("mixed", "mixed species")
-
-
-def _rats_show(rats: int, n: int) -> str:
-    """Which of ``n`` recordings show rats, ``rats`` of them, as the start of a sentence: "The recording shows a
-    rat", "The recordings show rats", "1 of the 3 recordings shows a rat", "2 of the 3 recordings show rats"."""
-    if rats == n:
-        return "The recording shows a rat" if n == 1 else "The recordings show rats"
-    return f"{rats} of the {n} recordings {'shows a rat' if rats == 1 else 'show rats'}"
-
-
-@dataclass(frozen=True)
-class CableSuggestion:
-    """What the probes say about cables in a project (``suggest_cable``)."""
-
-    #: The suggested ``tethered``.
-    tethered: bool
-    #: ``high``, ``moderate``, ``mixed``, ``mixed species`` or ``not applicable``.
-    confidence: str
-    #: The recordings judged, the rat-sized ones among them, and the mouse-sized ones with a cable showing and
-    #: with one surely showing.
-    n_recordings: int
-    n_rats: int
-    n_flagged: int
-    n_high: int
-    #: The median combined cable score of the mouse-sized recordings.
-    score: float
-    #: What Setup says under the setting (``CABLE_MESSAGES``), and what ``moseq2 setup`` says
-    #: (``CABLE_MESSAGES_COMMAND_LINE``, else the same).
-    message: str
-    command_line_message: str
-
-    def agrees(self, tethered: bool) -> bool:
-        """Whether the project's ``tethered`` is the suggested one."""
-        return bool(tethered) == self.tethered
-
-    def refuses(self, tethered: bool) -> bool:
-        """Whether extracting with ``tethered`` stops at some of the recordings: the cabled track and rat-sized
-        recordings."""
-        return bool(tethered) and self.n_rats > 0
-
-    def warns(self, tethered: bool) -> bool:
-        """Whether what the recordings show is a caution with the project's ``tethered``: it is not the
-        suggestion, the cabled track would refuse some of the recordings, or the recordings look mixed
-        (``CABLE_CAUTIOUS``). Setup's note is then amber, and ``moseq2 setup`` prints it as a warning."""
-        return not self.agrees(tethered) or self.refuses(tethered) or self.confidence in CABLE_CAUTIOUS
-
-    def line(self, tethered: bool, *, command_line: bool = False) -> str:
-        """The message, with ``CABLE_DISAGREES`` after it when ``tethered`` is not the suggestion; ``CABLE_REFUSED``
-        in its place when the cabled track would refuse some of the recordings. With ``command_line``, each in
-        ``moseq2 setup``'s words, which name its flags where Setup's name the page's choices."""
-        if self.refuses(tethered):
-            refused = CABLE_REFUSED_COMMAND_LINE if command_line else CABLE_REFUSED
-            return refused.format(who=_rats_show(self.n_rats, self.n_recordings),
-                                  them="it" if self.n_rats == 1 else "them")
-        message = self.command_line_message if command_line else self.message
-        if self.agrees(tethered):
-            return message
-        if command_line:
-            return f"{message} {CABLE_DISAGREES_COMMAND_LINE.format(flag='--cable' if tethered else '--no-cable')}"
-        from moseq2_extract.options import CABLES
-
-        return f"{message} {CABLE_DISAGREES.format(setting=dict(CABLES)[bool(tethered)])}"
-
-
-def suggest_cable(probes: Sequence) -> CableSuggestion | None:
-    """Whether the animals of the recordings whose startup probes are ``probes`` wear a cable, from every one of
-    them; None for no probes.
-
-    A rat-sized recording (``Probe.grid_scale`` below 1) is never flagged. Over the mouse-sized ones, a recording
-    whose ``Probe.cable_score`` is ``CABLE_THRESHOLD`` or more shows a cable, and ``CABLE_HIGH`` or more surely
-    shows one. Every recording rat-sized: no cable (``not applicable``); some: no cable (``mixed species``).
-    Otherwise, with half the mouse recordings or more showing a cable (or, with at most two, one surely
-    showing): cable, ``high`` when four in five or more show one and the median combined score is 0.40 or more,
-    else ``moderate``; with some but fewer than half: cable when two or more surely show one, else no cable
-    (``mixed``); with none: no cable (``moderate``).
-    """
-    from moseq2_extract.depth.model_contract import GRID_SCALE_MOUSE
-
-    probes = list(probes)
-    if not probes:
-        return None
-    n = len(probes)
-    mice = [probe for probe in probes if probe.grid_scale >= GRID_SCALE_MOUSE]
-    rats = n - len(mice)
-    flagged = sum(probe.cable_score >= CABLE_THRESHOLD for probe in mice)
-    high = sum(probe.cable_score >= CABLE_HIGH for probe in mice)
-    score = float(statistics.median(probe.cable_score_combined for probe in mice)) if mice else 0.0
-    if not mice:
-        tethered, confidence, key = False, "not applicable", "not applicable"
-    elif rats:
-        tethered, confidence, key = False, "mixed species", "mixed species"
-    elif flagged / len(mice) >= 0.5 or (len(mice) <= 2 and high >= 1):
-        tethered = True
-        confidence = "high" if flagged / len(mice) >= 0.8 and score >= 0.40 else "moderate"
-        key = "high" if confidence == "high" else "moderate cable"
-    elif flagged:
-        tethered, confidence, key = high >= 2, "mixed", "mixed"
-    else:
-        tethered, confidence, key = False, "moderate", "none"
-    values = dict(rats_show=_rats_show(rats, n), they_are="it is" if n == 1 else "they are",
-                  flagged_of="the recording" if n == 1 else f"{flagged} of the {n} recordings",
-                  any_of="the recording" if n == 1 else f"any of the {n} recordings")
-    return CableSuggestion(tethered=tethered, confidence=confidence, n_recordings=n, n_rats=rats,
-                           n_flagged=flagged, n_high=high, score=score,
-                           message=CABLE_MESSAGES[key].format(**values),
-                           command_line_message=CABLE_MESSAGES_COMMAND_LINE.get(key, CABLE_MESSAGES[key]).format(
-                               **values))
-
-
-def cable_suggestion(project: Project, *, measure: bool = True,
-                     reporter: Reporter | None = None) -> CableSuggestion | None:
-    """``suggest_cable`` over the probes of every included recording of ``project``, measuring and caching those
-    it has none of yet (``measure_probes``); with ``measure`` False, over those cached only. None when no
-    included recording has a probe."""
-    if measure:
-        probes = measure_probes(project, reporter=reporter)
-    else:
-        probes = {key: probe for key, recording in included_recordings(project)
-                  if Path(recording).is_file() and (probe := cached_probe(project, recording)) is not None}
-    return suggest_cable(list(probes.values()))
 
 
 def _project_settings(project: Project) -> ProjectOptions:
@@ -1101,8 +990,12 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
                     reporter.status(line)
             computing = _computing(project)
             named_paths = [(_key(project, name), Path(_full_path(project, name))) for name in recordings or ()]
-            probes = measure_probes(project, recordings=[*included_recordings(project), *named_paths],
-                                    threads=computing.cores or None)
+            to_measure = [*included_recordings(project), *named_paths]
+            if computing.cluster_type == "slurm":
+                probes = {key: probe for key, path in to_measure
+                          if Path(path).is_file() and (probe := cached_probe(project, path)) is not None}
+            else:
+                probes = measure_probes(project, recordings=to_measure, threads=computing.cores or None)
             crop = project_crop(project, probes)
             planned = plan(project, recordings=recordings)
             named = {_key(project, name) for name in recordings} if recordings is not None else None
@@ -1125,7 +1018,9 @@ def extract(project: Project, *, recordings: Sequence[str] | None = None, settin
                 if failure is not None:
                     _failed(reporter, item, failure, failed, command_line=command_line)
             if computing.cluster_type == "slurm":
-                return _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter, failed)
+                measuring = _submit_measuring(project, to_measure, computing, reporter)
+                return _submit(project, targets, probes, None if measuring else crop, computing, uuids, up_to_date,
+                               reporter, failed, after=list(measuring.values()))
             return _extract_here(project, targets, probes, crop, computing, up_to_date, reporter, failed,
                                  command_line)
 
@@ -1149,7 +1044,8 @@ def _extract_here(project, targets, probes, crop, computing, up_to_date, reporte
         reporter.status(steps.EXTRACTING.format(k=k, n=len(todo), name=names[item.key]))
         try:
             with working_on(item.key), reporting(_OneRecording(reporter, item.key)):
-                _extract_recording(project, str(item.recording), opts, probes.get(item.key), crop)
+                _extract_recording(project, str(item.recording), opts, probes.get(item.key),
+                                   cached_stage1(project, item.recording), crop)
         except StepStopped:
             raise
         except Exception as error:  # noqa: BLE001 -- recorded, and the rest are extracted
@@ -1169,9 +1065,9 @@ def _failed(reporter, item, error, failed, *, command_line=False):
 
 
 @filter_warnings
-def _extract_recording(project, recording, opts, probe, crop):
+def _extract_recording(project, recording, opts, probe, stage1, crop):
     """``extract_recording`` with the warning filters a project's extraction runs under."""
-    return extract_recording(project, recording, opts, probe=probe, crop=crop)
+    return extract_recording(project, recording, opts, probe=probe, stage1=stage1, crop=crop)
 
 
 def job_hours(recording: str | os.PathLike, tethered: bool = False) -> int:
@@ -1227,11 +1123,48 @@ def _refused(key: str, partition: str, answer: str) -> SubmitError:
                        fix=f"{check} press Extract again.", command_line_fix=f"{check} run `moseq2 extract` again.")
 
 
-def _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter, failed) -> ExtractRun:
+def _submit_measuring(project, recordings, computing, reporter) -> dict:
+    """Submit one job per recording of ``recordings`` (session key, path) that is not measured yet and whose
+    measurement has not failed (module docstring, step 2), each measuring it as ``measure_recording`` does
+    (``run_job``), its settings file and log (``MEASURE_JOB_LOG``) in the recording's session folder. The job ids,
+    by key; a job ``sbatch`` refuses raises ``SubmitError`` (W16)."""
+    folder = str(Path(project.folder).absolute())
+    listed = load(project).sessions if Path(project.bookkeeping_file).is_file() else {}
+    everything = {key for key, _ in recordings} | set(listed)
+    todo = [(key, path) for key, path in recordings
+            if Path(path).is_file() and cached_probe(project, path) is None and probe_failure(project, path) is None]
+    jobs = {}
+    for k, (key, path) in enumerate(todo, 1):
+        session_folder = session_outputs(project, key, keys=everything).folder
+        session_folder.mkdir(parents=True, exist_ok=True)
+        job_file = job_settings_file(session_folder, "measure")
+        job_file.write_text(dump_block_yaml({"job": {"project": folder, "recording": key, "cpus": JOB_CPUS,
+                                                     "measure": True}}))
+        command = job_command("run-job", job_file) + "; "
+        wall_time = computing.wall_time if computing.wall_time != "auto" else f"{MEASURE_JOB_HOURS}:00:00"
+        try:
+            job_id = submit(command, cpus=JOB_CPUS, name=JOB_NAME, log=session_folder / MEASURE_JOB_LOG,
+                            memory=computing.memory, partition=computing.partition, wall_time=wall_time,
+                            prefix=computing.prefix)
+        except SubmitError as error:
+            raise _refused(key, computing.partition, error.answer) from error
+        jobs[key] = job_id
+        reporter.status(MEASURING_SUBMITTED.format(key=key, job_id=job_id, k=k, n=len(todo)))
+    return jobs
+
+
+#: What a run says as it submits each recording's measuring job (Claude's draft, for John).
+MEASURING_SUBMITTED = "{key}: submitted as job {job_id} to measure the animal before extracting ({k} of {n})."
+
+
+def _submit(project, targets, probes, crop, computing, uuids, up_to_date, reporter, failed, *,
+            after: Sequence[str] = ()) -> ExtractRun:
     """Submit one job per target and record it beside the recording's outputs (module docstring, step 5), except
     those ``failed`` already holds, whose startup probe failed. A cabled project's cable model is fetched here
     first, so the jobs find it cached; one that can't be fetched raises
-    ``moseq2_extract.depth.models.ModelDownloadError`` before any job is submitted."""
+    ``moseq2_extract.depth.models.ModelDownloadError`` before any job is submitted. ``after`` are the measuring
+    jobs (``_submit_measuring``): each job starts once they have all ended, and with ``crop`` None, reads the
+    project's crop then (``run_job``)."""
     opts = _options(project, JOB_CPUS)
     if opts.tethered:
         from moseq2_extract.depth import models
@@ -1262,12 +1195,13 @@ def _submit(project, targets, probes, crop, computing, uuids, up_to_date, report
         resources = dict(memory=computing.memory, partition=computing.partition, wall_time=wall_time,
                          prefix=computing.prefix)
         try:
-            job_id = submit(command, cpus=JOB_CPUS, name=JOB_NAME, log=log, **resources)
+            job_id = submit(command, cpus=JOB_CPUS, name=JOB_NAME, log=log, after=after, **resources)
         except SubmitError as error:
             raise _refused(item.key, computing.partition, error.answer) from error
         _write_submission(session_folder / SUBMITTED_FILE, {
             "job_id": job_id, "submitted": submitted,
-            "sbatch": sbatch_command(command, ncpus=JOB_CPUS, name=JOB_NAME, log=log, parsable=True, **resources),
+            "sbatch": sbatch_command(command, ncpus=JOB_CPUS, name=JOB_NAME, log=log, parsable=True, after=after,
+                                     **resources),
             "settings_file": Path(job_file).name, "log": JOB_LOG})
         jobs[item.key] = job_file
         reporter.status(f"{item.key}: submitted as job {job_id}.")
@@ -1592,7 +1526,13 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) ->
 
     The file's ``extract`` section and ``tethered`` are the recording's settings; its ``job:`` block names the
     project, the recording (relative to the project), the cores the job asked for, which reading, the networks
-    and compressing use, and the project's crop. The recording's probe is the one the project cached. The
+    and compressing use, and the project's crop. Without a crop, the job decides the project's crop when it
+    starts, after the measuring jobs (``project_crop``). The recording's probe and Stage 1 are those the project
+    keeps (``measure_recording``, which measures the recording first when a measuring job did not, and raises the
+    error a measurement that failed kept).
+
+    A ``job:`` block with ``measure: true`` is a measuring job's (``_submit_measuring``): it measures the recording
+    and keeps what it measured (``measure_recording``), reporting to ``reporter`` only. The
     outputs go into the recording's session folder with the uuid ``moseq2-project.yaml`` lists for it. What it
     does is reported to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into
     ``PROGRESS_FILE`` beside the settings file, the frames of each pass counted and how it ended said, an
@@ -1603,6 +1543,9 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None) ->
     from moseq2_extract.depth.loop import PASSES
 
     with reporting(reporter) as reporter:
+        job = (read_config(job_file) or {}).get("job") or {}
+        if job.get("measure"):
+            return _run_measure_job(job, reporter)
         progress = ProgressFileReporter(Path(job_file).parent / PROGRESS_FILE, bar=PASSES, also=reporter)
         with progress, reporting(progress), terminate_as_interrupt():
             return _run_job(job_file)
@@ -1617,9 +1560,22 @@ def _run_job(job_file):
     opts = ExtractOptions.resolve(config=read_settings(job_file, ExtractOptions, stage_classes=EXTRACT_STAGE),
                                   explicit={"threads": cpus, "compress_threads": cpus})
     recording = str(Path(job["project"]) / job["recording"])
-    crop = Crop(float(job["pixel_size_mm"]), int(job["crop_size_px"])) if job.get("pixel_size_mm") else None
+    crop = Crop(float(job["pixel_size_mm"]), int(job["crop_size_px"])) if job.get("pixel_size_mm") \
+        else project_crop(project)
+    # a recording that is gone stops in the extraction's input check, which says so
+    probe, stage1 = measure_recording(project, recording, threads=cpus) if Path(recording).is_file() else (None, None)
     current().status(steps.EXTRACTING_ONE.format(name=job["recording"]))
-    return extract_recording(project, recording, opts, probe=cached_probe(project, recording), crop=crop)
+    return extract_recording(project, recording, opts, probe=probe, stage1=stage1, crop=crop)
+
+
+def _run_measure_job(job: Mapping, reporter: Reporter) -> None:
+    """A measuring job (``run_job``): the recording measured and kept, with a bar of its steps on the job's log."""
+    from moseq2_extract.depth.run import MEASURE_STEPS
+
+    project = Project.at(job["project"])
+    recording = str(Path(job["project"]) / job["recording"])
+    with reporter.progress(pass_label(job["recording"], MEASURING), MEASURE_STEPS, unit="steps") as bar:
+        measure_recording(project, recording, threads=int(job.get("cpus") or JOB_CPUS), advance=bar.advance)
 
 
 # ------------------------------------------------------------------------------- one recording
@@ -1642,20 +1598,22 @@ def _session_uuid(project, input_file):
 
 
 def extract_recording(project: Project, input_file: str, opts: ExtractOptions, *, output_dir: str | None = None,
-                      reporter: Reporter | None = None, probe=None, crop: Crop | None = None) -> steps.ExtractResult:
+                      reporter: Reporter | None = None, probe=None, stage1=None,
+                      crop: Crop | None = None) -> steps.ExtractResult:
     """Extract ``input_file`` in ``project`` with ``opts``, as given.
 
     Its outputs go into ``output_dir`` when given (relative to the recording's folder), else into its
     session's folder in the project's ``aggregate_results/`` (``session_outputs``). A session
-    ``moseq2-project.yaml`` lists keeps its uuid. ``probe`` is the recording's startup probe (``cached_probe``;
-    measured by the extraction when None) and ``crop`` the project's output crop (``project_crop``; the
-    recording's own when None). The record lists the project's ``config.yaml``, then what the extraction reads.
+    ``moseq2-project.yaml`` lists keeps its uuid. ``probe`` and ``stage1`` are the recording's startup probe and
+    Stage 1 as the project keeps them (``measure_recording``; measured by the extraction when None) and ``crop``
+    the project's output crop (``project_crop``; the recording's own when None). The record lists the project's
+    ``config.yaml``, then what the extraction reads.
     """
     record = start_record("extract", opts, settings_files(project), project=project)
     if output_dir is None:
         output_dir = str(session_outputs(project, session_key(project, input_file)).folder)
     return steps.extract(input_file, output_dir, opts, uuid=_session_uuid(project, input_file), record=record,
-                         reporter=reporter, probe=probe,
+                         reporter=reporter, probe=probe, stage1=stage1,
                          pixel_size_mm=crop.pixel_size_mm if crop is not None else None,
                          crop_size_px=crop.crop_size_px if crop is not None else None)
 
@@ -1739,13 +1697,11 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None,
     """Start or update the project in ``folder`` (the Setup step): write its ``config.yaml`` when it has none,
     then save ``settings``, ``ProjectOptions`` settings, at its top level.
 
-    A new ``config.yaml`` is written by ``generate_config``. A new project given no ``tethered`` takes what its
-    included recordings show (``suggest_cable``), as Setup's Animals setting defaults to it: their startup probes
-    are measured first, those not cached yet each with a status line (``measure_probes``).
+    A new ``config.yaml`` is written by ``generate_config``; a new project given no ``tethered`` takes its default.
     ``settings["exclude"]`` is the whole list of recordings left out, by session key; one that is no recording
     of the project, unless it was left out already, stops the step before anything is written
     (``recording_keys``). A folder holding a 1.5.0 project stops with ``OldProjectError``. Nothing else is
-    written or measured.
+    written, and no recording is read.
     """
     project = Project.at(Path(folder))
     check_not_old(project.folder)
@@ -1758,14 +1714,6 @@ def set_up(folder: str | os.PathLike, *, settings: Mapping | None = None,
         keys = dict(zip(new, recording_keys(project, new)))
         settings["exclude"] = list(dict.fromkeys(keys.get(name, name) for name in named))
     if not Path(project.config_file).is_file():
-        if "tethered" not in settings:
-            left_out = set(settings.get("exclude", ()))
-            probes = measure_probes(project, reporter=reporter,
-                                    recordings=[(key, path) for key, path in included_recordings(project)
-                                                if key not in left_out])
-            suggestion = suggest_cable(list(probes.values()))
-            if suggestion is not None:
-                settings["tethered"] = suggestion.tethered
         generate_config(str(project.config_file), overwrite=False)
     save_settings(project, ProjectOptions, settings)
     return project

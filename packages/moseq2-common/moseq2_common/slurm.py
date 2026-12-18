@@ -75,18 +75,22 @@ def job_command(*words: object) -> str:
 
 
 def sbatch_command(command: str, *, ncpus: int, memory: str, partition: str, wall_time: str, prefix: str,
-                   name: str | None = None, log: str | os.PathLike | None = None, parsable: bool = False) -> str:
+                   name: str | None = None, log: str | os.PathLike | None = None, parsable: bool = False,
+                   after: Sequence[str] = ()) -> str:
     """The ``sbatch`` line that runs ``command``, with ``prefix`` (shell commands of the user's) before it in the job.
 
     ``command`` is shell text, its paths quoted (``command_line``); the job's whole command is quoted
     as ``--wrap``'s one argument. ``parsable`` asks sbatch to answer with the job id alone, ``name`` is the
-    job's name in the queue and ``log`` the file its output goes to.
+    job's name in the queue and ``log`` the file its output goes to. ``after`` are the ids of jobs this one waits
+    for: it starts once every one of them has ended, however it ended (``--dependency=afterany``).
     """
     return command_line(*_sbatch_words(command, ncpus=ncpus, memory=memory, partition=partition,
-                                       wall_time=wall_time, prefix=prefix, name=name, log=log, parsable=parsable))
+                                       wall_time=wall_time, prefix=prefix, name=name, log=log, parsable=parsable,
+                                       after=after))
 
 
-def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name, log, parsable) -> list[str]:
+def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name, log, parsable,
+                  after=()) -> list[str]:
     words = ["sbatch"]
     if parsable:
         words.append("--parsable")
@@ -94,6 +98,8 @@ def _sbatch_words(command, *, ncpus, memory, partition, wall_time, prefix, name,
         words += ["-J", name]
     if log is not None:
         words += ["-o", str(log)]
+    if after:
+        words.append("--dependency=afterany:" + ":".join(str(job_id) for job_id in after))
     words += ["-c", str(ncpus), f"--mem={memory}", "-p", partition, "-t", wall_time]
     return [*words, "--wrap", f"{prefix}{command}"]
 
@@ -119,13 +125,14 @@ def _run(words: Sequence[str]) -> subprocess.CompletedProcess:
 
 
 def submit(command: str, *, cpus: int, memory: str, partition: str, wall_time: str, prefix: str, name: str,
-           log: str | os.PathLike) -> str:
-    """Submit ``command`` as a job: ``sbatch_command(..., name=name, log=log, parsable=True)``. The job's id.
+           log: str | os.PathLike, after: Sequence[str] = ()) -> str:
+    """Submit ``command`` as a job: ``sbatch_command(..., name=name, log=log, parsable=True, after=after)``. The
+    job's id.
 
     A refusal, or an ``sbatch`` that cannot be run, raises ``SubmitError`` with what it said as ``answer``.
     """
     words = _sbatch_words(command, ncpus=cpus, memory=memory, partition=partition, wall_time=wall_time,
-                          prefix=prefix, name=name, log=log, parsable=True)
+                          prefix=prefix, name=name, log=log, parsable=True, after=after)
     try:
         done = _run(words)
     except (OSError, subprocess.TimeoutExpired) as error:

@@ -2,13 +2,14 @@
 run on it, and what it shows, encoded for a page.
 
 The notebook's Extraction preview step (``moseq2_app.notebook.preview``) calls it; nothing here writes to the
-project except the startup probes ``open_previewer`` measures and caches, as Extract would.
+project except the startup probe and Stage 1 ``open_previewer`` measures and keeps, as Extract would.
 
 - ``preview_recordings(project)``: the included recordings whose file is there, by session key.
 - ``open_previewer(project, key)``: the recording opened for the preview
-  (``moseq2_extract.depth.run.Previewer``) with the project's Animals setting, its startup probe, and the project's
-  output crop, decided from every included recording's probe as Extract decides it (the probes not cached yet are
-  measured first, each with a status line).
+  (``moseq2_extract.depth.run.Previewer``) with the project's Animals setting, its startup probe and Stage 1 (those
+  the project keeps, else measured now and kept, only this recording, with a bar of
+  ``moseq2_extract.depth.run.MEASURE_STEPS``), and the project's output crop once Extract has set it, that is once
+  every included recording is measured; until then, the recording's own.
 - ``recording_facts(previewer)``: what the preview says about the recording before any clip: its length, the
   animal's size class, the share of the probe's frames that showed an animal, whether an animal was burnt into
   the background, and the output crop.
@@ -86,11 +87,13 @@ def _tethered(project: Project) -> bool:
 
 def open_previewer(project: Project, key: str, *, threads: int | None = None, reporter: Reporter | None = None):
     """The included recording ``key`` opened for the preview (module docstring). Raises ``RecordingNotFound`` when
-    ``key`` is not an included recording whose file is there; the error its startup probe failed with, when it
-    did (``moseq2_extract.project.probe_failure``), without measuring it again; and what the extraction raises
-    before its first pass: the timestamps' refusal, the cabled track's refusal of a rat-sized animal."""
-    from moseq2_extract.depth.run import Previewer
-    from moseq2_extract.project import measure_probes, probe_failure, project_crop
+    ``key`` is not an included recording whose file is there; the error its measurement failed with, when it did
+    (``moseq2_extract.project.probe_failure``), without measuring it again; and what the extraction raises before
+    its first pass: the timestamps' refusal, the cabled track's refusal of a rat-sized animal."""
+    from moseq2_common.report import progress
+    from moseq2_extract.depth.run import MEASURE_STEPS, Previewer
+    from moseq2_extract.project import (MEASURING, cached_probe, measure_recording, pass_label, probe_failure,
+                                        project_crop)
 
     threads = _threads(threads)
     with reporting(reporter):
@@ -99,11 +102,13 @@ def open_previewer(project: Project, key: str, *, threads: int | None = None, re
             raise RecordingNotFound(
                 f"{key} is not one of the recordings this project includes, so it can't be previewed.",
                 fix="pick a recording from the list, or include it again in Setup and open the preview again.")
-        probes = measure_probes(project, threads=threads)
-        if key not in probes and (failed := probe_failure(project, recordings[key])) is not None:
-            raise failed
-        crop = project_crop(project, probes)
-        return Previewer(recordings[key], tethered=_tethered(project), probe=probes.get(key),
+        with progress(pass_label(key, MEASURING), MEASURE_STEPS, unit="steps") as bar:
+            probe, stage1 = measure_recording(project, recordings[key], threads=threads, advance=bar.advance)
+        crop = None
+        if all(cached_probe(project, path) is not None or probe_failure(project, path) is not None
+               for path in recordings.values()):
+            crop = project_crop(project)
+        return Previewer(recordings[key], tethered=_tethered(project), probe=probe, stage1=stage1,
                          pixel_size_mm=crop.pixel_size_mm if crop else None,
                          crop_size_px=crop.crop_size_px if crop else None, threads=threads)
 

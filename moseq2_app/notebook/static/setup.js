@@ -1,7 +1,6 @@
 // Step 1, Setup: the installation checks, then the project's own settings as a settings page.
 // State from Python: `checks`, `sections` (each a title and its fields), `saved` (the saved values),
-// `saved_at`, `project_exists`, `measuring` (the probe measurement under way), `failures` (each recording
-// whose animal could not be measured, as a problem) and `problem`. The draft lives here until Save sends it
+// `saved_at`, `project_exists` and `problem`. The draft lives here until Save sends it
 // to Python.
 
 function describeChanges(sections, saved, draft) {
@@ -24,16 +23,6 @@ function describeChanges(sections, saved, draft) {
   return out;
 }
 
-// The line saying how far the measurement of the recordings' animals has got, which the Animals
-// suggestion waits on (Claude's draft, for John).
-function measuringLine(measuring) {
-  if (!measuring || !measuring.total) return null;
-  const text = `Measuring the animal in each recording to suggest the Animals setting: ${measuring.done} of `
-    + `${measuring.total} done, now ${measuring.current}. This takes up to half a minute a recording, the first `
-    + "time only.";
-  return h("div", { class: "m2-progress-line" }, h("span", { class: "m2-spinner", "aria-hidden": "true" }), text);
-}
-
 function render({ model, el }) {
   let draft = structuredClone(model.get("saved"));
   const root = h("div", { class: `m2 phase-${model.get("phase")}` });
@@ -54,8 +43,6 @@ function render({ model, el }) {
       statusStrip(model.get("checks"), () => model.send({ action: "recheck" })),
       ...sections.map((s) => h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, s.title),
-        measuringLine(model.get("measuring")),
-        model.get("failures").map((f) => problemPanel(f, "m2-probe-failure")),
         s.fields.map((f) => row(f, control(f, draft[f.key], (v) => setDraft(f.key, v)))))),
       footer({
         changes: exists ? changes : ["Save starts a project in this folder with the settings above.", ...changes],
@@ -66,8 +53,8 @@ function render({ model, el }) {
       })].filter(Boolean));
   }
 
-  // Saved values that change while the page is open (Save, or the Animals suggestion arriving) keep
-  // whatever the person has typed since.
+  // Saved values that change while the page is open (Save, or another page saving) keep whatever the person has
+  // typed since.
   let before = structuredClone(model.get("saved"));
   const repaint = () => paint();
   model.on("change:saved", () => {
@@ -76,7 +63,7 @@ function render({ model, el }) {
     before = structuredClone(now);
     paint();
   });
-  for (const name of ["checks", "sections", "saved_at", "project_exists", "measuring", "failures", "problem"]) {
+  for (const name of ["checks", "sections", "saved_at", "project_exists", "problem"]) {
     model.on(`change:${name}`, repaint);
   }
   paint();

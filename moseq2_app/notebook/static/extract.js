@@ -27,10 +27,32 @@ function planSummary(recordings) {
     h("span", { class: "m2-chip done" }, `${n("done")} up to date`));
 }
 
-function runSummary(items, checked) {
+// The stage a row shows while its recording is measured, before any recording is extracted (the project layer's
+// MEASURING). A row whose measuring has counted every step waits for its extraction.
+const MEASURING = "Measuring";
+
+function rowState(item) {
+  if (item.state === "running" && item.stage === MEASURING) {
+    return item.total && item.done >= item.total ? "waiting" : "measuring";
+  }
+  return item.state;
+}
+
+// How many recordings this run measures: those measured or being measured, and those of the run the list read
+// as not measured yet whose measuring has not begun.
+function toMeasure(items, recordings) {
+  const begun = new Set(Object.keys(items).filter((key) => items[key].stage === MEASURING));
+  return begun.size + recordings.filter((r) => r.unmeasured && r.id in items && !begun.has(r.id)).length;
+}
+
+function runSummary(items, checked, recordings) {
   const states = Object.values(items);
-  const n = (s) => states.filter((v) => v.state === s).length;
+  const n = (s) => states.filter((v) => rowState(v) === s).length;
+  const measured = states.filter((v) => v.stage === MEASURING && rowState(v) === "waiting").length;
   return h("div", { class: "m2-summary" },
+    n("measuring") ? h("span", { class: "m2-chip new" },
+      `Measuring the animals: ${measured} of ${Math.max(toMeasure(items, recordings), measured + n("measuring"))} done`)
+      : null,
     n("done") ? h("span", { class: "m2-chip done" }, `${n("done")} extracted`) : null,
     n("running") ? h("span", { class: "m2-chip new" }, `${n("running")} extracting`) : null,
     n("starting") ? h("span", { class: "m2-chip new" }, `${n("starting")} initializing`) : null,
@@ -45,8 +67,14 @@ function percent(item) {
   return item.total ? Math.round(100 * item.done / item.total) : 0;
 }
 
-// A running row's words: the pass it is counting, when it says (Claude's drafts, for John).
+// A running row's words: the pass it is counting, when it says; while it is measured, the frames read of how many,
+// then its background, arena and animal (Claude's drafts, for John).
 function extractingText(item) {
+  if (item.stage === MEASURING) {
+    const frames = item.total ? item.total - 2 : 0;
+    return item.done < frames ? `Measuring the animal: ${item.done} of ${frames} frames read`
+      : "Measuring the animal";
+  }
   return item.stage ? `Extracting, ${item.stage.toLowerCase()}: ${percent(item)}%` : `Extracting, ${percent(item)}%`;
 }
 
@@ -56,6 +84,7 @@ function timeLeftInRow(item) {
 
 function planRow(r, item) {
   let chip;
+  if (item && rowState(item) === "waiting" && item.state === "running") item = { ...item, state: "waiting" };
   if (item) {
     chip = item.state === "done" ? h("span", { class: "m2-chip done" }, "Extracted")
       : item.state === "failed" ? h("span", { class: "m2-chip failed" }, "Failed")
@@ -72,7 +101,7 @@ function planRow(r, item) {
       r.plan === "redo" ? `Redo: ${r.reason}` : p.label);
   }
   const running = item && (item.state === "running" || item.state === "done");
-  const extracting = item && item.state === "running";
+  const extracting = item && item.state === "running" && item.stage !== MEASURING;
   return h("div", { class: "m2-plan-row" },
     h("span", { class: r.plan === "done" && !item ? "m2-check-name m2-dim" : "m2-check-name" }, r.label),
     chip,
@@ -199,7 +228,7 @@ function render({ model, el }) {
       problemPanel(model.get("problem")),
       h("div", { class: "m2-section" },
         h("div", { class: "m2-section-title" }, active ? "Progress" : "What this run will do"),
-        active ? runSummary(run.items, run.state === "running" ? run.checked : null) : planSummary(recordings),
+        active ? runSummary(run.items, run.state === "running" ? run.checked : null, recordings) : planSummary(recordings),
         keepScroll(h("div", { class: "m2-plan" },
           sortHeader(sort, (s) => { sort = s; paint(); }),
           sortRows([...shownRows, ...extra], active ? run : {}, sort).map((r) => planRow(r, active ? run.items[r.id] : null)))),

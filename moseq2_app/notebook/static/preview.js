@@ -173,11 +173,22 @@ function render({ model, el }) {
   }
 
   // ---- working: one line saying what is being done
+  // Opening a recording counts the steps of measuring it: its frames read, then its background and arena, then its
+  // animal (Claude's drafts, for John).
+  function openingText(w) {
+    if (!w.total) return "Opening the recording…";
+    const frames = w.total - 2;
+    if (w.done < frames) return `Opening the recording: reading ${w.done} of ${frames} frames from across it…`;
+    if (w.done < frames + 1) return "Opening the recording: finding the floor and the arena…";
+    if (w.done < w.total) return "Opening the recording: measuring the animal…";
+    return "Opening the recording: almost ready…";
+  }
+
   function workingLine() {
     const w = model.get("working") || {};
     if (!w.what) return null;
     let text;
-    if (w.what === "opening") text = w.text || "Opening the recording…";
+    if (w.what === "opening") text = w.text || openingText(w);
     else if (w.what === "timeline") text = `Reading the timeline: ${w.done} of ${w.total} points. You can keep using the notebook.`;
     else if (w.text === "encoding") text = "Making the clips…";
     else text = w.total ? `Extracting the clip: ${w.done} of ${w.total} frames.` : "Extracting the clip…";

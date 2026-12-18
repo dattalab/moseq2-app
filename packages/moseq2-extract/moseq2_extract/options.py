@@ -65,7 +65,7 @@ class CableOptions(Options):
         False, "--cable/--no-cable", is_flag=True,
         help="Whether the animals wear a cable or an implant. --cable extracts every recording with the cabled "
              "track, which tells the cable from the animal and repairs the parts of the body it hides; "
-             "--no-cable extracts them with the untethered track. Setup suggests one from the recordings.",
+             "--no-cable extracts them with the untethered track.",
         control=Control("choice", "Animals", choices=CABLES, link=ANIMALS_PAGE,
                         help="Whether your animals wear a cable or an implant, which decides how they are "
                              "extracted."))

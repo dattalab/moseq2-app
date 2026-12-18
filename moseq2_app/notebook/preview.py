@@ -39,7 +39,10 @@ project's Animals setting and its recordings stay as they are; reading the
 project again after another GUI saves forgets them when either changed.
 
 ``working`` says what the thread is doing: ``{"what", "text", "done",
-"total"}``, ``what`` one of ``opening``, ``timeline`` and ``clip``. The still
+"total"}``, ``what`` one of ``opening``, ``timeline`` and ``clip``. While a
+recording opens, ``done`` and ``total`` count the steps of measuring it
+(``moseq2_extract.depth.run.MEASURE_STEPS``: its sample frames read, its
+background and arena, its animal), all at once when the project keeps them. The still
 and the clips arrive as bytes: ``{"still": id, "kind"}`` with a PNG, ``kind``
 ``background`` or ``flatness``; ``{"movie": kind, "clip": serial, "part",
 "parts"}`` with pieces of an MP4 of at most ``EXPORT_PIECE`` bytes, ``kind``
@@ -407,7 +410,7 @@ class PreviewWidget(StepWidget):
         def run(wanted):
             from moseq2_app.preview import open_previewer, still_images
 
-            reporter = _WorkReporter(self, "opening", wanted, bars=False)
+            reporter = _WorkReporter(self, "opening", wanted, bars=True)
             self.working = {"what": "opening", "text": ""}
             try:
                 previewer = open_previewer(self.project, key, threads=self._threads, reporter=reporter)

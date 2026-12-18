@@ -245,8 +245,8 @@ def test_a_recording_whose_animal_cannot_be_measured_shows_why_and_is_not_measur
     assert str(Path(project.folder) / "s0" / "depth.avi") in first.problem["title"] + first.problem["text"]
 
     measured = []
-    real = depth_run.measure_probe
-    monkeypatch.setattr(depth_run, "measure_probe", lambda recording, **kwargs: measured.append(recording)
+    real = depth_run.measure
+    monkeypatch.setattr(depth_run, "measure", lambda recording, **kwargs: measured.append(recording)
                         or real(recording, **kwargs))
     again = _open(project.folder, in_folder)
 

@@ -283,25 +283,24 @@ def _jobs(tmp_path, raw_sessions, fake_slurm):
 
 
 def test_cluster_jobs_ask_for_4_cpus_and_run_with_4_threads(tmp_path, raw_sessions, fake_slurm):
-    from moseq2_extract.project import project_crop
-
+    """Neither recording is measured yet, so jobs 1001 and 1002 measure them and each extraction job waits on
+    both, deciding the project's crop when it starts."""
     project, result = _jobs(tmp_path, raw_sessions, fake_slurm)
-    crop = project_crop(project)
 
     lines = submitted_lines(project)
     assert len(lines) == 2
     for name, line in zip(TWO, lines):
         words = shlex.split(line)
-        assert words[6:14] == ["-c", "4", "--mem=16GB", "-p", "short", "-t", "1:00:00", "--wrap"]
+        assert words[6:15] == ["--dependency=afterany:1001:1002", "-c", "4", "--mem=16GB", "-p", "short",
+                               "-t", "1:00:00", "--wrap"]
         job_file = Path(project.folder) / "aggregate_results" / name / "extract-job.yaml"
-        assert words[14] == shlex.join([sys.executable, "-m", "moseq2_app", "run-job", str(job_file)]) + "; "
+        assert words[15] == shlex.join([sys.executable, "-m", "moseq2_app", "run-job", str(job_file)]) + "; "
         job = read_yaml(str(job_file))
         assert "threads" not in job["extract"] and "compress_threads" not in job["extract"]
         assert job["job"] == {"project": str(Path(project.folder).absolute()), "session": f"{name}/depth.avi",
                               "uuid": load(project).sessions[f"{name}/depth.avi"].uuid,
-                              "recording": f"{name}/depth.avi", "cpus": 4,
-                              "pixel_size_mm": crop.pixel_size_mm, "crop_size_px": crop.crop_size_px}
-    assert "Submitted 2 jobs (1001 to 1002)." in result.stderr
+                              "recording": f"{name}/depth.avi", "cpus": 4}
+    assert "Submitted 2 jobs (1003 to 1004)." in result.stderr
     assert not list(Path(project.folder).rglob("results.h5"))
 
 

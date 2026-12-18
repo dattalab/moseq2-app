@@ -152,8 +152,8 @@ def test_moseq2_extract_from_the_project_folder_writes_into_the_session_folder(p
 
 
 def test_batch_extract_measures_each_probe_once_and_cuts_every_recording_at_the_project_crop(project, monkeypatch):
-    """The run measures each included recording's probe before extracting any, caches it, and extracts every
-    recording at the crop decided from all of them; a second run measures nothing."""
+    """The run measures each included recording before extracting any, keeps its probe and its background and
+    arena, and extracts every recording at the crop decided from all of them; a second run measures nothing."""
     other = "saline_example_1"
     copy_session(project.folder, other, source=other)
     monkeypatch.chdir(project.folder)
@@ -164,11 +164,12 @@ def test_batch_extract_measures_each_probe_once_and_cuts_every_recording_at_the_
     keys = [KEY, f"{other}/depth.avi"]
     assert run.failed == {}
     assert sorted(run.extracted) == keys
-    assert [line for line in reporter.statuses if "measuring the animal" in line] == [
-        f"{key}: measuring the animal (first time only)…" for key in keys]
+    assert [line for line in reporter.statuses if "measuring the animal" in line.lower()] == [
+        f"Measuring the animal in {key} ({k} of 2)." for k, key in enumerate(keys, 1)]
     probes = {key: project_steps.cached_probe(project, project.folder / key) for key in keys}
     assert None not in probes.values()
-    assert len(list((project.folder / ".moseq2" / "probes").iterdir())) == 2
+    kept = sorted(path.name.split(".", 1)[1] for path in (project.folder / ".moseq2" / "probes").iterdir())
+    assert kept == ["stage1.pkl.gz", "stage1.pkl.gz", "yaml", "yaml"]
     crop = project_steps.project_crop(project)
     assert crop.pixel_size_mm == max(probe.pixel_size_mm for probe in probes.values())
     for key in keys:
@@ -182,7 +183,7 @@ def test_batch_extract_measures_each_probe_once_and_cuts_every_recording_at_the_
 
     again = CollectingReporter()
     assert project_steps.extract(project, reporter=again).extracted == []
-    assert not any("measuring the animal" in line for line in again.statuses)
+    assert not any("measuring the animal" in line.lower() for line in again.statuses)
 
 
 def fake_extraction(project, name, uuid):

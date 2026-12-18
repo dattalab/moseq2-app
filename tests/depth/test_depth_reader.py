@@ -260,6 +260,39 @@ def test_the_same_frames_in_any_container_that_counts_them_sample_the_same(tmp_p
         np.testing.assert_array_equal(sampled, long[expected], err_msg=name)
 
 
+def test_a_long_avi_samples_the_keyframe_at_or_before_each_evenly_spaced_frame(tmp_path, frames):
+    """With keyframes closer together than the samples, each sample is the keyframe at or before its evenly
+    spaced index, read on its own; the same whatever the threads reading them, each frame counted once."""
+    long = np.concatenate([frames] * 6)
+    recording = open_recording(write_avi(tmp_path / "depth.avi", long, keyframe_interval=4))
+    targets = np.unique(np.linspace(0, len(long) - 1, 20, dtype=np.int64))
+    counted = []
+
+    indices, sampled = recording.sample(20, threads=3, advance=counted.append)
+
+    assert list(indices) == [int(t) // 4 * 4 for t in targets]
+    np.testing.assert_array_equal(sampled, long[indices])
+    assert sum(counted) == 20
+    again = recording.sample(20, threads=1)
+    np.testing.assert_array_equal(again[0], indices)
+    np.testing.assert_array_equal(again[1], sampled)
+
+
+def test_a_long_avi_whose_keyframes_are_far_apart_samples_the_frames_themselves(tmp_path, frames):
+    """Where two samples would land on the same keyframe, every sample is the frame at its index instead, each
+    counted once more after what the keyframes counted is taken back."""
+    long = np.concatenate([frames] * 6)
+    recording = open_recording(write_avi(tmp_path / "depth.avi", long, keyframe_interval=60))
+    targets = np.unique(np.linspace(0, len(long) - 1, 20, dtype=np.int64))
+    counted = []
+
+    indices, sampled = recording.sample(20, threads=2, advance=counted.append)
+
+    np.testing.assert_array_equal(indices, targets)
+    np.testing.assert_array_equal(sampled, long[targets])
+    assert sum(counted) == 20
+
+
 def test_sampling_a_short_video_reads_it_in_order(tmp_path, frames):
     recording = open_recording(write_avi(tmp_path / "depth.avi", frames[:12]))
     indices, sampled = recording.sample(20)
