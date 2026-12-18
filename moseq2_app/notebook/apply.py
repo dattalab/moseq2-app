@@ -51,8 +51,9 @@ __all__ = ["ApplyWidget", "apply_model"]
 WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 
 #: What "Where it runs" says under its title (Claude's draft, in W44's form).
-RUNS_APART = ("Labelling on this computer runs in a process of its own that ends when this notebook's kernel closes "
-              "or restarts; on the cluster it keeps running, and this step picks it up again when you run the cell.")
+RUNS_APART = ("On this computer you can keep using the notebook. Stop or closing the notebook ends the labelling; "
+              "run this cell again to start it again. On the cluster labelling keeps running when the notebook "
+              "closes, and this step picks it up again when you run the cell.")
 #: The status while a fit runs (Claude's draft).
 FIT_RUNNING = "Waiting for Fit model: a fit is running. Run this cell again once it has finished."
 

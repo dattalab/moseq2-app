@@ -56,8 +56,9 @@ from moseq2_common.yaml import read_yaml, write_yaml
 LONG = 1000
 
 #: What "Where it runs" says under its title (W44).
-W44 = ("Fitting on this computer runs in a process of its own that ends when this notebook's kernel closes or "
-       "restarts; on the cluster it keeps running, and this step picks it up again when you run the cell.")
+W44 = ("On this computer you can keep using the notebook. Stop or closing the notebook ends the fit; run this cell "
+       "again to continue it from its last save. On the cluster the fit keeps running when the notebook closes, and "
+       "this step picks it up again when you run the cell.")
 #: Fit model waiting for Scores and changepoints (W43).
 WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. Run it first."
 #: A time of day today as the GUI writes it (``moseq2_common.clock.time_of_day``).

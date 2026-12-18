@@ -88,7 +88,7 @@ function applyFooter(status, run, onStart, onStop) {
         h("div", { class: "m2-footer-title" }, `Labelling ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`),
         run.where === "the cluster"
           ? "Labelling keeps running if you close the notebook; run this cell again when you come back to see where it stands."
-          : "Labelling stops if this notebook's kernel closes or restarts; you can keep using the notebook meanwhile."),
+          : "You can keep using the notebook. Stop or closing the notebook ends the labelling; run this cell again to start it again."),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   return runFooter(status, run, { first: "Label new recordings", again: "Label new recordings",

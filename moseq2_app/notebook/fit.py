@@ -72,8 +72,9 @@ WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 MORE_SETTINGS = ("num_iter", "robust")
 
 #: What "Where it runs" says under its title (W44; Claude's draft, for John).
-RUNS_APART = ("Fitting on this computer runs in a process of its own that ends when this notebook's kernel closes or "
-              "restarts; on the cluster it keeps running, and this step picks it up again when you run the cell.")
+RUNS_APART = ("On this computer you can keep using the notebook. Stop or closing the notebook ends the fit; run "
+              "this cell again to continue it from its last save. On the cluster the fit keeps running when the "
+              "notebook closes, and this step picks it up again when you run the cell.")
 
 #: The target syllable length's two choices: the changepoints' median, or a length set on the page (Claude's
 #: drafts).
