@@ -23,7 +23,6 @@ import h5py
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from pca_projects import record_extractions
 from reporting import CollectingReporter
 
@@ -55,15 +54,13 @@ def write_extraction(path: Path, uuid: str, name: str, start: str) -> None:
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     """A project of the three sessions, listed in folder-name order, with ``YAK`` under exclude in config.yaml;
-    both PCA steps run on this computer with one dask worker."""
+    both PCA steps run on this computer on one core."""
     from moseq2_extract.project import generate_config
 
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
     generate_config(str(root / "config.yaml"), overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"]["dask_cache_path"] = str(tmp_path / "cache")
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
     config["exclude"] = [YAK]

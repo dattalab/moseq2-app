@@ -15,22 +15,15 @@ import h5py
 import numpy as np
 import pytest
 from click.testing import CliRunner
-from dask.distributed import Client
 
 from moseq2_app.cli import cli as moseq2_cli
-from moseq2_pca.pca.util import apply_pca_dask, get_timestamps
+from moseq2_pca.pca.util import compute_scores, get_timestamps
 from moseq2_pca.util import frame_rate_from_timestamps
 
 from extract_projects import walking_recording
 
 N = 300
 SECONDS = np.arange(N) / 30
-
-
-@pytest.fixture
-def client():
-    with Client(processes=False, n_workers=1, threads_per_worker=1, dashboard_address=None) as c:
-        yield c
 
 
 def session(tmp_path, uuid, timestamps, unit=None):
@@ -44,12 +37,12 @@ def session(tmp_path, uuid, timestamps, unit=None):
     return str(h5), str(h5)
 
 
-def apply(tmp_path, client, h5, yml):
+def apply(tmp_path, h5, yml):
     save_file = str(tmp_path / "pca_scores")
-    apply_pca_dask(
+    compute_scores(
         np.ones((2, 16)), [h5], [yml], use_fft=False,
         save_file=save_file, chunk_size=64,
-        client=client, h5_path="/frames",
+        h5_path="/frames",
     )
     return save_file + ".h5"
 
@@ -91,18 +84,18 @@ def test_an_azure_extraction_reaches_pca_at_30_fps(azure_extraction):
     assert frame_rate_from_timestamps(timestamps) == 30
 
 
-def test_an_older_azure_extraction_without_the_unit_is_still_accepted(tmp_path, client):
+def test_an_older_azure_extraction_without_the_unit_is_still_accepted(tmp_path):
     """Seconds in a file without the attribute read as milliseconds: about 30,000 fps."""
     h5, yml = session(tmp_path, "old-azure", SECONDS)
-    with h5py.File(apply(tmp_path, client, h5, yml), "r") as f:
+    with h5py.File(apply(tmp_path, h5, yml), "r") as f:
         assert f["scores/old-azure"].shape[0] == N
 
 
-def test_a_rate_out_of_camera_range_stops_when_the_unit_is_recorded(tmp_path, client):
+def test_a_rate_out_of_camera_range_stops_when_the_unit_is_recorded(tmp_path):
     """Seconds labelled as milliseconds give 30,000 fps, which no depth camera records."""
     h5, yml = session(tmp_path, "mislabelled", SECONDS, "milliseconds")
     with pytest.raises(ValueError) as e:
-        apply(tmp_path, client, h5, yml)
+        apply(tmp_path, h5, yml)
     message = str(e.value)
     assert "mislabelled" in message and h5 in message
     assert "1,000" in message and "frames per second" in message

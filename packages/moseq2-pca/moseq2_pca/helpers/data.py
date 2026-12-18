@@ -46,7 +46,7 @@ def get_pca_paths(config_data, output_dir):
 
 def changepoint_settings(config_data):
     """
-    The changepoint settings in ``config_data``, as ``get_changepoints_dask`` takes them.
+    The changepoint settings in ``config_data``, as ``moseq2_pca.pca.util.find_changepoints`` takes them.
 
     Args:
     config_data (dict): config parameters

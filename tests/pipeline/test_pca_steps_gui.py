@@ -27,7 +27,6 @@ from pathlib import Path
 
 import pytest
 
-import moseq2_pca.util as util
 from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
 
@@ -39,7 +38,6 @@ from moseq2_common.yaml import read_yaml
 def in_folder(monkeypatch):
     """Run a block with the working folder set, as a notebook in that folder runs."""
     before = os.getcwd()
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     yield os.chdir
     os.chdir(before)
 
@@ -133,16 +131,16 @@ def test_scores_where_it_runs_shows_the_jobs_partition_memory_and_time(tmp_path,
     assert (widget.saved["partition"], widget.saved["memory"]) == ("short", 40)
 
 
-def test_train_pca_where_it_runs_asks_64_gb_per_job_by_default(tmp_path, in_folder):
-    """Train PCA's job asks for 64 GB by default, Scores and changepoints' for 32 GB: training holds every training
-    frame in memory at once."""
+def test_each_pca_job_asks_8_gb_by_default(tmp_path, in_folder):
+    """Both PCA steps' jobs ask for 8 GB by default: each reads one recording at a time, so the memory it needs is
+    set by the frame size, not the project's size."""
     project = pca_project(tmp_path / "project")
 
     train = _open(project, in_folder, "train_pca")
     scores = _open(project, in_folder, "scores_and_changepoints")
 
     assert list(_where(train)) == WHERE_IT_RUNS
-    assert (train.saved["memory"], scores.saved["memory"]) == (64, 32)
+    assert (train.saved["memory"], scores.saved["memory"]) == (8, 8)
 
 
 def test_each_cluster_job_may_run_six_hours_by_default(tmp_path, in_folder):
@@ -326,7 +324,7 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
     widget = _open(project, in_folder, "train_pca")
     assert widget.saved["rank"] != 5
     seen = []
-    _stop_at(monkeypatch, "Reading the extractions", seen)
+    _stop_at(monkeypatch, "Computing the components", seen)
 
     widget.start({**widget.saved, "rank": 5})
     run = widget.wait(300)
@@ -350,7 +348,7 @@ def test_stop_ends_training_and_keeps_the_pca_from_before_and_the_settings_typed
 def test_stopping_the_first_training_says_there_was_no_pca(tmp_path, in_folder, monkeypatch):
     project = pca_project(tmp_path / "project")
     widget = _open(project, in_folder, "train_pca")
-    _stop_at(monkeypatch, "Reading the extractions")
+    _stop_at(monkeypatch, "Computing the components")
 
     widget.start(dict(widget.saved))
     run = widget.wait(300)
@@ -396,7 +394,7 @@ def test_stop_while_finding_changepoints_says_the_scores_were_computed(tmp_path,
     scores_started = read_record(folder / "pca_scores.h5")["started"]
     changepoints_started = read_record(folder / "changepoints.h5")["started"]
     widget = _open(project, in_folder, "scores_and_changepoints")
-    _stop_at(monkeypatch, "Setting up calculation")
+    _stop_at(monkeypatch, "Computing the changepoints")
 
     widget.start(dict(widget.saved))
     run = widget.wait(300)
@@ -414,7 +412,7 @@ def test_stopping_the_first_scores_says_there_were_none(tmp_path, in_folder, mon
     in_folder(project.folder)
     _trained(project)
     widget = _open(project, in_folder, "scores_and_changepoints")
-    _stop_at(monkeypatch, "Loading Data")
+    _stop_at(monkeypatch, "Computing the scores")
 
     widget.start(dict(widget.saved))
     run = widget.wait(300)

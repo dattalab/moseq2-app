@@ -29,7 +29,6 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from pca_projects import record_extractions
 
 from moseq2_common.project import Project
@@ -67,7 +66,6 @@ def project(tmp_path, monkeypatch):
     from moseq2_extract.project import generate_config
     from moseq2_pca.project import train_pca
 
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
     generate_config(str(root / "config.yaml"), overwrite=True)
@@ -84,7 +82,7 @@ def project(tmp_path, monkeypatch):
     write_yaml({"sessions": {key: {"recording": key, "folder": f"aggregate_results/{folder}", "uuid": uuid}
                              for key, folder, uuid, _ in SESSIONS}},
                str(root / "moseq2-project.yaml"))
-    set_pca(root, dask_cache_path=str(tmp_path / "cache"), **TRAINED)
+    set_pca(root, **TRAINED)
     config = read_yaml(str(root / "config.yaml"))
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
@@ -135,7 +133,7 @@ def test_apply_pca_uses_the_trained_settings(project, monkeypatch):
     import moseq2_pca.helpers.wrappers as wrappers
 
     used = {}
-    monkeypatch.setattr(wrappers, "apply_pca_dask", lambda **kwargs: used.update(kwargs))
+    monkeypatch.setattr(wrappers, "compute_scores", lambda **kwargs: used.update(kwargs))
     set_pca(project, use_fft=None)
 
     # Train PCA counts its settings as changed, so Scores and changepoints is told to go ahead (decision 9)

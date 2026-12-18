@@ -4,7 +4,7 @@ Every session's frames go into one matrix whose columns are the pixels of a
 frame, so frames of different sizes cannot share one set of components. Every
 extraction this version writes is one size; another size comes from an
 extraction an earlier version wrote, which let the crop size be set. Without a
-check, mixing them fails deep in dask with "Shapes do not align"
+check, mixing them fails deep in the computation with a shape error
 (moseq2-pca#44). The check names every session, its file and UUID, with its
 frame shape, and says to extract again.
 """
@@ -19,7 +19,6 @@ import pytest
 
 from moseq2_pca.helpers.wrappers import (apply_pca_wrapper, compute_changepoints_wrapper,
                                          train_pca_wrapper)
-from moseq2_pca.util import write_yaml
 
 SHAPES = {"uuid-80": (80, 80), "uuid-also-80": (80, 80), "uuid-120": (120, 120)}
 
@@ -41,7 +40,7 @@ def sessions(tmp_path):
     return tmp_path / "input", paths
 
 
-CONFIG = {"cluster_type": "local", "h5_path": "/frames", "missing_data": False, "use_fft": False}
+CONFIG = {"h5_path": "/frames", "missing_data": False, "use_fft": False}
 
 
 @pytest.mark.parametrize(

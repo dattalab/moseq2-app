@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as pca_util
 from moseq2_common.yaml import read_yaml, write_yaml
 
 #: (session key, folder in aggregate_results/, uuid, start time).
@@ -48,12 +47,10 @@ def project(tmp_path, monkeypatch):
     """A project of two extracted sessions, listed in its moseq2-project.yaml."""
     from moseq2_extract.project import generate_config
 
-    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
     generate_config(str(root / "config.yaml"), overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"dask_cache_path": str(tmp_path / "cache")})
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
@@ -65,14 +62,15 @@ def project(tmp_path, monkeypatch):
     return root
 
 
-def no_dask(monkeypatch):
-    """Fail the test if a PCA step starts its work (its Dask cluster)."""
+def no_work(monkeypatch):
+    """Fail the test if a PCA step starts its work (its computations)."""
     import moseq2_pca.helpers.wrappers as wrappers
 
     def started(*args, **kwargs):
         raise AssertionError("the step started its work")
 
-    monkeypatch.setattr(wrappers, "initialize_dask", started)
+    for name in ("train_components", "compute_scores", "find_changepoints"):
+        monkeypatch.setattr(wrappers, name, started)
 
 
 # ------------------------------------------------------------------ frame counts
@@ -87,7 +85,7 @@ def test_a_frame_count_that_disagrees_with_the_timestamps_stops_before_work(proj
     key, folder, uuid, start = SESSIONS[1]
     h5 = project / "aggregate_results" / folder / "results.h5"
     write_session(h5, uuid, key, start, timestamps=199)
-    no_dask(monkeypatch)
+    no_work(monkeypatch)
     with pytest.raises(ValueError) as error:
         project_steps.train_pca(Project.at(project))
     assert str(error.value) == (
@@ -137,7 +135,7 @@ def test_an_empty_session_extraction_stops_pca_before_work(project, monkeypatch)
 
     h5 = project / "aggregate_results" / SESSIONS[0][1] / "results.h5"
     h5.write_bytes(b"")
-    no_dask(monkeypatch)
+    no_work(monkeypatch)
     with pytest.raises(ValueError) as error:
         project_steps.train_pca(Project.at(project))
     assert str(error.value) == (
@@ -154,7 +152,7 @@ def test_an_unreadable_components_file_stops_apply_pca_before_work(project, monk
     components = project / "_pca" / "pca.h5"
     components.parent.mkdir()
     components.write_bytes(b"not an h5 file")
-    no_dask(monkeypatch)
+    no_work(monkeypatch)
     with pytest.raises(ValueError) as error:
         project_steps.scores_and_changepoints(Project.at(project), components_file=str(components))
     message = str(error.value)

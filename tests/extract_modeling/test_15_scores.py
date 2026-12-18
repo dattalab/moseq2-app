@@ -100,7 +100,7 @@ def test_a_frame_with_no_mouse_becomes_the_mean_pose(scores, grouped, project, p
     assert not trained_fft(str(pca / "pca.h5"))
 
     no_mouse = np.zeros((3, 80, 80), dtype="float32")
-    # the projection the scores make of every frame, as extraction saved it (moseq2_pca.pca.util.apply_pca_dask)
+    # the projection the scores make of every frame, as extraction saved it (moseq2_pca.pca.util.compute_scores)
     projected = no_mouse.reshape(3, PIXELS).dot(components.T)
     np.testing.assert_array_equal(projected, np.zeros((3, RANK)))
 

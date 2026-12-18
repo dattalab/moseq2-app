@@ -33,22 +33,18 @@ requires-python = ">=3.10"
 dependencies = [
     # Each floor is the oldest version the CI suite has passed with.
 
-    "bokeh>=3.9.2",
-    "chest>=0.2.3",
     "click>=8.5.0",
-    "dask>=2026.8.0",
-    "distributed>=2026.8.0",
     "h5py>=3.16.0",
     "joblib>=1.6.0",
     "matplotlib>=3.10.9",
     "numpy>=2.2.6",
     "opencv-python-headless>=5.0.0.93",
     "pathspec>=1.1.1",
-    "psutil>=7.2.2",
     "scikit-image>=0.25.2",
     "scikit-learn>=1.7.2",
     "scipy>=1.15.3",
     "seaborn>=0.13.2",
+    "threadpoolctl>=3.5.0",
     "tqdm>=4.70.1",
     # Exact pin, not a floor: moseq2-common releases with this package, at the
     # same version, from the same tag.

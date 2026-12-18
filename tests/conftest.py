@@ -372,9 +372,8 @@ def pca(project, started, configured, grouped):
     rather than in pixels.
 
     The cell opens the Train PCA GUI in the project folder; its button trains
-    under dask on the ``pca`` section's settings, at the defaults config.yaml
-    holds, with CPU cores set to 1 on the page (one dask worker, as 1.x's
-    ``nworkers`` default had it).
+    on the ``pca`` section's settings, at the defaults config.yaml holds, with
+    CPU cores set to 1 on the page.
     """
     from moseq2_app.notebook import train_pca
 

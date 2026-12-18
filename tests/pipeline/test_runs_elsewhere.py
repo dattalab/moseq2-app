@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-import moseq2_pca.util as util
 from extract_projects import small_project
 from pca_projects import pca_project
 
@@ -31,7 +30,6 @@ TWO = ("saline_example_0", "saline_example_1")
 def in_folder(monkeypatch):
     """Run a block with the working folder set, as a notebook in that folder runs."""
     before = os.getcwd()
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     yield os.chdir
     os.chdir(before)
 

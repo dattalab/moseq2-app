@@ -1,39 +1,24 @@
 """
 Wrapper functions for PCA.
 
-Each wrapper is one computation's work: it reads the extractions, starts a
-dask cluster on the computer it runs on (``initialize_dask``, with the settings
-``moseq2_pca.options.dask_settings`` gives) and writes its ``.h5``. What it is
-doing goes to the running step's reporter (``moseq2_common.report.current``).
+Each wrapper is one computation's work: it reads the extractions one at a time, computes with numpy on the
+computer it runs on, the math library's threads set to the step's cores (``config_data['cores']``,
+``moseq2_pca.options.step_cores``), and writes its ``.h5`` (``moseq2_pca.pca.util``). What it is doing goes to the
+running step's reporter (``moseq2_common.report.current``).
 """
 
 import os
 import h5py
 import click
-import logging
 import warnings
 import numpy as np
-import dask.array as da
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common import report
 from moseq2_pca.viz import plot_pca_results, changepoint_dist
 from os.path import abspath, join, exists, splitext, basename, dirname
 from moseq2_pca.helpers.data import changepoint_settings, get_pca_paths, trained_fft, write_trained_settings
-from moseq2_pca.pca.util import apply_pca_dask, apply_pca_local, train_pca_dask, get_changepoints_dask
-from moseq2_pca.util import find_extractions, initialize_dask, set_dask_config, close_dask, \
-            check_frame_shapes, check_frames_match_pca, check_pixel_sizes, \
-            check_training_memory, dask_messages_to
-
-#: The settings that say how a step's dask cluster runs (``moseq2_pca.options.dask_settings``): its kind
-#: (``local``), how many workers and the cores each uses.
-PLACE = ('cluster_type', 'nworkers', 'cores')
-
-
-def _start_cluster(config_data, **more):
-    """``initialize_dask`` with the cluster ``config_data`` gives (``PLACE``, the settings it holds), its cache
-    folder and dashboard port, and ``more``."""
-    return initialize_dask(**{key: config_data[key] for key in PLACE if key in config_data},
-                           cache_path=config_data['dask_cache_path'], dashboard_port=config_data['dask_port'], **more)
+from moseq2_pca.pca.util import compute_scores, find_changepoints, train_components
+from moseq2_pca.util import find_extractions, check_frame_shapes, check_frames_match_pca, check_pixel_sizes
 
 
 def load_and_check_data(input_dir, output_dir, config_data):
@@ -52,9 +37,6 @@ def load_and_check_data(input_dir, output_dir, config_data):
     yamls (list): list of corresponding yaml files
     dicts (list): list of corresponding metadata.json files
     """
-    # let the workers spill to disk rather than be stopped when they run out of memory
-    set_dask_config(memory={'target': 0.85, 'spill': True, 'pause': False, 'terminate': False})
-
     # Set up output directory
     output_dir = abspath(output_dir)
     if not exists(output_dir):
@@ -84,9 +66,6 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
     # Get training data
     output_dir, h5s, dicts, yamls = load_and_check_data(input_dir, output_dir, config_data)
 
-    # Stop now, or warn, if the training frames will not fit in the workers' memory
-    check_training_memory(h5s, config_data)
-
     # Setting path to PCA config file
     save_file = join(output_dir, output_file)
 
@@ -98,53 +77,10 @@ def train_pca_wrapper(input_dir, config_data, output_dir, output_file):
             if ow.lower() != 'y':
                 return config_data
 
-    logging.basicConfig(filename=f'{output_dir}/train.log', level=logging.ERROR)
-
-    # Load all open h5 file references
-    h5ps = [h5py.File(h5, mode='r') for h5 in h5s]
-
-    # Subset extracted frames, then read them into chunked Dask arrays
-    arrays = []
-    for fp in report.iterate(h5ps, 'Reading the extractions'):
-        if report.current().stop_requested():
-            [h5p.close() for h5p in h5ps]
-            report.checkpoint()
-        temp_extracted = fp[config_data['h5_path']]
-        num_frames = int(len(temp_extracted) * config_data.get('train_on_subset', 1))
-        arrays.append(
-            da.from_array(
-                temp_extracted, chunks=config_data['chunk_size']
-            )[np.sort(np.random.choice(len(temp_extracted), num_frames, replace=False))]
-        )
-
-    # The frames to train on, as extraction saved them
-    stacked_array = da.concatenate(arrays, axis=0)
-
-    config_data['data_size'] = stacked_array.nbytes
-
-    with dask_messages_to(join(output_dir, 'train.log')):
-        # Initialize Dask client
-        client, cluster, workers = _start_cluster(config_data, local_processes=config_data['local_processes'],
-                                                  data_size=config_data['data_size'])
-
-        report.current().status(f'Processing {len(stacked_array)} total frames')
-
-        # Compute Principal Components
-        try:
-            output_dict = train_pca_dask(dask_array=stacked_array, use_fft=config_data['use_fft'],
-                                         rank=config_data['rank'], client=client)
-        except BaseException:
-            # Clearing all data from Dask client in case of interrupted PCA; no components were computed, so
-            # the step stops with the error
-            report.current().status(f'Training interrupted. Closing Dask Client. Dask\'s messages are in '
-                                    f'{join(output_dir, "train.log")}.')
-            raise
-        finally:
-            # After Success or failure: Shutting down Dask client and clearing any residual data
-            close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
-
-            # close all open h5 files
-            [fp.close() for fp in h5ps]
+    output_dict = train_components(h5s, config_data['rank'], use_fft=config_data['use_fft'],
+                                   train_on_subset=config_data.get('train_on_subset', 1),
+                                   h5_path=config_data['h5_path'], chunk_size=config_data['chunk_size'],
+                                   cores=config_data.get('cores'))
 
     # Plotting training results
     plot_pca_results(output_dict, save_file, output_dir)
@@ -207,33 +143,9 @@ def apply_pca_wrapper(input_dir, config_data, output_dir, output_file):
     # Whether the components were trained on each frame's Fourier transform
     use_fft = trained_fft(pca_file)
 
-    with warnings.catch_warnings():
-        # Compute PCA Scores locally (without dask)
-        if config_data['cluster_type'] == 'nodask':
-            apply_pca_local(pca_components=pca_components, h5s=h5s, yamls=yamls,
-                            use_fft=use_fft, save_file=save_file, chunk_size=config_data['chunk_size'],
-                            h5_path=config_data['h5_path'], verbose=config_data['verbose'])
-
-        else:
-            with dask_messages_to(join(output_dir, 'scores.log')):
-                # Initialize Dask client
-                client, cluster, workers = _start_cluster(config_data, data_size=config_data.get('data_size'))
-
-                logging.basicConfig(filename=f'{output_dir}/scores.log', level=logging.ERROR)
-
-                # Compute PCA Scores
-                try:
-                    apply_pca_dask(pca_components=pca_components, h5s=h5s, yamls=yamls,
-                                   use_fft=use_fft, save_file=save_file, chunk_size=config_data['chunk_size'],
-                                   client=client, h5_path=config_data['h5_path'], verbose=config_data['verbose'])
-                except BaseException:
-                    # Clearing all data from Dask client in case of interrupted PCA; the scores were not all
-                    # written, so the step stops rather than keep them
-                    report.current().status('Operation interrupted. Closing Dask Client.')
-                    raise
-                finally:
-                    # After Success or failure: Shutting down Dask client and clearing any residual data
-                    close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
+    compute_scores(pca_components=pca_components, h5s=h5s, yamls=yamls, use_fft=use_fft, save_file=save_file,
+                   h5_path=config_data['h5_path'], chunk_size=config_data['chunk_size'],
+                   cores=config_data.get('cores'), verbose=config_data['verbose'])
 
     config_data['pca_file_scores'] = save_file + '.h5'
     return config_data, True
@@ -267,28 +179,11 @@ def compute_changepoints_wrapper(input_dir, config_data, output_dir, output_file
     # The changepoints come from random projections of each session's frames
     changepoint_params = changepoint_settings(config_data)
 
-    with dask_messages_to(join(output_dir, 'changepoints.log')):
-        # Initialize Dask client
-        client, cluster, workers = _start_cluster(config_data, data_size=config_data.get('data_size'))
-
-        logging.basicConfig(filename=f'{output_dir}/changepoints.log', level=logging.ERROR)
-
-        # Compute Changepoints
-        try:
-            get_changepoints_dask(h5s=h5s, yamls=yamls, changepoint_params=changepoint_params,
-                                  save_file=save_file, chunk_size=config_data['chunk_size'],
-                                  client=client, h5_path=config_data['h5_path'], verbose=config_data['verbose'])
-        except BaseException:
-            # the changepoints were not all written, so the step stops rather than keep them
-            report.current().status('Operation interrupted. Closing Dask Client.')
-            close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
-            raise
-
-        # After Success: Shutting down Dask client and clearing any residual data
-        close_dask(client, cluster, cache_path=config_data['dask_cache_path'])
+    find_changepoints(changepoint_params, h5s=h5s, yamls=yamls, save_file=save_file, h5_path=config_data['h5_path'],
+                      chunk_size=config_data['chunk_size'], cores=config_data.get('cores'),
+                      verbose=config_data['verbose'])
 
     # Read Changepoints from saved file
-    import numpy as np
     with h5py.File(f'{save_file}.h5', 'r') as f:
         cps = h5_to_dict(f, 'cps')
 

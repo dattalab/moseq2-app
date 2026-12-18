@@ -24,23 +24,23 @@ finishes says last what it made and what runs next (``trained_line``,
 ``scores_line``).
 
 Where the step runs is its ``computing`` block. On this computer it runs in the
-process that called it, its dask workers there too. On a SLURM cluster the call
+process that called it, its math on the cores the block gives. On a SLURM cluster the call
 does the checks, saves the settings and submits the whole step as one job
 (``_submit``): the job asks for ``PCA_JOB_CPUS`` cores and the block's memory
 and time (``wall_time``, 6 hours for ``auto``), runs ``moseq2 run-job`` on the
 step's job file, ``_pca/<step>-job.yaml`` (the step's settings, and a ``job:``
 block naming the project, the step, the sessions and their extractions, those
-left out, where it runs and, for the scores, the components), and starts dask on
-its own node, sized to the job's cores and memory. The call returns at once,
+left out, where it runs and, for the scores, the components), and computes on
+its own node, with every core the job was given. The call returns at once,
 with where the job stands (a ``PCARun``). Where it went is recorded in
 ``_pca/<step>-submitted.yaml`` (its id, when, the ``sbatch`` line, its memory and
 time, its log ``_pca/<step>-job.log``), and the job (``run_job``) reports how
 far along it is into ``_pca/<step>-progress.json``, through a
 ``ProgressFileReporter``: one count of percent done (``PROGRESS_BAR``), into
 which ``PercentReporter`` turns the bars of the step's phases (``phases``), with
-the times of its latest steps, from which a time left is estimated. Before
-Train PCA is submitted, its training data is compared with the memory the job
-asks for (``moseq2_pca.util.check_training_memory``). ``pca_run`` says where
+the times of its latest steps, from which a time left is estimated. Each step
+reads one recording at a time, so the memory it needs is set by the frame size,
+not by how many frames the project holds. ``pca_run`` says where
 the job stands, from the record, the progress file and SLURM (``job_states``);
 ``follow`` reports it until it ends, and ``stop`` cancels it (``scancel``). A
 run of either step, wherever it was started, is refused while the step's job is
@@ -109,7 +109,7 @@ the GUIs draw.
 
 The file layer is reached through its module (``steps.train_pca``), never by a
 name imported from it, and imported only by the work that runs it: it brings in
-dask, and the judgement of whether each step is up to date imports this module
+the computations and their plots, and the judgement of whether each step is up to date imports this module
 to read its declarations (``moseq2 show-status``, every GUI).
 """
 
@@ -154,7 +154,7 @@ from moseq2_pca.helpers.data import TRAINED_SETTINGS, TrainedSettingsError, read
 from moseq2_pca.options import (PCA_JOB_CPUS, PCA_STAGE, ApplyPCAOptions, ChangepointsOptions, ScoresComputing,
                                 TrainPCAComputing, TrainPCAOptions)
 
-if TYPE_CHECKING:  # the file layer brings in dask (module docstring)
+if TYPE_CHECKING:  # the file layer brings in the computations (module docstring)
     from moseq2_pca import steps
 
 __all__ = ["CHANGEPOINTS_EXAMPLE", "DECLARED_STEPS", "HOW_IT_RUNS", "JOB_FILE", "JOB_LOG", "JOB_NAMES", "PCA_FOLDER",
@@ -397,7 +397,6 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
     (None: raise ``OverwriteNeeded`` before anything is saved).
     """
     from moseq2_pca import steps
-    from moseq2_pca.util import check_training_memory
 
     typed = dict(settings or {})
     _check_typed(typed, TRAIN_CLASSES, "Train PCA")
@@ -423,8 +422,6 @@ def train_pca(project: Project, *, settings: Mapping | None = None, replace_exis
             with step_lock(project, TRAIN_STEP):  # a run going on here or elsewhere stops it, as it stops a run
                 _save(project, TRAIN_CLASSES, typed)
                 sessions = _sessions(project)
-                check_training_memory(sessions.files, {**opts.as_dict(), "dask_cache_path": _cache(opts, output)},
-                                      job_memory=computing.memory)
             return _submit(project, TRAIN_STEP, [opts], computing, sessions)
         with step_lock(project, TRAIN_STEP):
             _save(project, TRAIN_CLASSES, typed)
@@ -859,11 +856,6 @@ def _forget_job(project: Project, step: str, left: Path | None) -> None:
             left.unlink()
 
 
-def _cache(opts, output: Path) -> str:
-    """Where dask spills to: ``dask_cache_path``, else the folder of the step's output."""
-    return opts.dask_cache_path or str(output.parent)
-
-
 def _job_wall_time(computing) -> str:
     """The time the job asks for: ``wall_time``, or the step's default for ``auto``, as ``H:MM:SS``."""
     allowed = hours(computing.wall_time)
@@ -997,7 +989,7 @@ def run_job(job_file: str | os.PathLike, *,
     is the step's settings, its ``job:`` block the project, the step, the sessions with their extractions, those
     left out, where the step was set to run and, for the scores, the components.
 
-    Holding the step's lock, it runs the step on the job's node, dask sized to the job's cores and memory, and
+    Holding the step's lock, it runs the step on the job's node, with every core the job was given, and
     writes what the step writes here (module docstring). What it does goes to ``reporter`` (the job's log) and,
     through a ``ProgressFileReporter``, into the step's ``PROGRESS_FILE``: its percent done (``PercentReporter``)
     and how it ended.
@@ -1010,7 +1002,7 @@ def run_job(job_file: str | os.PathLike, *,
     sessions = _Sessions([(str(key), str(h5)) for key, h5 in job.get("sessions") or []],
                          list(job.get("exclude") or []))
     cls = TrainPCAComputing if step == TRAIN_STEP else ScoresComputing
-    # dask on the job's node uses every core the job was given
+    # the step's math on the job's node uses every core the job was given
     computing = cls.resolve(explicit={**(job.get("computing") or {}), "cores": None})
     with reporting(reporter) as reporter:
         progress = ProgressFileReporter(job_path(project, step, PROGRESS_FILE), bar=PROGRESS_BAR, also=reporter)
@@ -1224,7 +1216,7 @@ CHANGEPOINTS_UNFINISHED = "a run stopped after computing the scores, before find
 UNREADABLE_PCA = "Waiting for Train PCA: {path} isn't a PCA this version can read. Run Train PCA again first."
 
 #: The settings that say how fast or where a PCA step runs, never what it makes.
-HOW_IT_RUNS = ("chunk_size", "dask_cache_path", "dask_port", "local_processes")
+HOW_IT_RUNS = ("chunk_size",)
 #: The setting naming the components the scores read, which the judgement compares as an input instead.
 _AS_INPUT = ("pca_path",)
 

@@ -15,10 +15,9 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
-from dask.distributed import Client
 
 from moseq2_extract.depth.timestamps import parse
-from moseq2_pca.pca.util import apply_pca_dask
+from moseq2_pca.pca.util import compute_scores
 from moseq2_pca.util import get_changepoints, insert_nans
 
 N = 300
@@ -84,13 +83,7 @@ def test_the_fixture_recordings_have_no_dropped_frames(raw_sessions, recording):
 # ---------------------------------------------------------------- through the pipeline
 
 
-@pytest.fixture
-def client():
-    with Client(processes=False, n_workers=1, threads_per_worker=1, dashboard_address=None) as c:
-        yield c
-
-
-def test_scores_get_an_empty_row_for_a_single_drop_at_exact_spacing(tmp_path, client):
+def test_scores_get_an_empty_row_for_a_single_drop_at_exact_spacing(tmp_path):
     timestamps = drop(EXACT, 20)
     h5 = tmp_path / "s.h5"
     with h5py.File(h5, "w") as f:
@@ -98,10 +91,10 @@ def test_scores_get_an_empty_row_for_a_single_drop_at_exact_spacing(tmp_path, cl
         f["timestamps"] = timestamps * 1000
         f["metadata/uuid"] = "s"
     save_file = str(tmp_path / "pca_scores")
-    apply_pca_dask(
+    compute_scores(
         np.ones((2, 16)), [str(h5)], [str(h5)], use_fft=False,
         save_file=save_file, chunk_size=64,
-        client=client, h5_path="/frames",
+        h5_path="/frames",
     )
     with h5py.File(save_file + ".h5", "r") as f:
         idx = f["scores_idx/s"][()]

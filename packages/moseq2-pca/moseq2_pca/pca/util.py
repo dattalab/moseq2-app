@@ -1,145 +1,221 @@
 """
-Utility functions for PCA.
+The PCA computations: training the components, the scores and the changepoints.
 
-What the computations here are doing, and their progress, go to the running
-step's reporter (``moseq2_common.report.current``): each long loop is a bar, and
-dask's own progress through a computation is drawn as one (``_ReportedProgress``).
-Each long loop is also a checkpoint (``moseq2_common.report.checkpoint``): a
-step asked to stop stops there, at the next recording, and while dask computes,
-at the bar's next redraw, which also ends a computation whose SIGTERM's interrupt
-was lost (``moseq2_common.slurm.terminated``). Training, the scores and the changepoints all read
-each frame as extraction saved it, as float32: nothing here filters the frames,
-cuts them to a height range, trims the tail, or masks or fills in parts of the
-animal.
+Each reads the extractions one at a time, ``chunk_size`` frames at a time, as extraction saved them, as float32,
+and keeps only what it computes from each chunk, so its memory is set by the frame size and the chunk size, never
+by how many frames the project holds (``read_chunks``; the next chunk is read on a thread while the current one is
+computed). Nothing here filters the frames, cuts them to a height range, trims the tail, or masks or fills in parts
+of the animal. The math library's threads are the step's cores (``math_threads``).
+
+- Training (``train_components``) adds up the frames' covariance, chunk by chunk (each chunk's product in float32,
+  summed in float64; about 330 MB for frames of 80 x 80 pixels), then takes its top eigenvectors to machine
+  precision (``top_eigenvectors``): the components, their explained variance and the total variance, all from
+  one read of the recordings. This is exact PCA, the same as a full SVD of every training frame at once.
+- The scores (``compute_scores``) are each chunk times the components, written per recording.
+- The changepoints (``find_changepoints``) project each chunk with the recording's random matrix and keep the
+  projections, then z-score them and find the peaks of their rate of change per recording.
+
+What each is doing and its progress go to the running step's reporter (``moseq2_common.report.current``): each
+computation is one bar counting the frames read. Each chunk is a checkpoint (``moseq2_common.report.checkpoint``):
+a step asked to stop, or sent SIGTERM, stops at the next chunk.
 """
 
-import dask
+import queue
+import threading
+from contextlib import closing, contextmanager
+
 import h5py
 import numpy as np
-import dask.array as da
-import dask.array.linalg as lng
-from dask.distributed import as_completed
-from distributed.diagnostics.progressbar import TextProgressBar
+import scipy.linalg
+import scipy.sparse.linalg
+from threadpoolctl import threadpool_limits
+
 from moseq2_common import report
-from moseq2_common.errors import StepStopped
-from moseq2_common.slurm import terminated
 from moseq2_common.timestamps import frame_rate, read_timestamps, timestamp_unit, timestamps_path
-from moseq2_pca.util import insert_nans, get_changepoints, get_rps, frame_rate_from_timestamps
+from moseq2_pca.util import (frame_rate_from_timestamps, get_changepoints, insert_nans, normalize_rps,
+                             random_projection_matrix)
 
 
-#: The bar dask's progress through the training computation is drawn as.
+#: The bars of the three computations, each counting the frames read.
 TRAINING_BAR = 'Computing the components'
-#: The bars of the scores and the changepoints, one step per recording.
-SCORES_BAR = 'Computing scores in batches'
-CHANGEPOINTS_BAR = 'Computing changepoints in batches'
+SCORES_BAR = 'Computing the scores'
+CHANGEPOINTS_BAR = 'Computing the changepoints'
 
 
-class _Terminated(Exception):
-    """SIGTERM reached the step while dask computed: raised out of dask's event loop as an ordinary exception, since
-    asyncio lets a ``KeyboardInterrupt`` raised there end the loop's thread instead of reaching the wait, and raised
-    again as ``KeyboardInterrupt`` once the wait has returned (``_ReportedProgress``)."""
+@contextmanager
+def math_threads(cores):
+    """Run the block with the math library's threads (BLAS and OpenMP) set to ``cores``; as they are when None."""
+    if cores is None:
+        yield
+        return
+    with threadpool_limits(limits=max(1, int(cores))):
+        yield
 
 
-class _ReportedProgress(TextProgressBar):
+_DONE = object()
+
+
+def read_chunks(h5s, h5_path='/frames', chunk_size=4000):
     """
-    dask's progress through a computation, drawn as a bar of ``reporter``: the
-    computation's tasks done, out of all of them. Like dask's own text bar it
-    blocks until the computation ends. dask draws from its own event loop's
-    thread, so the reporter is the one current where the bar was made.
-
-    It is also the computation's checkpoint, as ``moseq2_common.report.checkpoint``
-    is for a loop: once the person asks the step to stop (``Reporter.stop_requested``),
-    the next redraw (dask's every 100 ms) raises ``StepStopped`` out of the wait,
-    and once SIGTERM has reached the step (``moseq2_common.slurm.terminated``),
-    ``KeyboardInterrupt``; the caller closes dask.
+    Every extraction's frames in turn, ``chunk_size`` at a time: yields ``(index, start, frames)``, the index of
+    the extraction in ``h5s``, the first frame's number in it and the frames as stored. The next chunk is read on
+    a thread while the caller works on this one, so reading and computing overlap; at most two chunks wait. Close
+    the generator (``contextlib.closing``) to stop the reading thread when the caller stops early.
     """
+    chunks = queue.Queue(maxsize=2)
+    stop = threading.Event()
 
-    def __init__(self, futures, label, reporter=None):
-        self._label = label
-        self._reporter = reporter if reporter is not None else report.current()
-        self._bar = None
-        self._done = 0
+    def read():
         try:
-            super().__init__(futures, complete=True)
-        except _Terminated:
-            raise KeyboardInterrupt from None
+            for index, h5 in enumerate(h5s):
+                with h5py.File(h5, 'r') as f:
+                    frames = f[h5_path]
+                    for start in range(0, len(frames), chunk_size):
+                        if stop.is_set():
+                            return
+                        chunks.put((index, start, frames[start:start + chunk_size]))
+            chunks.put(_DONE)
+        except BaseException as error:  # handed to the caller, which raises it
+            chunks.put(error)
 
-    def _draw_bar(self, remaining, all, **kwargs):
-        if terminated():
-            self._stopped(_Terminated())
-        if self._reporter.stop_requested():
-            self._stopped(StepStopped("Stopped."))
-        if not all:
-            return
-        if self._bar is None:
-            self._bar = self._reporter.progress(self._label, all, unit='tasks').__enter__()
-        done = all - remaining
-        if done > self._done:
-            self._bar.advance(done - self._done)
-            self._done = done
-
-    def _draw_stop(self, **kwargs):
-        if self._bar is not None:
-            self._bar.__exit__(None, None, None)
-            self._bar = None
-
-    def _stopped(self, stopped):
-        """Stop following the computation and raise ``stopped`` out of the wait."""
-        if self._bar is not None:
-            self._bar.__exit__(type(stopped), stopped, None)
-            self._bar = None
-        comm = getattr(self, 'comm', None)
-        if comm is not None:
-            comm.abort()
-        raise stopped
+    reader = threading.Thread(target=read, name='moseq2-pca-reader', daemon=True)
+    reader.start()
+    try:
+        while True:
+            item = chunks.get()
+            if item is _DONE:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        stop.set()
+        # let the reader see the stop: empty the queue so a put it is blocked in returns
+        while reader.is_alive():
+            try:
+                chunks.get(timeout=0.1)
+            except queue.Empty:
+                pass
+        reader.join()
 
 
-def compute_svd(dask_array, mean, rank, client):
+def _as_rows(frames, use_fft=False):
+    """Frames, shape (n, height, width), as float32 rows of pixels, (n, height * width): each frame's Fourier
+    magnitude (``fft_magnitude``) when ``use_fft``."""
+    frames = frames.astype('float32')
+    if use_fft:
+        frames = fft_magnitude(frames).astype('float32')
+    return frames.reshape(len(frames), -1)
+
+
+def _frame_counts(h5s, h5_path):
+    counts = []
+    for h5 in h5s:
+        with h5py.File(h5, 'r') as f:
+            counts.append(len(f[h5_path]))
+    return counts
+
+
+def training_rows(n, train_on_subset):
+    """Which of a recording's ``n`` frames training uses: all of them when ``train_on_subset`` is 1 or more, else
+    ``int(n * train_on_subset)`` of them drawn at random without replacement (numpy's global generator), in order.
+    None means all."""
+    if train_on_subset >= 1:
+        return None
+    return np.sort(np.random.choice(n, int(n * train_on_subset), replace=False))
+
+
+def top_eigenvectors(cov, rank):
+    """The ``rank`` largest eigenvalues of the symmetric matrix ``cov`` and their eigenvectors (as columns), to
+    machine precision: by Lanczos iteration (ARPACK's ``eigsh``, tolerance 0, from a fixed start), which for the
+    few components PCA keeps takes a second where LAPACK's dense solvers take tens; by LAPACK when ``rank`` is
+    nearly the whole matrix."""
+    pixels = cov.shape[0]
+    if rank < pixels - 1:
+        start = np.random.RandomState(0).standard_normal(pixels)
+        return scipy.sparse.linalg.eigsh(cov, k=rank, which='LA', tol=0, v0=start)
+    return scipy.linalg.eigh(cov, subset_by_index=[pixels - rank, pixels - 1], check_finite=False)
+
+
+def train_components(h5s, rank, *, use_fft=False, train_on_subset=1, h5_path='/frames', chunk_size=4000,
+                     cores=None):
     """
-    Runs Singular Vector Decomposition on the inputted frames.
+    Train PCA on the extractions ``h5s``: exact PCA of their frames (or each frame's Fourier magnitude), from the
+    covariance added up one chunk at a time (module docstring).
+
+    Each chunk is centred on the first chunk's mean before its product is taken, so summing products in float32
+    loses nothing to the size of the mean; the exact mean comes out of the same pass and is taken off at the end.
 
     Args:
-    dask_array (dask 2d-array): Reshaped input data array of shape (nframes x nfeatures)
-    mean (numpy.array): Means of each row in dask_array.
-    rank (int): Rank of the desired thin SVD decomposition.
-    client (dask Client): Dask client to process batches.
+    h5s (list): the extractions, in the order to read them
+    rank (int): how many components to keep
+    use_fft (bool): train on each frame's 2D Fourier magnitude
+    train_on_subset (float): the share of each recording's frames to train on (``training_rows``)
+    h5_path (str): the frames inside each extraction
+    chunk_size (int): frames read and worked on at a time
+    cores (int or None): the math library's threads
 
     Returns:
-    s (numpy.array): computed singular values (eigen-values).
-    v (numpy.ndarray): computed principal components (eigen-vectors).
-    mean (numpy.array): the mean of the frames.
-    total_var (float): total variance captured by principal components.
+    (dict): ``components`` (rank x pixels, each one's sign set so its largest entry is positive),
+        ``singular_values``, ``explained_variance`` (each component's variance, over n - 1 frames),
+        ``explained_variance_ratio`` (its share of the total variance) and ``mean`` (the mean frame).
     """
+    counts = _frame_counts(h5s, h5_path)
+    rows = [training_rows(n, train_on_subset) for n in counts]
+    used = sum(n if r is None else len(r) for n, r in zip(counts, rows))
+    report.current().status(f'Training on {used:,} frames from {len(h5s)} '
+                            f'recording{"s" if len(h5s) != 1 else ""}.')
 
-    _, s, v = lng.svd_compressed((dask_array - mean).astype('float64'), rank, n_power_iter=0, compute=True)
+    shift = total = cov = None
+    n = 0
+    with math_threads(cores), report.progress(TRAINING_BAR, sum(counts), unit='frames') as bar, \
+            closing(read_chunks(h5s, h5_path, chunk_size)) as chunks:
+        for index, start, frames in chunks:
+            report.checkpoint()
+            read = len(frames)
+            keep = rows[index]
+            if keep is not None:
+                keep = keep[(keep >= start) & (keep < start + read)] - start
+                frames = frames[keep]
+            if len(frames):
+                x = _as_rows(frames, use_fft)
+                if shift is None:
+                    shift = x.mean(axis=0, dtype=np.float64).astype('float32')
+                    total = np.zeros(x.shape[1])
+                    cov = np.zeros((x.shape[1], x.shape[1]))
+                x -= shift
+                total += x.sum(axis=0, dtype=np.float64)
+                cov += x.T @ x
+                n += len(x)
+            bar.advance(read)
 
-    # Compute total variance
-    total_var = dask_array.var(ddof=1, axis=0).sum()
-    futures = client.compute([s, v, mean, total_var])
+        if n < 2:
+            raise ValueError(f'PCA needs at least 2 frames to train on, and the {len(h5s)} extractions given hold '
+                             f'{n} at train_on_subset {train_on_subset:g}.')
+        offset = total / n
+        cov -= n * np.outer(offset, offset)
+        cov /= n - 1
+        total_var = float(np.trace(cov))
+        pixels = cov.shape[0]
+        rank = min(int(rank), pixels)
+        eigenvalues, vectors = top_eigenvectors(cov, rank)
 
-    _ReportedProgress(futures, TRAINING_BAR)
+    order = np.argsort(eigenvalues)[::-1]
+    explained_variance = np.clip(eigenvalues[order], 0, None)
+    components = vectors[:, order].T
 
-    s, v, mean, total_var = client.gather(futures)
-    return s, v, mean, total_var
+    # the sign of each component is free: make its largest entry positive
+    largest = np.argmax(np.abs(components), axis=1)
+    components *= np.sign(components[np.arange(len(components)), largest])[:, None]
 
-def compute_explained_variance(s, nsamples, total_var):
-    """
-    Compute the explained variance and explained variance ratio contributed by each computed Principal Component.
+    return {
+        'components': components,
+        'singular_values': np.sqrt(explained_variance * (n - 1)),
+        'explained_variance': explained_variance,
+        'explained_variance_ratio': explained_variance / total_var,
+        'mean': shift.astype(np.float64) + offset,
+    }
 
-    Args:
-    s (numpy.array): computed singular values.
-    nsamples (int): number of included samples.
-    total_var (float): total variance captured by principal components.
-
-    Returns:
-    explained_variance (numpy.array): list of floats denoting the explained variance per PC.
-    explained_variance_ratio (numpy.array): list of floats denoting the explained variance ratios per PC.
-    """
-
-    explained_variance = s ** 2 / (nsamples - 1)
-    explained_variance_ratio = explained_variance / total_var
-
-    return explained_variance, explained_variance_ratio
 
 #: What scoring says of an extraction that holds no timestamps (Claude's draft, for John).
 MISSING_TIMESTAMPS = ("{h5} holds no timestamps, so its frames are timed from its frame rate and any frames the "
@@ -208,16 +284,6 @@ def _session_uuid(h5, source, verbose):
     return uuid
 
 
-def _load_frames(f, h5_path, chunk_size=None):
-    """
-    Load a session's frames as float32, as a dask array when chunk_size is given and
-    a numpy array otherwise.
-    """
-    if chunk_size is None:
-        return f[h5_path][()].astype('float32')
-    return da.from_array(f[h5_path], chunks=chunk_size).astype('float32')
-
-
 def _write_scores(f_scores, f, h5, uuid, scores, h5_path):
     """
     Copy a session's metadata into the scores file, fill its dropped frames with NaN
@@ -239,7 +305,7 @@ def _write_scores(f_scores, f, h5, uuid, scores, h5_path):
 def fft_magnitude(frames):
     """
     The magnitude of each frame's 2D Fourier transform, centred, as Train PCA learns from and the scores describe
-    when ``use_fft`` is on. A module-level function, so dask can send it to its workers.
+    when ``use_fft`` is on.
 
     Args:
     frames (numpy.ndarray): frames, shape (n, height, width).
@@ -250,251 +316,112 @@ def fft_magnitude(frames):
     return np.fft.fftshift(np.abs(np.fft.fft2(frames)), axes=(1, 2))
 
 
-def train_pca_dask(dask_array, use_fft, rank, client):
+def compute_scores(pca_components, h5s, yamls, use_fft, save_file, h5_path='/frames', chunk_size=4000,
+                   cores=None, verbose=False):
     """
-    Train PCA using dask arrays, on the frames as they are.
+    The PC scores of every extraction: each chunk of frames (or of their Fourier magnitudes, when the components
+    were trained on those) times the components, as it is read. Each recording's scores are written to
+    ``<save_file>.h5`` once its last chunk is done, with its dropped frames filled with NaN rows
+    (``_write_scores``).
 
     Args:
-    dask_array (dask array): chunked frames to train PCA, as extraction saved them
-    use_fft (bool): indicates whether to use 2d-FFT on images.
-    rank (int): Matrix rank to use
-    client (Dask.Client): client object to execute dask operations
-
-    Returns:
-    output_dict (dict): dictionary containing PCA training results.
+    pca_components (numpy.array): the components, rank x pixels
+    h5s (list): the extractions, in the order to read them
+    yamls (list): each extraction's metadata file, beside it
+    use_fft (bool): score each frame's 2D Fourier magnitude
+    save_file (str): the scores file, without its ``.h5``
+    h5_path (str): the frames inside each extraction
+    chunk_size (int): frames read and worked on at a time
+    cores (int or None): the math library's threads
+    verbose (bool): name each extraction as it is read
     """
-
-    # The frames as float32
-    dask_array = dask_array.astype('float32')
-
-    # Optionally apply FFT to training data
-    if use_fft:
-        report.current().status('Using FFT...')
-        dask_array = dask_array.map_blocks(fft_magnitude, dtype='float32')
-
-    # Reshape the data to 2D matrix
-    dask_array = dask_array.reshape(len(dask_array), -1).astype('float32')
-
-    # Compute mean to subtract from data later
-    mean = dask_array.mean(axis=0)
-
-    report.current().status('Computing SVD...')
-
-    # Train the PCA
-    s, v, mean, total_var = compute_svd(dask_array, mean, rank, client)
-
-    report.current().status('Calculation complete...')
-
-    # correct the sign of the singular vectors
-    tmp = np.argmax(np.abs(v), axis=1)
-    correction = np.sign(v[np.arange(len(v)), tmp])
-    v *= correction[:, None]
-
-    # Get explained variances
-    explained_variance, explained_variance_ratio = compute_explained_variance(s, len(dask_array), total_var)
-
-    # Pack computed values into output dictionary
-    output_dict = {
-        'components': v,
-        'singular_values': s,
-        'explained_variance': explained_variance,
-        'explained_variance_ratio': explained_variance_ratio,
-        'mean': mean
-    }
-
-    return output_dict
-
-
-def apply_pca_local(pca_components, h5s, yamls, use_fft,
-                    save_file, chunk_size, h5_path='/frames', verbose=False):
-    """
-    Project the input frame data by the transpose of the given PCs to obtain PCA Scores
-    using local cluster/platform.
-
-    Args:
-    pca_components (numpy.array): array of computed Principal Components
-    h5s (list): list of h5 files
-    yamls (list): list of yaml files
-    use_fft (bool): indicate whether to use 2D-FFT
-    save_file (str): path to pca_scores filename to save
-    chunk_size (int): size of chunks to process
-    h5_path (str): path to frames within selected h5 file (default: '/frames')
-    verbose (bool): print session names as they are being loaded.
-
-    Returns:
-    """
-
-    with h5py.File(f'{save_file}.h5', 'w') as f_scores:
-        for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Computing scores'):
+    components = np.asarray(pca_components, dtype='float32').T
+    counts = _frame_counts(h5s, h5_path)
+    with h5py.File(f'{save_file}.h5', 'w') as f_scores, math_threads(cores), \
+            report.progress(SCORES_BAR, sum(counts), unit='frames') as bar, \
+            closing(read_chunks(h5s, h5_path, chunk_size)) as chunks:
+        scores = None
+        for index, start, frames in chunks:
             report.checkpoint()
-            uuid = _session_uuid(h5, yml, verbose)
-
-            with h5py.File(h5, 'r') as f:
-                frames = _load_frames(f, h5_path)
-
-                # Apply FFT
-                if use_fft:
-                    frames = fft_magnitude(frames)
-
-                # Reshape the data to 2D matrix
-                frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
-
-                scores = frames.dot(pca_components.T)
-                _write_scores(f_scores, f, h5, uuid, scores, h5_path)
+            if start == 0:
+                scores = np.empty((counts[index], components.shape[1]), dtype='float32')
+            scores[start:start + len(frames)] = _as_rows(frames, use_fft) @ components
+            bar.advance(len(frames))
+            if start + len(frames) >= counts[index]:
+                _finish_scores(f_scores, h5s[index], yamls[index], scores, h5_path, verbose)
 
 
-def apply_pca_dask(pca_components, h5s, yamls, use_fft,
-                   save_file, chunk_size, client, h5_path='/frames', verbose=False):
+def _finish_scores(f_scores, h5, yml, scores, h5_path, verbose):
+    uuid = _session_uuid(h5, yml, verbose)
+    with h5py.File(h5, 'r') as f:
+        _write_scores(f_scores, f, h5, uuid, scores, h5_path)
+
+
+def find_changepoints(changepoint_params, h5s, yamls, save_file, h5_path='/frames', chunk_size=4000, cores=None,
+                      verbose=False):
     """
-    Project input frame data by the transpose of the given PCs to obtain PCA Scores using distributed Dask cluster.
+    The model-free changepoints of every extraction, from random projections of its frames: each chunk is
+    projected with the recording's random matrix (``random_projection_matrix``, drawn in turn for each recording,
+    ``rps`` columns) as it is read, and once the recording's last chunk is done its projections are z-scored
+    (``normalize_rps``) and the peaks of their rate of change found (``get_changepoints``). Only the projections,
+    ``rps`` numbers a frame, are kept, one recording at a time. Each recording's changepoints, in seconds, and
+    its curve are written to ``<save_file>.h5``.
+
+    Every extraction's timestamps are checked for a frame rate before any frame is read, so one that gives none
+    stops the step at once.
 
     Args:
-    pca_components (numpy.array): array of computed Principal Components
-    h5s (list): list of h5 files
-    yamls (list): list of yaml files
-    use_fft (bool): indicate whether to use 2D-FFT
-    save_file (str): path to pca_scores filename to save
-    chunk_size (int): size of chunks to process
-    client (dask Client): initialized Dask Client object
-    h5_path (str): path to frames within selected h5 file (default: '/frames')
-    verbose (bool): print session names as they are being loaded.
-
-    Returns:
+    changepoint_params (dict): the changepoint settings (``moseq2_pca.helpers.data.changepoint_settings``),
+        ``rps`` among them
+    h5s (list): the extractions, in the order to read them
+    yamls (list): each extraction's metadata file, beside it
+    save_file (str): the changepoints file, without its ``.h5``
+    h5_path (str): the frames inside each extraction
+    chunk_size (int): frames read and worked on at a time
+    cores (int or None): the math library's threads
+    verbose (bool): name each extraction as it is read
     """
+    params = dict(changepoint_params)
+    nrps = params.pop('rps')
 
-    futures = []
-    uuids = []
-    h5_file_pointers = []
-
-    for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Loading Data'):
+    uuids, rates, timestamps = [], [], []
+    for h5, yml in zip(h5s, yamls):
         report.checkpoint()
         uuid = _session_uuid(h5, yml, verbose)
-        h5p = h5py.File(h5, mode='r')
-        frames = _load_frames(h5p, h5_path, chunk_size)
-
-        # Apply FFT
-        if use_fft:
-            frames = frames.map_blocks(fft_magnitude, dtype='float32')
-
-        # Reshape data to 2D and compute scores
-        frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
-        scores = frames.dot(pca_components.T)
-
-        futures.append(scores)
+        with h5py.File(h5, 'r') as f:
+            stamps = get_timestamps(f, f[h5_path])
+            frame_rate_from_timestamps(stamps, f'{uuid} ({h5})', get_timestamp_unit(f))
+            # the recording's own frame rate times its changepoints
+            rates.append(frame_rate(f))
         uuids.append(uuid)
-        h5_file_pointers.append(h5p)
+        timestamps.append(stamps)
 
-    # pin the batch size to the number of workers (assume each worker has enough RAM for one session)
-    batch_size = len(client.scheduler_info()['workers'])
-
-    with h5py.File(f'{save_file}.h5', 'w') as f_scores, report.progress(SCORES_BAR, len(futures)) as bar:
-
-        batch_count = 0
-        batches = range(0, len(futures), batch_size)
-        for i in batches:
-            # Setting up dask operations
-            futures_batch = client.compute(futures[i:i+batch_size])
-            uuids_batch = uuids[i:i+batch_size]
-            h5s_batch = h5s[i:i+batch_size]
-
-            keys = [tmp.key for tmp in futures_batch]
-            batch_count += 1
-
-            for future, result in as_completed(futures_batch, with_results=True):
-                report.checkpoint()
-                file_idx = keys.index(future.key)
-
-                with h5py.File(h5s_batch[file_idx], mode='r') as f:
-                    _write_scores(f_scores, f, h5s_batch[file_idx], uuids_batch[file_idx],
-                                  result, h5_path)
-                bar.advance()
-
-    # once complete, close open h5 file pointers
-    [h5p.close() for h5p in h5_file_pointers]
-
-def get_changepoints_dask(changepoint_params, h5s, yamls, save_file, chunk_size, client, progress_bar=False,
-                          h5_path='/frames', verbose=False):
-    """
-    Compute model-free changepoint block durations using random projections of each session's frames.
-
-    Args:
-    changepoint_params (dict): dict of changepoint parameters
-    h5s (list): list of h5 files
-    yamls (list): list of yaml files
-    save_file (str): path to save changepoint files
-    chunk_size (int): size of chunks to process in dask.
-    client (dask Client): initialized Dask Client object
-    progress_bar (bool): display progress bar
-    h5_path (str): path to frames within selected h5 file (default: '/frames')
-    verbose (bool): print session names as they are being loaded.
-
-    Returns:
-    """
-
-    futures = []
-    uuids = []
-    rates = []
-    h5_file_pointers = []
-    nrps = changepoint_params.pop('rps')
-
-    for h5, yml in report.iterate(list(zip(h5s, yamls)), 'Setting up calculation', show=not progress_bar):
-        report.checkpoint()
-        uuid = _session_uuid(h5, yml, verbose)
-        h5p = h5py.File(h5, 'r')
-
-        # Load timestamps, and stop here rather than inside the batch if they give no frame rate
-        timestamps = get_timestamps(h5p, h5p[h5_path])
-        frame_rate_from_timestamps(timestamps, f'{uuid} ({h5})', get_timestamp_unit(h5p))
-        # the recording's own frame rate times its changepoints
-        rate = frame_rate(h5p)
-
-        frames = _load_frames(h5p, h5_path, chunk_size)
-        frames = frames.reshape(-1, frames.shape[1] * frames.shape[2])
-
-        # Compute random projections
-        rps = dask.delayed(get_rps, pure=False)(frames, rps=nrps, normalize=True)
-
-        # Compute changepoints delayed job
-        cps = dask.delayed(get_changepoints, pure=True)(rps, timestamps=timestamps,
-                                                        session=f'{uuid} ({h5})', **changepoint_params)
-
-        futures.append(cps)
-        uuids.append(uuid)
-        rates.append(rate)
-        h5_file_pointers.append(h5p)
-
-    # pin the batch size to the number of workers (assume each worker has enough RAM for one session)
-    batch_size = len(client.scheduler_info()['workers'])
-
-    with h5py.File(f'{save_file}.h5', 'w') as f_cps, report.progress(CHANGEPOINTS_BAR, len(futures)) as bar:
+    counts = _frame_counts(h5s, h5_path)
+    with h5py.File(f'{save_file}.h5', 'w') as f_cps, math_threads(cores), \
+            report.progress(CHANGEPOINTS_BAR, sum(counts), unit='frames') as bar, \
+            closing(read_chunks(h5s, h5_path, chunk_size)) as chunks:
         # the frame rate the sessions share; each session's own is an attribute of its cps
         if len(set(rates)) == 1:
             f_cps.create_dataset('metadata/fps', data=rates[0], dtype='float32')
 
-        batch_count = 0
+        def finish(index, projections):
+            cps, curve = get_changepoints(normalize_rps(projections), timestamps=timestamps[index],
+                                          session=f'{uuids[index]} ({h5s[index]})', **params)
+            if cps is None or curve is None:
+                return
+            f_cps.create_dataset(f'cps_score/{uuids[index]}', data=curve, dtype='float32', compression='gzip')
+            written = f_cps.create_dataset(f'cps/{uuids[index]}', data=cps / rates[index], dtype='float32',
+                                           compression='gzip')
+            written.attrs['fps'] = np.float32(rates[index])
 
-        batches = range(0, len(futures), batch_size)
-        for i in batches:
-            # Running dask job
-            futures_batch = client.compute(futures[i:i+batch_size])
-            uuids_batch = uuids[i:i+batch_size]
-            rates_batch = rates[i:i+batch_size]
-            keys = [tmp.key for tmp in futures_batch]
-
-            batch_count += 1
-
-            for future, result in as_completed(futures_batch, with_results=True):
-                report.checkpoint()
-                file_idx = keys.index(future.key)
-                if result[0] is not None and result[1] is not None:
-                    # Writing changepoints to h5 file as batches complete
-                    f_cps.create_dataset(f'cps_score/{uuids_batch[file_idx]}', data=result[1],
-                                         dtype='float32', compression='gzip')
-                    cps = f_cps.create_dataset(f'cps/{uuids_batch[file_idx]}',
-                                               data=result[0] / rates_batch[file_idx],
-                                               dtype='float32', compression='gzip')
-                    cps.attrs['fps'] = np.float32(rates_batch[file_idx])
-                bar.advance()
-
-    # once complete, close open h5 file pointers
-    [h5p.close() for h5p in h5_file_pointers]
+        projections = matrix = None
+        for index, start, frames in chunks:
+            report.checkpoint()
+            rows = _as_rows(frames)
+            if start == 0:
+                matrix = random_projection_matrix(rows.shape[1], nrps)
+                projections = np.empty((counts[index], nrps), dtype='float32')
+            projections[start:start + len(rows)] = rows @ matrix
+            bar.advance(len(rows))
+            if start + len(rows) >= counts[index]:
+                finish(index, projections)

@@ -41,7 +41,6 @@ from pathlib import Path
 
 import pytest
 
-import moseq2_pca.util as pca_util
 from click.testing import CliRunner
 
 from model_projects import FAST, changepoints_median, model_project, set_section
@@ -71,7 +70,6 @@ GETTING_READY = "Starting the fit…"
 def in_folder(monkeypatch):
     """Run a block with the working folder set, as a notebook in that folder runs."""
     before = os.getcwd()
-    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     yield os.chdir
     os.chdir(before)
 

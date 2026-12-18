@@ -34,7 +34,6 @@ from click.testing import CliRunner
 # Importing Fit model's project layer starts JAX, which logs a line; imported here, before any command runs, so the
 # line stays out of the commands' output (``tests/commands/test_moseq2_show_status_command.py``).
 import moseq2_model.project  # noqa: F401
-import moseq2_pca.util as pca_util
 from analysis_projects import light_copy
 from model_projects import model_project
 from pca_projects import SESSIONS, pca_project, set_exclude
@@ -55,11 +54,6 @@ MEANS = ("Going ahead uses its results as they are, and what {step} makes will r
          "reasons, until {earlier} is brought up to date and {step} runs again.")
 #: The question a terminal asks after what going ahead means.
 ASKED = "Go ahead anyway? [y -> yes, n -> no]"
-
-
-@pytest.fixture(autouse=True)
-def _small_machine(monkeypatch):
-    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
 
 
 @pytest.fixture

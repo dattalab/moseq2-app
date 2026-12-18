@@ -442,7 +442,7 @@ def test_settings_that_say_where_or_how_fast_a_step_runs_change_nothing(chain):
     to a ``.dat`` recording afterwards."""
     for step in ("extract", "train-pca", "scores-and-changepoints", "fit-model"):
         set_computing(chain, step, cores=2)
-    set_section(chain, "pca", {"chunk_size": 1234, "dask_port": "8788", "local_processes": True})
+    set_section(chain, "pca", {"chunk_size": 1234})
     set_section(chain, "extract", {"compress": True, "compress_chunk_size": 1000})
     _check(_rows(chain), UP_TO_DATE)
 
