@@ -20,7 +20,6 @@ import click
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from pca_projects import pca_project
 
 from moseq2_app.cli import cli, settings_flags
@@ -93,7 +92,6 @@ def _run(args, cwd):
 def test_a_flag_accepts_the_range_its_control_declares(tmp_path, monkeypatch):
     """``--train-on-subset 0.005`` (0.5%) is a usage error that saves nothing; 0.01 (1%, Frames to train on's
     minimum) trains, is saved, and shows in Train PCA's GUI at the control's minimum."""
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     project = pca_project(tmp_path / "project")
 
     refused = _run(["train-pca", "--train-on-subset", "0.005"], project.folder)

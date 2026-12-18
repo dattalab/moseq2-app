@@ -23,7 +23,6 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from pca_projects import record_extractions
 
 from moseq2_common.project import Project
@@ -58,12 +57,10 @@ def project(tmp_path, monkeypatch):
     """A project of the three sessions, listed in its bookkeeping file in folder-name order."""
     from moseq2_extract.project import generate_config
 
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
     generate_config(str(root / "config.yaml"), overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"].update({"dask_cache_path": str(tmp_path / "cache")})
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))

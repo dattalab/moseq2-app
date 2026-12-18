@@ -35,7 +35,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-from apply_projects import CAT, NEW, add_recordings, copied, fitted_project, model_file, pca_machine, scores_file
+from apply_projects import CAT, NEW, add_recordings, copied, fitted_project, model_file, scores_file
 from pca_projects import SESSIONS, pca_project, set_computing, set_exclude
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
@@ -75,16 +75,14 @@ def _labels(project) -> dict:
 def _apply(project, reporter=None):
     from moseq2_app import apply
 
-    with pca_machine():
-        return apply.apply_model(project, reporter=reporter or CollectingReporter())
+    return apply.apply_model(project, reporter=reporter or CollectingReporter())
 
 
 def _run(args, cwd):
     before = os.getcwd()
     os.chdir(cwd)
     try:
-        with pca_machine():
-            return CliRunner().invoke(_cli(), [str(a) for a in args], prog_name="moseq2")
+        return CliRunner().invoke(_cli(), [str(a) for a in args], prog_name="moseq2")
     finally:
         os.chdir(before)
 
@@ -474,7 +472,6 @@ def _open(project, monkeypatch):
     import moseq2_app.notebook as notebook
 
     monkeypatch.chdir(project.folder)
-    monkeypatch.setattr("moseq2_pca.util.get_env_cpu_and_mem", lambda: (2e9, 2))
     return notebook.apply_model()
 
 

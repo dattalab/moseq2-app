@@ -10,11 +10,9 @@ extract:
   num_frames: null
 pca:
   chunk_size: 4000
-  dask_port: '8787'
   dims: 300
   h5_path: /frames
   klags: 6
-  local_processes: false
   neighbors: 1
   pca_path: /components
   rank: 25

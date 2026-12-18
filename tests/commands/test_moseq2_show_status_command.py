@@ -29,7 +29,6 @@ from click.testing import CliRunner
 # pytest's own sys.stdout back while it shows a record, so a record logged inside ``CliRunner.invoke`` sends the
 # rest of the command's output to pytest rather than to the result: the import happens here, before any command.
 import moseq2_model.project  # noqa: F401
-import moseq2_pca.util as pca_util
 from extract_projects import recorded_extraction, small_project
 from pca_projects import SESSIONS, pca_project, set_exclude
 
@@ -70,7 +69,6 @@ NEW_PROJECT = [
 def in_folder(monkeypatch):
     """Run a block with the working folder set, as a notebook in that folder runs."""
     before = os.getcwd()
-    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     yield os.chdir
     os.chdir(before)
 

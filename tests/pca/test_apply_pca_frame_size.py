@@ -3,7 +3,7 @@
 Each trained component is one value per pixel of a frame, so a PCA trained on
 80 x 80 extractions can only score 80 x 80 frames. Applied to frames of
 another size (extractions an earlier version wrote at another crop size), the projection
-fails deep in dask with a shape error that names no session. The check names
+fails in a matrix product with a shape error that names no session. The check names
 each session that does not match, with its file, UUID and frame size, and the
 size the PCA expects.
 
@@ -30,8 +30,8 @@ from moseq2_pca.options import ApplyPCAOptions, ChangepointsOptions
 from moseq2_pca.util import check_frame_shapes, check_pixel_sizes
 
 
-class ReachedDask(Exception):
-    """Raised in place of starting dask: the run got past every check."""
+class ReachedComputing(Exception):
+    """Raised in place of computing: the run got past every check."""
 
 
 def make_sessions(root, shapes, pixel_sizes=None):
@@ -66,20 +66,20 @@ def make_pca(folder, pixels):
 def config(pca_file):
     """The scores' defaults, as the step passes them, with this PCA."""
     defaults = ApplyPCAOptions().as_dict()
-    return {**defaults, "cluster_type": "local", "h5_path": "/frames", "pca_path": "/components",
-            "pca_file": pca_file, "overwrite_pca_apply": True, "use_fft": False, "dask_cache_path": str(pca_file) + "_cache"}
+    return {**defaults, "h5_path": "/frames", "pca_path": "/components",
+            "pca_file": pca_file, "overwrite_pca_apply": True, "use_fft": False}
 
 
 @pytest.fixture
-def no_dask(monkeypatch):
+def no_computing(monkeypatch):
     def stop(*args, **kwargs):
-        raise ReachedDask
+        raise ReachedComputing
 
-    monkeypatch.setattr(wrappers, "initialize_dask", stop)
-    monkeypatch.setattr(wrappers, "apply_pca_local", stop)
+    monkeypatch.setattr(wrappers, "compute_scores", stop)
+    monkeypatch.setattr(wrappers, "find_changepoints", stop)
 
 
-def test_sessions_of_another_size_stop_before_scoring(tmp_path, no_dask):
+def test_sessions_of_another_size_stop_before_scoring(tmp_path, no_computing):
     """Every session is 64 x 64 and the PCA was trained on 80 x 80 frames."""
     paths = make_sessions(tmp_path / "input", {"uuid-a": (64, 64), "uuid-b": (64, 64)})
     pca_file = make_pca(tmp_path / "_pca", 80 * 80)
@@ -109,7 +109,7 @@ def test_sessions_of_different_sizes_say_to_extract_again(tmp_path):
     assert "crop_size" not in str(e.value) and "crop_size" not in e.value.fix
 
 
-def test_only_the_mismatching_sessions_are_listed(tmp_path, no_dask, monkeypatch):
+def test_only_the_mismatching_sessions_are_listed(tmp_path, no_computing, monkeypatch):
     """With the across-sessions check out of the way, one odd session is the one named."""
     monkeypatch.setattr(wrappers, "check_frame_shapes", lambda *a, **k: None)
     paths = make_sessions(tmp_path / "input", {"uuid-ok": (80, 80), "uuid-odd": (90, 90)})
@@ -122,10 +122,10 @@ def test_only_the_mismatching_sessions_are_listed(tmp_path, no_dask, monkeypatch
     assert "uuid-ok" not in message
 
 
-def test_matching_sessions_go_on_to_scoring(tmp_path, no_dask):
+def test_matching_sessions_go_on_to_scoring(tmp_path, no_computing):
     make_sessions(tmp_path / "input", {"uuid-a": (80, 80), "uuid-b": (80, 80)})
     pca_file = make_pca(tmp_path / "_pca", 80 * 80)
-    with pytest.raises(ReachedDask):
+    with pytest.raises(ReachedComputing):
         wrappers.apply_pca_wrapper(str(tmp_path / "input"), config(pca_file),
                                    str(tmp_path / "_pca"), "pca_scores")
 
@@ -133,12 +133,11 @@ def test_matching_sessions_go_on_to_scoring(tmp_path, no_dask):
 def changepoints_config(pca_file, scores_file):
     """The changepoints' defaults, as the step passes them, with this PCA."""
     defaults = ChangepointsOptions().as_dict()
-    return {**defaults, "cluster_type": "local", "h5_path": "/frames", "pca_path": "/components",
-            "pca_file": pca_file, "pca_file_scores": scores_file,
-            "dask_cache_path": str(pca_file) + "_cache"}
+    return {**defaults, "h5_path": "/frames", "pca_path": "/components",
+            "pca_file": pca_file, "pca_file_scores": scores_file}
 
 
-def test_changepoints_do_not_read_the_components(tmp_path, no_dask):
+def test_changepoints_do_not_read_the_components(tmp_path, no_computing):
     """64 x 64 sessions and an 80 x 80 PCA: the changepoints come from random projections of the frames, never
     from the components, so the frame size is not checked against them."""
     make_sessions(tmp_path / "input", {"uuid-a": (64, 64), "uuid-b": (64, 64)})
@@ -148,7 +147,7 @@ def test_changepoints_do_not_read_the_components(tmp_path, no_dask):
         pass
     cfg = changepoints_config(pca_file, str(scores_file))
 
-    with pytest.raises(ReachedDask):
+    with pytest.raises(ReachedComputing):
         wrappers.compute_changepoints_wrapper(str(tmp_path / "input"), cfg, str(tmp_path / "_pca"), "changepoints")
 
 
@@ -170,7 +169,7 @@ def test_sessions_cut_at_different_scales_stop_before_training(tmp_path):
 
 
 @pytest.mark.parametrize("step", ["scores", "changepoints"])
-def test_scoring_and_changepoints_stop_on_a_session_recording_no_scale(tmp_path, no_dask, step):
+def test_scoring_and_changepoints_stop_on_a_session_recording_no_scale(tmp_path, no_computing, step):
     """An extraction by an earlier version records no scale: it can't be told to match, so it counts as one of
     its own."""
     paths = make_sessions(tmp_path / "input", {"uuid-new": (80, 80), "uuid-old": (80, 80)}, {"uuid-new": 2.0})

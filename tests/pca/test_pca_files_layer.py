@@ -24,7 +24,6 @@ import h5py
 import pytest
 
 import moseq2_pca
-import moseq2_pca.util as util
 from layers import listing, trap_project
 from pca_projects import SESSIONS, write_extraction
 
@@ -43,7 +42,7 @@ def call(step, extractions, *files, **kwargs):
 
 
 def one_core(step):
-    """Where ``step`` runs: this computer, one dask worker."""
+    """Where ``step`` runs: this computer, one core."""
     from moseq2_pca.options import ScoresComputing, TrainPCAComputing
 
     return (TrainPCAComputing if step == "train_pca" else ScoresComputing)(cores=1)
@@ -59,7 +58,6 @@ RECORDED = {"xerus": "2020-01-02T10:00:00.000000-05:00", "yak": "2020-01-03T10:0
 def trapped(tmp_path, monkeypatch):
     """The extractions of ``SESSIONS`` inside a trap project, the working folder the trap; (the trap, the files,
     in alphabetical order). Each was recorded at its ``RECORDED`` time."""
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     folder = tmp_path / "trap"
     files = []
     for key, where, uuid, _ in SESSIONS:

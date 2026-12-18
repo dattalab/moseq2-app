@@ -21,11 +21,6 @@ import importlib
 
 from moseq2_common.options import PROJECT_KEYS, setting_fields
 
-#: Settings left out of a generated file: ``dask_cache_path``'s default is the folder
-#: each PCA step writes to, decided when the step runs.
-_NOT_GENERATED = ("dask_cache_path",)
-
-
 #: Each section's options classes: the module and name that declare them, in the order the file lists them.
 _STAGES = {
     "extract": ("moseq2_extract.options", "EXTRACT_STAGE"),
@@ -77,7 +72,7 @@ def defaults(classes) -> dict:
     for cls in classes:
         settable = set(setting_fields(cls))
         for field in dataclasses.fields(cls):
-            if field.name not in settable or field.name in _NOT_GENERATED or field.name in PROJECT_KEYS:
+            if field.name not in settable or field.name in PROJECT_KEYS:
                 continue
             default = list(field.default) if isinstance(field.default, tuple) else field.default
             values.setdefault(field.name, default)

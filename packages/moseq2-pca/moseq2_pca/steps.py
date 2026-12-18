@@ -5,8 +5,9 @@ extractions to read as a list of ``.h5`` files, in the order to read them, the
 files they read and write, the step's options object and the cores it may use
 (``computing``, a ``moseq2_common.computing.ComputingOptions``; the step's default
 class when None), and read no project file. Each runs on the computer that calls
-it, its dask workers there too: in a project, a step set to run on a SLURM cluster
-is submitted as one job that calls it on the job's node (``moseq2_pca.project``).
+it, in the calling process, reading the extractions one at a time: in a project, a
+step set to run on a SLURM cluster is submitted as one job that calls it on the
+job's node (``moseq2_pca.project``).
 From a script, pass them directly, such as
 ``train_pca(["proc/results_00.h5"], "_pca/pca.h5", TrainPCAOptions(), computing=TrainPCAComputing(cores=4))``.
 The order matters: the changepoints draw one random projection per extraction in
@@ -18,10 +19,9 @@ and ``scores-and-changepoints`` call these on the files named.
 
 Each step hands its work function (the ``*_wrapper`` in
 ``moseq2_pca.helpers.wrappers``) the extractions and the options as a dict, with
-the dask cluster's settings (``moseq2_pca.options.dask_settings``) and the files
+the cores its math uses (``cores``, ``moseq2_pca.options.step_cores``) and the files
 it reads: ``components_file`` (the trained components) and, for changepoints,
-``scores_file`` (the PC scores they follow, among the record's inputs). Dask spills into the
-output's folder unless ``dask_cache_path`` says otherwise. Each step runs inside
+``scores_file`` (the PC scores they follow, among the record's inputs). Each step runs inside
 ``moseq2_common.report.reporting(reporter)``: what it is doing and its progress
 go to that reporter (the default reporter, on standard error, when None).
 
@@ -77,7 +77,7 @@ from moseq2_common.report import Reporter, reporting
 from moseq2_pca.helpers.data import TRAINED_SETTINGS
 from moseq2_pca.helpers.wrappers import apply_pca_wrapper, compute_changepoints_wrapper, train_pca_wrapper
 from moseq2_pca.options import (ApplyPCAOptions, ChangepointsOptions, ScoresComputing, TrainPCAComputing,
-                                TrainPCAOptions, dask_settings)
+                                TrainPCAOptions, step_cores)
 from moseq2_pca.util import check_frame_counts, find_extractions
 
 __all__ = ["CHANGEPOINTS_FIGURES", "COMPONENTS_ADVICE", "TRAINED_SETTINGS", "TRAIN_FIGURES", "ApplyPCAResult",
@@ -146,12 +146,9 @@ def check_extractions(step: str, extractions: Sequence[str], *files: tuple[str, 
     check_frame_counts(list(extractions))
 
 
-def _settings(opts, computing, output: Path) -> dict:
-    """What a wrapper runs with: ``opts``, the dask cluster ``computing`` gives, and Dask spilling into ``output``'s
-    folder when no ``dask_cache_path`` is set."""
-    settings = {**opts.as_dict(), **dask_settings(computing)}
-    settings['dask_cache_path'] = settings.get('dask_cache_path') or str(output.parent)
-    return settings
+def _settings(opts, computing) -> dict:
+    """What a wrapper runs with: ``opts`` and the cores ``computing`` gives its math (``step_cores``)."""
+    return {**opts.as_dict(), 'cores': step_cores(computing)}
 
 
 def _start(step, opts, extractions, *files):
@@ -219,7 +216,7 @@ def train_pca(extractions: Sequence[str], output_file: str, opts: TrainPCAOption
         if record is None:
             record = _start("train-pca", opts, extractions)
         h5s = [str(h5) for h5 in extractions]
-        settings = {**_settings(opts, _computing(computing, TrainPCAComputing), written), 'overwrite_pca_train': True}
+        settings = {**_settings(opts, _computing(computing, TrainPCAComputing)), 'overwrite_pca_train': True}
         components = _write(record, written, TRAIN_FIGURES, lambda folder, name: bool(
             train_pca_wrapper(h5s, settings, folder, name).get('pca_file')))
         return TrainPCAResult(components_file=components)
@@ -247,7 +244,7 @@ def apply_pca(extractions: Sequence[str], components_file: str, output_file: str
         if record is None:
             record = _start("apply-pca", opts, extractions, components_file)
         h5s = [str(h5) for h5 in extractions]
-        settings = {**_settings(opts, _computing(computing, ScoresComputing), written),
+        settings = {**_settings(opts, _computing(computing, ScoresComputing)),
                     'pca_file': str(components_file), 'overwrite_pca_apply': True}
         scores = _write(record, written, (), lambda folder, name: apply_pca_wrapper(h5s, settings, folder, name)[1])
         return ApplyPCAResult(scores_file=scores)
@@ -272,7 +269,7 @@ def compute_changepoints(extractions: Sequence[str], components_file: str, outpu
         if record is None:
             record = _start("compute-changepoints", opts, extractions, components_file, scores_file)
         h5s = [str(h5) for h5 in extractions]
-        settings = {**_settings(opts, _computing(computing, ScoresComputing), written),
+        settings = {**_settings(opts, _computing(computing, ScoresComputing)),
                     'pca_file': str(components_file), 'pca_file_scores': str(scores_file) if scores_file else None}
 
         def work(folder, name):

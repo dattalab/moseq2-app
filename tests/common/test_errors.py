@@ -28,7 +28,6 @@ EXPECTED = [
     ("moseq2_common.project", "OldProjectError", ()),
     ("moseq2_common.project", "OutdatedNotebookError", (ImportError,)),
     ("moseq2_common.options", "ConfigFileError", (ValueError,)),
-    ("moseq2_pca.util", "TrainingMemoryError", (RuntimeError,)),
     ("moseq2_common.errors", "StepStopped", ()),
     ("moseq2_common.errors", "StepRunning", ()),
 ]

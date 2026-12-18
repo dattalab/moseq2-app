@@ -21,7 +21,6 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from moseq2_app.cli import cli
 from moseq2_common.yaml import read_yaml, write_yaml
 
@@ -184,9 +183,6 @@ def test_both_front_ends_hand_the_wrapper_the_same_settings(tmp_path, monkeypatc
     assert widget.wait(60)["state"] == "finished", widget.problem
 
     command_line, notebook = received
-    # each spills into its own project's _pca/
-    assert command_line.pop("dask_cache_path") == str(tmp_path / "cli" / "_pca")
-    assert notebook.pop("dask_cache_path") == str(tmp_path / "notebook" / "_pca")
     assert command_line == notebook
 
 
@@ -206,40 +202,19 @@ def extracted(tmp_path):
 
 
 def test_pca_steps_run_from_a_script_without_a_config_file(tmp_path, extracted, steps, options, monkeypatch):
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     out = tmp_path / "_pca"
-    cache = str(tmp_path / "cache")
     files = [str(extracted / f"session-{i}" / "results_00.h5") for i in range(2)]
     train_on, score_on = options.TrainPCAComputing(cores=1), options.ScoresComputing(cores=1)
 
-    trained = steps.train_pca(files, str(out / "pca.h5"), options.TrainPCAOptions(dask_cache_path=cache),
+    trained = steps.train_pca(files, str(out / "pca.h5"), options.TrainPCAOptions(),
                               computing=train_on)
     scores = steps.apply_pca(files, str(out / "pca.h5"), str(out / "pca_scores.h5"),
-                             options.ApplyPCAOptions(dask_cache_path=cache), computing=score_on)
+                             options.ApplyPCAOptions(), computing=score_on)
     changepoints = steps.compute_changepoints(files, str(out / "pca.h5"), str(out / "changepoints.h5"),
-                                              options.ChangepointsOptions(dask_cache_path=cache),
+                                              options.ChangepointsOptions(),
                                               scores_file=str(out / "pca_scores.h5"), computing=score_on)
 
     assert trained.components_file.is_file()
     assert scores.scores_file.is_file()
     assert changepoints.changepoints_file.is_file()
     assert list(tmp_path.rglob("config.yaml")) == []
-
-
-def test_the_dask_cache_defaults_to_the_projects_pca_folder(tmp_path, monkeypatch, steps):
-    """Run from a script in another folder, Dask spills into the project's ``_pca/``, decided when the step runs;
-    it used to spill into ``_pca/`` in the folder moseq2-pca was imported in."""
-    from moseq2_common.project import Project
-    from moseq2_pca.project import train_pca
-
-    received = []
-    monkeypatch.setattr(steps, "train_pca_wrapper",
-                        lambda input_dir, config_data, *_: received.append(dict(config_data)) or config_data)
-    project = _project(tmp_path / "project")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-
-    train_pca(Project.at(project))
-
-    assert received[0]["dask_cache_path"] == str(project / "_pca")

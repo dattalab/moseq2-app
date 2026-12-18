@@ -9,14 +9,11 @@ button runs ``moseq2_pca.project.train_pca``, which ``moseq2 train-pca`` runs
 too, and learns a basis in which a pose is a couple of dozen numbers instead;
 everything downstream is expressed in it.
 
-The decomposition is computed with ``svd_compressed``, which works by
-projecting onto a random subspace. That draw comes from dask's own generator
-and is not reachable by seeding numpy, so the components differ run to run.
-The tests therefore pin what the decomposition must satisfy rather than what
-it produced: the shapes, that the basis is orthonormal, that the variance
-ratios are sorted and sum to at most one, and that the mean is the mean of
-the frames it was trained on, which is the one part of the result that does
-not depend on the random projection.
+The decomposition is exact PCA, from the frames' covariance added up one
+recording at a time. The tests pin what the decomposition must satisfy: the
+shapes, that the basis is orthonormal, that the variance ratios are sorted and
+sum to at most one, and that the mean is the mean of the frames it was trained
+on.
 
 The figures are written as both png and pdf, each with the run's record beside
 it.
@@ -38,8 +35,7 @@ PIXELS = 6400
 #: How many components ``rank`` asks for by default.
 RANK = 25
 
-#: What the step writes, beyond the figures. A ``train.log`` appears beside
-#: them on some runs and is empty when it does, so it is not one of these.
+#: What the step writes, beyond the figures.
 ARTEFACTS = ("pca.h5",)
 
 #: Every figure, in both formats.
@@ -131,12 +127,7 @@ def test_ten_components_carry_most_of_the_pose(pca):
 
 
 def test_the_mean_pose_is_the_mean_of_the_frames(pca):
-    """6. The one part of the result the random projection does not touch.
-
-    ``svd_compressed`` randomises the subspace it projects onto, so the
-    components move between runs. The mean it subtracts first does not, which
-    makes it the only value here worth comparing against anything.
-    """
+    """6. The average shape the components are taken around: a mouse near the middle of its crop."""
     mean = decomposition(pca)["mean"]
 
     assert np.isfinite(mean).all()

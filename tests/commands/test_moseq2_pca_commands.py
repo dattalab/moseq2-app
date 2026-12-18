@@ -2,7 +2,7 @@
 
 Each step's ``computing`` block in ``config.yaml`` says where it runs, so Train
 PCA can run on a cluster while Scores and changepoints runs on this computer. On
-this computer the block's cores are dask's workers; on a cluster the step is one
+this computer the block's cores are the math library's threads; on a cluster the step is one
 job, which the command submits and says how to follow, ``--wait`` follows to its
 end and ``--stop`` cancels. A step that would replace an output asks on a
 terminal, and without one stops saying how to answer (W21). ``moseq2
@@ -23,7 +23,6 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from layers import trap_project
 from pca_projects import SESSIONS, extraction_files, pca_project, set_computing, write_extraction
 from slurm_fakes import fake_slurm  # noqa: F401 -- the fixture
@@ -44,24 +43,23 @@ def _run(args, cwd, **kwargs):
         os.chdir(before)
 
 
-@pytest.fixture(autouse=True)
-def _small_machine(monkeypatch):
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-
-
 @pytest.fixture
-def dask_calls(monkeypatch):
-    """Every call to ``initialize_dask`` in this process, by its keyword arguments."""
+def computations(monkeypatch):
+    """Every PCA computation run in this process: (its name, the cores it was given)."""
     from moseq2_pca.helpers import wrappers
 
     calls = []
-    real = wrappers.initialize_dask
 
-    def initialize_dask(**kwargs):
-        calls.append(kwargs)
-        return real(**kwargs)
+    def recorded(name):
+        real = getattr(wrappers, name)
 
-    monkeypatch.setattr(wrappers, "initialize_dask", initialize_dask)
+        def run(*args, **kwargs):
+            calls.append((name, kwargs.get("cores")))
+            return real(*args, **kwargs)
+        return run
+
+    for name in ("train_components", "compute_scores", "find_changepoints"):
+        monkeypatch.setattr(wrappers, name, recorded(name))
     return calls
 
 
@@ -70,43 +68,41 @@ SUBMITTED = ("Submitted Train PCA as job 1001. Run `moseq2 show-status` to see w
              "`moseq2 train-pca --wait` to follow it, or `moseq2 train-pca --stop` to cancel it.")
 
 
-def test_train_pca_and_scores_run_in_different_places(tmp_path, dask_calls, fake_slurm):
-    """Train PCA set to the cluster is submitted as one job, and starts no dask here; Scores and changepoints, on
-    this computer, runs here with its one core as dask's one worker."""
+def test_train_pca_and_scores_run_in_different_places(tmp_path, computations, fake_slurm):
+    """Train PCA set to the cluster is submitted as one job, and computes nothing here; Scores and changepoints, on
+    this computer, runs here on its one core."""
     project = pca_project(tmp_path / "project")
     assert _run(["train-pca"], project.folder).exit_code == 0
     set_computing(project, "train-pca", cluster_type="slurm", partition="debug-x")
     fake_slurm.hold()
-    dask_calls.clear()
+    computations.clear()
 
     trained = _run(["train-pca", "--overwrite-pca-train", "true"], project.folder)
 
     assert trained.exit_code == 0, trained.output
     assert SUBMITTED in " ".join(trained.stderr.split())
-    assert dask_calls == []
+    assert computations == []
     sbatch, = fake_slurm.calls("sbatch")
     assert [sbatch[sbatch.index(flag) + 1] for flag in ("-c", "-p", "-t")] == ["8", "debug-x", "6:00:00"]
-    assert "--mem=64GB" in sbatch
+    assert "--mem=8GB" in sbatch
 
     scored = _run(["scores-and-changepoints", "--even-if-out-of-date"], project.folder)
 
     assert scored.exit_code == 0, scored.output
-    assert [call["cluster_type"] for call in dask_calls] == ["local", "local"]
-    assert [call["nworkers"] for call in dask_calls] == [1, 1]
+    assert computations == [("compute_scores", 1), ("find_changepoints", 1)]
     for name in ("pca_scores.h5", "changepoints.h5"):
         assert (Path(project.folder) / "_pca" / name).is_file()
     assert read_yaml(str(Path(project.folder) / "moseq2-project.yaml"))["pca"] == {
         "components": "_pca/pca.h5", "scores": "_pca/pca_scores.h5", "changepoints": "_pca/changepoints.h5"}
 
 
-def test_dask_runs_on_the_computer_the_step_runs_on():
-    """A dask cluster on this computer, or on a cluster job's node: one worker per core it may use, one thread
-    each; a cluster job's own cores when the block names none."""
-    from moseq2_pca.options import ScoresComputing, TrainPCAComputing, dask_settings
+def test_a_step_computes_on_the_cores_its_block_gives():
+    """The math uses the block's cores, or every core this process may use (a cluster job's own) when it names
+    none."""
+    from moseq2_pca.options import ScoresComputing, TrainPCAComputing, step_cores
 
-    assert dask_settings(TrainPCAComputing(cores=3)) == {"cluster_type": "local", "nworkers": 3, "cores": 1}
-    assert dask_settings(ScoresComputing(cluster_type="slurm", partition="long", memory="8GB")) == {
-        "cluster_type": "local", "nworkers": available_cores(), "cores": 1}
+    assert step_cores(TrainPCAComputing(cores=3)) == 3
+    assert step_cores(ScoresComputing(cluster_type="slurm", partition="long", memory="8GB")) == available_cores()
 
 
 def test_wait_follows_the_job_to_its_end(tmp_path, fake_slurm):

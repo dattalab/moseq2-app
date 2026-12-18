@@ -22,7 +22,6 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-import moseq2_pca.util as util
 from pca_projects import SESSIONS, pca_project
 
 from moseq2_common.changepoints import read_changepoints
@@ -33,19 +32,12 @@ from moseq2_pca import project as pca
 FRAMES, RATE, SIDE = 200, 30.0, 80
 
 
-@pytest.fixture(autouse=True)
-def _small_machine(monkeypatch):
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-
-
 @pytest.fixture(scope="module")
 def computed(tmp_path_factory):
     """A project whose PCA was trained and whose scores and changepoints were computed, here."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-        project = pca_project(tmp_path_factory.mktemp("exports") / "project")
-        pca.train_pca(project)
-        pca.scores_and_changepoints(project)
+    project = pca_project(tmp_path_factory.mktemp("exports") / "project")
+    pca.train_pca(project)
+    pca.scores_and_changepoints(project)
     return project
 
 

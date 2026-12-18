@@ -18,23 +18,21 @@ step runs is a block of its own under ``config.yaml``'s ``computing`` section
 ``computing.scores-and-changepoints`` for Scores and changepoints, which runs
 both the scores and the changepoints. On a SLURM cluster each step is one job,
 asking for ``PCA_JOB_CPUS`` cores, the block's memory and its time, which runs
-the whole step on the job's node (``moseq2_pca.project``). ``dask_settings``
-turns a block into the settings dask starts its cluster with: always a cluster
-on the computer the step runs on, this one or the job's node.
+the whole step on the job's node (``moseq2_pca.project``). ``step_cores`` turns
+a block into the cores the step's math uses, on the computer the step runs on,
+this one or the job's node.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-import click
 
 from moseq2_common.computing import ComputingOptions, available_cores
 from moseq2_common.options import Control, Options, option
 
 __all__ = ["COMPUTING", "PCA_JOB_CPUS", "PCA_STAGE", "ApplyPCAOptions", "ChangepointsOptions", "ClipScoresOptions",
-           "DaskOptions", "PCAInputOptions", "ScoresComputing", "TrainPCAComputing", "TrainPCAOptions",
-           "dask_settings"]
+           "PCAInputOptions", "ScoresComputing", "TrainPCAComputing", "TrainPCAOptions", "step_cores"]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,23 +47,8 @@ class PCAInputOptions(Options):
                           help="Where the frames are inside each extraction's .h5 file.")
 
 
-_DASK_CACHE_HELP = ("The folder dask moves data to when its workers run out of memory (by default, the folder the "
-                    "step writes to: _pca in the project folder).")
-
-
 @dataclass(frozen=True, kw_only=True)
-class DaskOptions(Options):
-    """How the dask cluster a PCA step runs on is run, on the computer it runs on (``COMPUTING`` says which)."""
-
-    SECTION = "pca"
-
-    dask_cache_path: str | None = option(None, '--dask-cache-path', '-d', type=click.Path(), help=_DASK_CACHE_HELP)
-    dask_port: str = option('8787', '--dask-port', type=str,
-                            help="The port of dask's dashboard, a web page that shows the work as it runs.")
-
-
-@dataclass(frozen=True, kw_only=True)
-class TrainPCAOptions(PCAInputOptions, DaskOptions):
+class TrainPCAOptions(PCAInputOptions):
     """Train PCA: learn the components."""
 
     use_fft: bool = option(False, '--use-fft', type=bool, is_flag=True,
@@ -82,15 +65,12 @@ class TrainPCAOptions(PCAInputOptions, DaskOptions):
                        control=Control("number", "Components to compute", minimum=5, maximum=100,
                                        help="How many ways of changing shape PCA finds. Later steps use the first "
                                             "few."))
-    local_processes: bool = option(False, '--local-processes', type=bool,
-                                   help="On this computer, run each dask worker as a process of its own rather than "
-                                        "as a thread.")
     overwrite_pca_train: bool = option(False, '--overwrite-pca-train', type=bool, setting=False,
                                        help="Replace components trained before without asking, for this run.")
 
 
 @dataclass(frozen=True, kw_only=True)
-class ApplyPCAOptions(PCAInputOptions, DaskOptions):
+class ApplyPCAOptions(PCAInputOptions):
     """The PC scores: each frame described by the components."""
 
     pca_path: str = option('/components', '--pca-path', type=str,
@@ -102,7 +82,7 @@ class ApplyPCAOptions(PCAInputOptions, DaskOptions):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ChangepointsOptions(PCAInputOptions, DaskOptions):
+class ChangepointsOptions(PCAInputOptions):
     """The changepoints: the moments the animal switches from one movement to the next."""
 
     pca_path: str = option('/components', '--pca-path', type=str,
@@ -126,8 +106,6 @@ class ChangepointsOptions(PCAInputOptions, DaskOptions):
                                           unit="frames",
                                           help="Smooths the description over this many frames before looking for "
                                                "changes."))
-    # -d is --dims here, as click resolved 1.5.0's two uses of it, so --dask-cache-path has no short flag
-    dask_cache_path: str | None = option(None, '--dask-cache-path', type=click.Path(), help=_DASK_CACHE_HELP)
     dims: int = option(300, '-d', '--dims', type=int,
                        help="How many random projections of each frame the change finder looks at.",
                        control=Control("number", "Detail used", minimum=10, maximum=600,
@@ -145,8 +123,7 @@ class ClipScoresOptions(Options):
                             help="Clip the frames from the end of each recording's scores instead of its start.")
 
 
-#: The CPU cores a PCA step's cluster job asks for; dask runs one worker per core on the job's node, less one for
-#: the step itself (``moseq2_pca.util.local_workers``).
+#: The CPU cores a PCA step's cluster job asks for; the step's math uses all of them (``step_cores``).
 PCA_JOB_CPUS = 8
 
 _PCA_WALL_TIME_HELP = ("How long the cluster job may run before the cluster stops it, as hours:minutes:seconds "
@@ -163,8 +140,8 @@ def _pca_wall_time():
 def _memory(default: str):
     return option(
         default, "--memory", type=str,
-        help=f"How much memory the cluster job asks for, such as {default}. Dask's workers on the job's node share "
-             "80% of it.",
+        help=f"How much memory the cluster job asks for, such as {default}. The step reads one recording at a time, "
+             "so it needs about the same whatever the project's size.",
         control=Control("number", "Memory per job", minimum=2, maximum=512, unit="GB", shown_as="gigabytes",
                         help="How much memory the cluster job asks for.", show_if=("cluster_type", "slurm")))
 
@@ -175,7 +152,7 @@ class TrainPCAComputing(ComputingOptions):
 
     STEP = "train-pca"
 
-    memory: str = _memory("64GB")
+    memory: str = _memory("8GB")
     wall_time: str = _pca_wall_time()
 
 
@@ -185,7 +162,7 @@ class ScoresComputing(ComputingOptions):
 
     STEP = "scores-and-changepoints"
 
-    memory: str = _memory("32GB")
+    memory: str = _memory("8GB")
     wall_time: str = _pca_wall_time()
 
 
@@ -196,9 +173,7 @@ PCA_STAGE = (TrainPCAOptions, ApplyPCAOptions, ChangepointsOptions)
 COMPUTING = (TrainPCAComputing, ScoresComputing)
 
 
-def dask_settings(computing: ComputingOptions) -> dict:
-    """The settings dask starts a step's cluster with: a cluster on the computer the step runs on, of one
-    single-threaded worker per core the step may use (``cores``; every core this process may use when it is None,
-    which in a cluster job are the job's). A step set to run on a SLURM cluster runs here only as its job, on the
-    job's node, so ``cluster_type`` never places dask elsewhere."""
-    return {"cluster_type": "local", "nworkers": computing.cores or available_cores(), "cores": 1}
+def step_cores(computing: ComputingOptions) -> int:
+    """The cores a PCA step's math uses (the math library's threads): the block's ``cores``, or every core this
+    process may use when it is None, which in a cluster job are the job's."""
+    return computing.cores or available_cores()

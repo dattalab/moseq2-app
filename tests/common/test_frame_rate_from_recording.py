@@ -24,7 +24,6 @@ import h5py
 import numpy as np
 import pytest
 from click.testing import CliRunner
-from dask.distributed import Client
 
 from moseq2_common.records import read_record
 from moseq2_common.yaml import write_yaml
@@ -105,12 +104,6 @@ def test_extraction_records_the_recordings_own_frame_rate(recording_at_15_fps):
 
 
 @pytest.fixture
-def client():
-    with Client(processes=False, n_workers=1, threads_per_worker=1, dashboard_address=None) as c:
-        yield c
-
-
-@pytest.fixture
 def session_at_15_fps(tmp_path):
     """A synthetic 15 fps extraction whose camera dropped frame 20."""
     timestamps = np.delete(np.arange(N) / RATE, 20)
@@ -125,16 +118,16 @@ def session_at_15_fps(tmp_path):
     return str(h5), str(h5)
 
 
-def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_at_15_fps, client):
+def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_at_15_fps):
     """The dropped frame gets its empty row, and changepoints are timed at 15 fps, not 30."""
-    from moseq2_pca.pca.util import apply_pca_dask, get_changepoints_dask
+    from moseq2_pca.pca.util import compute_scores, find_changepoints
 
     h5, yml = session_at_15_fps
     scores_file = str(tmp_path / "pca_scores")
-    apply_pca_dask(
+    compute_scores(
         np.ones((2, 16)), [h5], [yml], use_fft=False,
         save_file=scores_file, chunk_size=64,
-        client=client, h5_path="/frames",
+        h5_path="/frames",
     )
     with h5py.File(scores_file + ".h5", "r") as f:
         idx = f["scores_idx/s"][()]
@@ -142,9 +135,9 @@ def test_pca_places_dropped_frames_at_the_recordings_own_rate(tmp_path, session_
     np.testing.assert_array_equal(np.flatnonzero(np.isnan(idx)), [20])
 
     cps_file = str(tmp_path / "changepoints")
-    get_changepoints_dask(
+    find_changepoints(
         {"k": 6, "sigma": 3.5, "peak_height": 0.5, "peak_neighbors": 1, "rps": 50}, [h5], [yml],
-        save_file=cps_file, chunk_size=64, client=client,
+        save_file=cps_file, chunk_size=64,
     )
     with h5py.File(cps_file + ".h5", "r") as f:
         assert f["metadata/fps"][()] == RATE

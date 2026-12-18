@@ -7,12 +7,12 @@ record of an extraction run with the settings the project resolves for it now
 (``record_extraction``), so Extract reads up to date, and a
 ``moseq2-project.yaml`` listing them. Each extraction holds 200 frames of
 80 x 80 pixels with timestamps at 30 frames per second: a few poses, each held
-for a third to half a second before the next, with a little noise, so dask has
+for a third to half a second before the next, with a little noise, so PCA has
 something to train on and changepoints are found where the pose switches; and
 the scalars and arena mask an extraction holds (``write_scalars``), which the
 syllables' results a fit computes read. Both
-PCA steps' ``computing`` blocks are given one core, so a local run starts one
-dask worker.
+PCA steps' ``computing`` blocks are given one core, so a local run computes on
+one thread.
 """
 
 from __future__ import annotations

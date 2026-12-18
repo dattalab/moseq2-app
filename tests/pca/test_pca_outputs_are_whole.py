@@ -14,7 +14,6 @@ import h5py
 import numpy as np
 import pytest
 
-import moseq2_pca.util as util
 from pca_projects import record_extractions
 
 from moseq2_common.project import Project
@@ -27,12 +26,10 @@ SESSIONS = (("cohort/xerus/depth.avi", "cohort_xerus", "uuid-x"), ("cohort/yak/d
 def project(tmp_path, monkeypatch):
     from moseq2_extract.project import generate_config
 
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     root = tmp_path / "project"
     root.mkdir()
     generate_config(str(root / "config.yaml"), overwrite=True)
     config = read_yaml(str(root / "config.yaml"))
-    config["pca"]["dask_cache_path"] = str(tmp_path / "cache")
     for step in ("train-pca", "scores-and-changepoints"):
         config["computing"][step]["cores"] = 1
     write_yaml(config, str(root / "config.yaml"))
@@ -104,8 +101,6 @@ def test_a_completed_pca_output_carries_its_record(project):
     figures = sorted(p.name for p in (project / "_pca").glob("pca_*.p*"))
     assert figures == ["pca_components.pdf", "pca_components.png", "pca_scree.pdf", "pca_scree.png"]
     assert leftovers(project) == []
-    # the folder dask spilled into goes once its clusters have closed
-    assert not (project / "_pca" / "dask-scratch-space").exists()
 
 
 def test_declining_to_overwrite_keeps_the_existing_scores(project):
@@ -125,15 +120,15 @@ def test_declining_to_overwrite_keeps_the_existing_scores(project):
 
 
 def test_a_failure_while_training_reaches_the_person(project, monkeypatch):
-    """An error inside Dask stops ``train-pca`` with that error, as it stops ``apply-pca``, and nothing is
-    written. The wrapper used to log it and then raise ``AttributeError`` from its own message line."""
+    """An error inside the training computation stops ``train-pca`` with that error, as it stops ``apply-pca``,
+    and nothing is written."""
     import moseq2_pca.helpers.wrappers as wrappers
 
-    def failed(**kwargs):
-        raise RuntimeError("a worker ran out of memory")
+    def failed(*args, **kwargs):
+        raise RuntimeError("the computation failed")
 
-    monkeypatch.setattr(wrappers, "train_pca_dask", failed)
-    with pytest.raises(RuntimeError, match="a worker ran out of memory"):
+    monkeypatch.setattr(wrappers, "train_components", failed)
+    with pytest.raises(RuntimeError, match="the computation failed"):
         run(project, "train")
     assert not (project / "_pca" / "pca.h5").exists()
     assert leftovers(project) == []

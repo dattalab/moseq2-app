@@ -77,7 +77,6 @@ def projects(tmp_path_factory, raw_sessions):
         generate_config(str(root / "config.yaml"), overwrite=True)
         config = read_yaml(str(root / "config.yaml"))
         config["extract"]["num_frames"] = 120
-        config["pca"].update({"dask_cache_path": str(root / "dask_cache")})
         for step in ("train-pca", "scores-and-changepoints"):
             config["computing"][step]["cores"] = 1
         config["model"].update({"num_iter": 5, "npcs": 5, "kappa": 100, "robust": False})
@@ -88,17 +87,11 @@ def projects(tmp_path_factory, raw_sessions):
 
 @pytest.fixture(autouse=True)
 def seeded(monkeypatch):
-    """The same random draws on both sides: uuids in extraction order, the SVD's and numpy's global seed."""
-    import dask.array.linalg as linalg
-
+    """The same random draws on both sides: uuids in extraction order and numpy's global seed."""
     import moseq2_extract.project as extract_project
-    import moseq2_pca.util as pca_util
 
     counter = iter(range(10 ** 6))
     monkeypatch.setattr(extract_project, "uuid4", lambda: uuid_module.UUID(int=next(counter)))
-    svd = linalg.svd_compressed
-    monkeypatch.setattr(linalg, "svd_compressed", lambda *a, **k: svd(*a, **{**k, "seed": 0}))
-    monkeypatch.setattr(pca_util, "get_env_cpu_and_mem", lambda: (2e9, 2))
 
     def reseed():
         np.random.seed(0)

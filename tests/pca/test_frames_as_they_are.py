@@ -9,8 +9,8 @@ height range used to change, so a step that still cleaned would see other
 numbers.
 
 Each step runs through the file layer (``moseq2_pca.steps``) on two synthetic
-extractions, on one dask worker in this process. Training is checked on the
-matrix the SVD is given and on the mean it saves; the scores against each
+extractions, on one core. Training is checked on the rows of pixels its
+covariance is added up from and on the mean it saves; the scores against each
 frame projected on the saved components by hand; the changepoints on the
 frames their random projections are drawn from.
 
@@ -25,7 +25,6 @@ import numpy as np
 import pytest
 
 import moseq2_pca.pca.util as pca_util
-import moseq2_pca.util as util
 from pca_projects import SESSIONS, write_extraction
 
 from moseq2_common.yaml import dump_block_yaml
@@ -34,17 +33,6 @@ from moseq2_pca.options import (ApplyPCAOptions, ChangepointsOptions, ScoresComp
                                 TrainPCAOptions)
 
 FRAMES = 60
-
-#: The frames each ``get_rps`` call was given, in the order they ran (``rps_recording``).
-GIVEN_TO_RPS: list[np.ndarray] = []
-
-
-def rps_recording(frames, *args, **kwargs):
-    """``get_rps``, recording the frames it is given. At module level, so dask can send it to its worker by name;
-    the worker is a thread of this process, so it records into this module's ``GIVEN_TO_RPS``."""
-    GIVEN_TO_RPS.append(np.array(frames, copy=True))
-    return util.get_rps(frames, *args, **kwargs)
-
 
 def raw_frames(uuid: str) -> np.ndarray:
     """Frames no cleaning would leave alone: heights anywhere from 0 to 255 mm (below the old 10 mm floor and above
@@ -60,7 +48,6 @@ def raw_frames(uuid: str) -> np.ndarray:
 @pytest.fixture
 def extractions(tmp_path, monkeypatch):
     """Two extractions holding ``raw_frames``; (their files, their frames)."""
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
     files, frames = [], []
     for _, where, uuid, start in SESSIONS[:2]:
         path = write_extraction(tmp_path / "aggregate_results" / where / "results.h5", uuid, where, start,
@@ -78,26 +65,33 @@ def as_matrix(frames: np.ndarray) -> np.ndarray:
     return frames.reshape(len(frames), -1).astype("float32")
 
 
+def rows_given(monkeypatch) -> list[np.ndarray]:
+    """The rows of pixels every chunk becomes before it is computed with (``_as_rows``), in the order read."""
+    given = []
+    as_rows = pca_util._as_rows
+
+    def recording(frames, use_fft=False):
+        rows = as_rows(frames, use_fft)
+        given.append(rows.copy())
+        return rows
+
+    monkeypatch.setattr(pca_util, "_as_rows", recording)
+    return given
+
+
 def train(files, output):
     return steps.train_pca(files, str(output), TrainPCAOptions(rank=5), computing=TrainPCAComputing(cores=1))
 
 
 def test_training_reads_the_frames_as_they_are(extractions, tmp_path, monkeypatch):
-    """The SVD is given every frame exactly as extraction saved it, as float32, and the average shape the PCA saves
+    """Training is given every frame exactly as extraction saved it, as float32, and the average shape the PCA saves
     is the plain mean of those frames."""
     files, frames = extractions
-    given = []
-    compute_svd = pca_util.compute_svd
-
-    def recording(dask_array, mean, rank, client):
-        given.append(dask_array.compute())
-        return compute_svd(dask_array, mean, rank, client)
-
-    monkeypatch.setattr(pca_util, "compute_svd", recording)
+    given = rows_given(monkeypatch)
 
     components = train(files, tmp_path / "out" / "pca.h5").components_file
 
-    (matrix,) = given
+    matrix = np.concatenate(given)
     expected = np.concatenate([as_matrix(f) for f in frames])
     assert matrix.dtype == np.float32
     np.testing.assert_array_equal(matrix, expected)
@@ -124,17 +118,16 @@ def test_changepoints_read_the_frames_as_they_are(extractions, tmp_path, monkeyp
     """The random projections the changepoints come from are drawn from each recording's frames as they are."""
     files, frames = extractions
     components = train(files, tmp_path / "out" / "pca.h5").components_file
-    monkeypatch.setattr(pca_util, "get_rps", rps_recording)
-    GIVEN_TO_RPS.clear()
+    given = rows_given(monkeypatch)
 
     steps.compute_changepoints(files, str(components), str(tmp_path / "out" / "changepoints.h5"),
                                ChangepointsOptions(), computing=ScoresComputing(cores=1))
 
-    assert len(GIVEN_TO_RPS) == len(frames)
-    expected = [as_matrix(raw) for raw in frames]
-    for given in GIVEN_TO_RPS:
-        assert given.dtype == np.float32
-        assert any(given.shape == e.shape and np.array_equal(given, e) for e in expected)
+    # one chunk per recording, in order
+    assert len(given) == len(frames)
+    for rows, raw in zip(given, frames):
+        assert rows.dtype == np.float32
+        np.testing.assert_array_equal(rows, as_matrix(raw))
 
 
 def test_components_trained_on_cleaned_frames_are_refused_before_any_scores(extractions, tmp_path):

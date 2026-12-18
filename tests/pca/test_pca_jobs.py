@@ -4,7 +4,7 @@ With a step's ``computing`` block set to ``slurm``, ``moseq2_pca.project``
 saves the settings typed, checks what it would check before a run here, writes
 the job's settings file (``_pca/<step>-job.yaml``) and submits one job running
 ``moseq2 run-job`` on it, sized by the block's memory, partition and time and
-``PCA_JOB_CPUS`` cores. Nothing runs dask here. The submission record
+``PCA_JOB_CPUS`` cores. Nothing is computed here. The submission record
 (``_pca/<step>-submitted.yaml``), the job's progress file and SLURM's answer say
 where the job stands (``pca_run``), which the status line, ``follow`` and a
 second start read; ``stop`` cancels it. In the job, the step runs on the job's
@@ -21,7 +21,6 @@ from pathlib import Path
 
 import pytest
 
-import moseq2_pca.util as util
 from pca_projects import SESSIONS, pca_project, set_computing
 from reporting import CollectingReporter
 from slurm_fakes import fake_slurm, job_file_of  # noqa: F401 -- the fixture
@@ -38,20 +37,17 @@ from moseq2_pca.options import TrainPCAComputing
 from moseq2_pca.pca.util import CHANGEPOINTS_BAR, SCORES_BAR
 
 
-@pytest.fixture(autouse=True)
-def _small_machine(monkeypatch):
-    monkeypatch.setattr(util, "get_env_cpu_and_mem", lambda: (2e9, 2))
-
 
 @pytest.fixture
-def no_dask_here(monkeypatch):
-    """Fail any start of dask in this process: a step submitted to the cluster computes nothing here."""
+def nothing_computed_here(monkeypatch):
+    """Fail any PCA computation in this process: a step submitted to the cluster computes nothing here."""
     from moseq2_pca.helpers import wrappers
 
-    def initialize_dask(**kwargs):
-        raise AssertionError(f"dask started here: {kwargs}")
+    def computed(*args, **kwargs):
+        raise AssertionError("a PCA computation ran here")
 
-    monkeypatch.setattr(wrappers, "initialize_dask", initialize_dask)
+    for name in ("train_components", "compute_scores", "find_changepoints"):
+        monkeypatch.setattr(wrappers, name, computed)
 
 
 def _on_cluster(tmp_path, step="train-pca", **computing):
@@ -71,7 +67,7 @@ def _progress(project, step, job_id, done):
          "command_line_fix": None, "help_page": None, "job": job_id}))
 
 
-def test_train_pca_on_a_cluster_is_one_job_holding_its_settings(tmp_path, fake_slurm, no_dask_here):
+def test_train_pca_on_a_cluster_is_one_job_holding_its_settings(tmp_path, fake_slurm, nothing_computed_here):
     project = _on_cluster(tmp_path)
     fake_slurm.hold()
 
@@ -82,7 +78,7 @@ def test_train_pca_on_a_cluster_is_one_job_holding_its_settings(tmp_path, fake_s
     default = TrainPCAComputing()
     assert args[args.index("-J") + 1] == "moseq2-train-pca"
     assert args[args.index("-c") + 1] == "8"
-    assert f"--mem={default.memory}" in args and default.memory == "64GB"
+    assert f"--mem={default.memory}" in args and default.memory == "8GB"
     assert args[args.index("-p") + 1] == default.partition
     assert args[args.index("-t") + 1] == "6:00:00"
     assert args[args.index("-o") + 1] == str(pca.job_path(project, "train-pca", pca.JOB_LOG))
@@ -90,7 +86,7 @@ def test_train_pca_on_a_cluster_is_one_job_holding_its_settings(tmp_path, fake_s
     record = read_yaml(str(pca.job_path(project, "train-pca", pca.SUBMITTED_FILE)))
     job_file = Path(job_file_of(record["sbatch"]))
     assert job_file == pca.job_path(project, "train-pca", pca.JOB_FILE)
-    assert (record["job_id"], record["memory"], record["wall_time"]) == ("1001", "64GB", "6:00:00")
+    assert (record["job_id"], record["memory"], record["wall_time"]) == ("1001", "8GB", "6:00:00")
     data = read_yaml(str(job_file))
     assert data["pca"]["rank"] == 20
     job = data["job"]
@@ -127,7 +123,7 @@ def test_the_scores_job_scores_with_the_projects_components(tmp_path, fake_slurm
 
     assert run.state == "done", fake_slurm.jobs()
     (args,) = fake_slurm.calls("sbatch")
-    assert "--mem=32GB" in args and args[args.index("-J") + 1] == "moseq2-scores-and-changepoints"
+    assert "--mem=8GB" in args and args[args.index("-J") + 1] == "moseq2-scores-and-changepoints"
     job = read_yaml(str(pca.job_path(project, "scores-and-changepoints", pca.JOB_FILE)))["job"]
     assert job["components"] == str(pca.components_path(project))
     assert pca.scores_path(project).is_file() and pca.changepoints_path(project).is_file()
