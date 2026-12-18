@@ -3,8 +3,9 @@
 ``open_recording`` reads what the recording says about itself (frame size, frame rate, length, an
 Azure Kinect's calibration) without decoding a frame. ``Recording.frames`` then reads frames in
 order, from any start frame, in one pass, and nothing past the last frame asked for;
-``Recording.sample`` reads frames spread across the whole recording for the background: the same
-frames whatever the container, when it counts its frames (``Recording.sample``). ``frames`` takes a
+``Recording.sample`` reads frames spread across the whole recording for the background: on a long
+``.avi``, the keyframe nearest before each of evenly spaced points, through one open file per reading
+thread (``Recording.sample``). ``frames`` takes a
 ``threading.Event`` that ends the pass when set: every loop that reads, decodes or passes over frames
 checks it, so a reader thread stops within a frame (or one 16 MB read of a ``.tar.gz``) of being asked,
 even while still on its way to the start frame.
@@ -460,15 +461,22 @@ class Recording:
             self._read_to_end(index)
         self._check_ended(index, stop)
 
-    def sample(self, n: int = 200) -> tuple[np.ndarray, np.ndarray]:
+    def sample(self, n: int = 200, *, threads: int = 1, advance=None) -> tuple[np.ndarray, np.ndarray]:
         """``(indices, frames)``: up to ``n`` frames spread evenly across the recording, as a ``(K, H, W)``
-        uint16 array, with each one's frame index.
+        uint16 array, with each one's frame index. ``advance``, when given, is called once for each frame read
+        (from the reading threads, one call at a time); ``threads`` is how many threads read a long video's
+        frames, each through one open file of its own.
 
-        A recording that counts its frames (a ``.dat``, a ``.tar.gz``, an ``.avi`` whose header counts them:
-        ``exact_count``) gives the frames at the same evenly spaced indices, ``min(n, count)`` of them from the
-        first frame to the last, each read exactly as ``frames`` reads it, so the same frames in another of
-        these containers sample the same. A video that is long against ``n`` reaches each one by seeking to
-        the keyframe before it and decoding forward; a shorter one is read in order.
+        A ``.dat``, a ``.tar.gz``, and a video the indices cover densely, give the frames at ``min(n, count)``
+        evenly spaced indices from the first frame to the last, each read exactly as ``frames`` reads it, so the
+        same frames in another of these containers sample the same.
+
+        An ``.avi`` whose header counts its frames (``exact_count``) and is long against ``n`` gives, for each
+        of the ``n`` evenly spaced indices, the keyframe at or before it, decoded from its own packet only: with
+        a keyframe every 12 frames, at most 11 frames (0.4 s at 30 frames a second) from the index. Where two
+        indices would give the same keyframe (a video whose keyframes are far apart), it gives the frames at
+        the evenly spaced indices themselves instead, each reached by seeking to the keyframe before it and
+        decoding forward.
 
         A video whose header does not count its frames (every ``.mkv``) would have to be read to its end to
         count them, so it seeks to evenly spaced times over its first 99% instead and keeps the first
@@ -478,19 +486,35 @@ class Recording:
         seeded reservoir when the length was unknown).
         """
         n = max(1, int(n))
+        step = _Stepper(advance)
         if self.exact_count:
             total = int(self.n_frames_hint)
             indices = np.unique(np.linspace(0, max(0, total - 1), min(n, total), dtype=np.int64))
-            return indices, self._read_indices(indices)
-        indices, frames = self._seek_samples(n)
+            if self._sparse(indices):
+                found = self._keyframe_samples(indices, threads, step)
+                if found is not None:
+                    return found
+                step.reset()
+                return indices, self._exact_samples(indices, threads, step)
+            return indices, self._read_indices(indices, step)
+        indices, frames = self._seek_samples(n, step)
         if len(frames) < min(_MIN_SEEK_SAMPLES, n):
+            step.reset()
             indices, frames = self._stream_samples(n)
+            step(len(frames))
         return np.asarray(indices, dtype=np.int64), np.stack(frames)
 
-    def _read_indices(self, indices: np.ndarray) -> np.ndarray:
+    def _sparse(self, indices: np.ndarray) -> bool:
+        """Whether ``indices`` are read by seeking to each rather than in one pass (``_read_indices``)."""
+        stop = int(indices[-1]) + 1 if len(indices) else 0
+        return self.kind not in ("dat", "tar") and stop > _DENSE_SAMPLES * len(indices)
+
+    def _read_indices(self, indices: np.ndarray, step=None) -> np.ndarray:
         """The frames at ``indices`` (ascending), each as ``frames`` reads it: a ``.dat`` by its offset, a
         ``.tar.gz`` (which can only be read forwards) or a video the indices cover densely in one pass in
-        order, and a video sparsely by seeking to each (``frames(i, i + 1)``)."""
+        order, and a video sparsely by seeking to each (``_exact_samples``). ``step`` (a ``_Stepper``) is called
+        once for each frame kept."""
+        step = step or _Stepper(None)
         out = np.empty((len(indices), self.height, self.width), dtype=np.uint16)
         frame_bytes = self._frame_bytes()
         if self.kind == "dat":
@@ -498,20 +522,106 @@ class Recording:
                 for k, i in enumerate(indices):
                     f.seek(int(i) * frame_bytes)
                     out[k] = self._from_buffer(f.read(frame_bytes), 1)[0]
+                    step(1)
             return out
-        stop = int(indices[-1]) + 1 if len(indices) else 0
-        if self.kind == "tar" or stop <= _DENSE_SAMPLES * len(indices):
+        if not self._sparse(indices):
+            stop = int(indices[-1]) + 1 if len(indices) else 0
             wanted = {int(i): k for k, i in enumerate(indices)}
             for i, frame in self.frames(0, stop):
                 if i in wanted:
                     out[wanted[i]] = frame
+                    step(1)
             return out
-        for k, i in enumerate(indices):
-            for _, frame in self.frames(int(i), int(i) + 1, threads=1):
-                out[k] = frame
-        return out
+        return self._exact_samples(indices, 1, step)
 
-    def _seek_samples(self, n: int) -> tuple[list, list]:
+    def _pts_step(self, stream) -> tuple[int, float]:
+        """An ``.avi`` stream's first time and its frame duration, in its time base."""
+        return int(stream.start_time or 0), 1.0 / (float(stream.base_rate) * float(stream.time_base))
+
+    def _in_parts(self, indices: np.ndarray, threads: int, read) -> list:
+        """``read(part)`` over ``indices`` split into up to ``threads`` runs in order, each on a thread of its own;
+        the parts' results in order."""
+        parts = [part for part in np.array_split(np.asarray(indices), max(1, min(int(threads), len(indices))))
+                 if len(part)]
+        if len(parts) == 1:
+            return [read(parts[0])]
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="moseq2-sample") as pool:
+            return list(pool.map(read, parts))
+
+    def _keyframe_samples(self, indices: np.ndarray, threads: int, step) -> tuple[np.ndarray, np.ndarray] | None:
+        """The keyframe at or before each of ``indices`` (``sample``), each decoded from its own packet; None when
+        two of them are the same keyframe, or a keyframe is missing."""
+
+        def read(part):
+            found = []
+            with _open(self.path) as container:
+                stream = container.streams[self.stream_index]
+                start, frame_step = self._pts_step(stream)
+                for i in part:
+                    try:
+                        container.seek(start + int(round(int(i) * frame_step)), stream=stream, backward=True,
+                                       any_frame=False)
+                    except (av.FFmpegError, OSError):
+                        return None
+                    got = None
+                    for packet in container.demux(stream):
+                        try:
+                            decoded = packet.decode()
+                        except av.FFmpegError:
+                            return None
+                        if decoded:
+                            got = decoded[0]
+                            break
+                    if got is None or got.pts is None:
+                        return None
+                    found.append((int(got.pts), int(round((int(got.pts) - start) / frame_step)),
+                                  np.array(_as_depth(got.to_ndarray()), dtype=np.uint16)))
+                    step(1)
+            return found
+
+        parts = self._in_parts(indices, threads, read)
+        if any(part is None for part in parts):
+            return None
+        found = [item for part in parts for item in part]
+        if len({pts for pts, _, _ in found}) < len(indices):
+            return None
+        return (np.asarray([index for _, index, _ in found], dtype=np.int64),
+                np.stack([frame for _, _, frame in found]))
+
+    def _exact_samples(self, indices: np.ndarray, threads: int, step) -> np.ndarray:
+        """The frames at ``indices``, each reached by seeking to the keyframe before it and decoding forward, as
+        ``frames(i, i + 1)`` reads it, through one open file per thread."""
+
+        def read(part):
+            out = []
+            with _open(self.path) as container:
+                stream = container.streams[self.stream_index]
+                stream.codec_context.thread_count = 1
+                start, frame_step = self._pts_step(stream)
+                for i in part:
+                    pts = start + int(round(int(i) * frame_step))
+                    container.seek(pts, stream=stream, backward=True, any_frame=False)
+                    got = None
+                    try:
+                        for frame in container.decode(stream):
+                            if frame.pts is not None and frame.pts < pts:
+                                continue
+                            got = frame
+                            break
+                    except av.FFmpegError as error:
+                        raise _incomplete(self.path, int(i), self._stated(), error) from error
+                    if got is None:
+                        raise _incomplete(self.path, int(i), self._stated())
+                    out.append(np.array(_as_depth(got.to_ndarray()), dtype=np.uint16))
+                    step(1)
+            return out
+
+        return np.stack([frame for part in self._in_parts(indices, threads, read) for frame in part])
+
+    def _seek_samples(self, n: int, step=None) -> tuple[list, list]:
+        step = step or _Stepper(None)
         frames, indices = [], []
         fps = self.fps if self.fps and self.fps > 0 else 30.0
         duration = self.duration_s
@@ -538,6 +648,7 @@ class Recording:
                 seen.add(pts)
                 indices.append(max(0, int(round((pts * time_base - start_s) * fps))))
                 frames.append(frame)
+                step(1)
         return indices, frames
 
     def _stream_samples(self, n: int) -> tuple[list, list]:
@@ -562,6 +673,29 @@ class Recording:
                                  fix="check that the file finished copying and is the recording's depth file.")
         order = np.argsort(indices)
         return [indices[k] for k in order], [frames[k] for k in order]
+
+
+class _Stepper:
+    """``advance`` called for each frame a sample reads, one call at a time whichever thread reads it; ``reset``
+    takes back what was counted, for a sample read again another way."""
+
+    def __init__(self, advance):
+        self._advance = advance
+        self._lock = threading.Lock()
+        self._done = 0
+
+    def __call__(self, n: int = 1) -> None:
+        if self._advance is None or n <= 0:
+            return
+        with self._lock:
+            self._done += n
+            self._advance(n)
+
+    def reset(self) -> None:
+        with self._lock:
+            if self._advance is not None and self._done:
+                self._advance(-self._done)
+            self._done = 0
 
 
 def _stopped(stop_event: threading.Event | None) -> bool:

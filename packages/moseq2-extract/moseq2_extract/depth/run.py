@@ -10,9 +10,10 @@
    interval the passes use from the median interval of the timestamps read
    (``timestamps.nominal_interval_ms``) and the frame rate written for the steps after from the same
    median to the nearest whole frame per second (``moseq2_common.timestamps.rate_from_timestamps``, else
-   the rate the video declares); ``SAMPLE_FRAMES`` frames spread across it and Stage 1 built from them
-   (``stage1.build_stage1``); the startup probe, measured on those frames (``probe.probe_recording``) or
-   the one a project cached, and the background switched as the probe found the recording
+   the rate the video declares); ``SAMPLE_FRAMES`` frames spread across it (``reader.Recording.sample``), and
+   Stage 1 built from them (``stage1.build_stage1``) and the startup probe measured on them
+   (``probe.probe_recording``), or both as a project kept them from measuring the recording (``measure``), in
+   which case no sample frame is read; and the background switched as the probe found the recording
    (``probe.apply_probe``). The frames extracted are ``[first, last)`` of the frames with a timestamp
    (``frame_range``): ``num_frames`` takes the first of those, and ``frame_trim``'s end trim counts back
    from the last of them.
@@ -87,8 +88,8 @@ the lens's source, the output crop, the heights the movie colours from first col
 (``movie_heights_mm``), the frames extracted, and the frames past the last timestamp and timestamps past the last
 frame that were left out.
 
-**The startup probe alone** (``measure_probe``) runs the first part's probe without the timestamps,
-for the project's probe cache.
+**Measuring a recording** (``measure``) runs the first part's Stage 1 and probe without the timestamps,
+for a project to keep and every extraction and preview of the recording to read.
 
 **The extraction preview** (``Previewer``) opens a recording once and extracts from it, entirely in
 memory: the timeline's points, a few seconds each spread across the recording, each saying how sure the
@@ -144,13 +145,17 @@ from moseq2_extract.depth.reader import open_recording
 from moseq2_extract.depth.stage1 import build_stage1
 from moseq2_extract.depth.types import Intrinsics, Probe, Stage1
 
-__all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS", "SAMPLE_FRAMES",
-           "SLAB_FRAMES", "TIMED_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS", "TIMELINE_ZOOM_POINTS",
+__all__ = ["CACHE_NAME", "MEASURE_STEPS", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS",
+           "SAMPLE_FRAMES", "SLAB_FRAMES", "TIMED_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS",
+           "TIMELINE_ZOOM_POINTS",
            "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract", "frame_range",
-           "measure_probe", "prepare", "preview_clip", "second_pass", "timeline_order", "trajectory"]
+           "measure", "prepare", "preview_clip", "second_pass", "timeline_order", "trajectory"]
 
 #: The frames Stage 1 and the probe read, spread across the recording.
 SAMPLE_FRAMES = 200
+#: The steps measuring a recording counts (``measure``'s ``advance``): each sample frame read, then Stage 1 built,
+#: then the probe measured.
+MEASURE_STEPS = SAMPLE_FRAMES + 2
 #: The outputs' names in the output folder: ``results.h5``, ``results.mp4``, ``results_qc.png``.
 OUTPUT_NAME = "results"
 OUTPUT_SUFFIXES = (".h5", ".mp4", "_qc.png")
@@ -187,7 +192,9 @@ class Prepared:
     and ``timestamps_left_out`` the timestamps past its last frame.
     ``nominal_ms`` is the frame interval the passes use; ``fps`` the frame rate the outputs are written at.
     ``probe`` is the probe as measured; ``output`` the same with the output crop the frames are cut at.
-    ``stage1`` is Stage 1 with the probe applied. ``acquisition`` is the recording's ``metadata.json`` (or its
+    ``stage1`` is Stage 1 with the probe applied. ``raw_stage1`` is Stage 1 before the probe is applied, as
+    ``measure`` keeps it. ``sample_indices`` are the frames Stage 1 was built from, None when it was given (a
+    project's, kept from when the recording was measured). ``acquisition`` is the recording's ``metadata.json`` (or its
     stand-in) and ``acquisition_source`` the file read, None for none (``output.acquisition_metadata``).
 
     ``counted`` is False while the streaming pass is still to count an ``.mkv``'s frames (``prepare``'s
@@ -202,8 +209,8 @@ class Prepared:
     stage1: Stage1
     probe: Probe
     output: Probe
-    samples: np.ndarray
-    sample_indices: np.ndarray
+    sample_indices: np.ndarray | None = None
+    raw_stage1: Stage1 | None = None
     acquisition: dict = field(default_factory=dict)
     acquisition_source: Path | None = None
     timestamps_ms: np.ndarray | None = None
@@ -255,27 +262,50 @@ class _CountedTimes:
         return self._recording.frame_time_ms(self._first + int(k))
 
 
-def _scene(recording, name: str, segmenter, *, probe: Probe | None, pixel_size_mm: float | None,
-           crop_size_px: int | None, intrinsics: Intrinsics | None = None) -> Prepared:
+def _scene(recording, name: str, segmenter, *, probe: Probe | None, stage1: Stage1 | None = None,
+           pixel_size_mm: float | None, crop_size_px: int | None, intrinsics: Intrinsics | None = None,
+           threads: int = 1, advance=None) -> Prepared:
+    """The recording's Stage 1 and probe, each the one given or measured on ``SAMPLE_FRAMES`` sample frames read
+    on ``threads`` threads, the probe applied, with the output crop; ``advance`` counts ``MEASURE_STEPS``."""
     if intrinsics is None:
         intrinsics = resolve_intrinsics(recording)
-    indices, samples = recording.sample(SAMPLE_FRAMES)
-    stage1 = build_stage1(samples, intrinsics, name)
-    if probe is None:
-        probe = probe_recording(samples, stage1, segmenter, name)
-    stage1 = apply_probe(stage1, probe)
+    step = advance or (lambda n=1: None)
+    indices = None
+    if stage1 is None or probe is None:
+        read = [0]
+
+        def one(n=1):
+            read[0] += n
+            step(n)
+
+        indices, samples = recording.sample(SAMPLE_FRAMES, threads=threads, advance=one)
+        step(SAMPLE_FRAMES - read[0])
+        checkpoint()
+        if stage1 is None:
+            stage1 = build_stage1(samples, intrinsics, name)
+        step(1)
+        checkpoint()
+        if probe is None:
+            probe = probe_recording(samples, stage1, segmenter, name)
+        step(1)
+    else:
+        step(MEASURE_STEPS)
+    applied = apply_probe(stage1, probe)
     output = replace(probe, pixel_size_mm=float(pixel_size_mm or probe.pixel_size_mm),
                      crop_size_px=int(crop_size_px or probe.crop_size_px))
-    return Prepared(recording=recording, name=name, intrinsics=intrinsics, stage1=stage1, probe=probe,
-                    output=output, samples=samples, sample_indices=indices)
+    return Prepared(recording=recording, name=name, intrinsics=intrinsics, stage1=applied, probe=probe,
+                    output=output, sample_indices=indices, raw_stage1=stage1)
 
 
-def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, pixel_size_mm: float | None = None,
-            crop_size_px: int | None = None, frames: int | None = None, count_in_pass: bool = False) -> Prepared:
+def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, stage1: Stage1 | None = None,
+            pixel_size_mm: float | None = None, crop_size_px: int | None = None, frames: int | None = None,
+            count_in_pass: bool = False, threads: int = 1, advance=None) -> Prepared:
     """What every pass over the recording at ``path`` reads (module docstring, part 1).
 
-    ``segmenter`` is the segmenter's session (``models.session("segmenter", threads)``). ``probe`` is the probe a
-    project cached, None to measure it; ``pixel_size_mm`` and ``crop_size_px`` the output crop, None for the
+    ``segmenter`` is the segmenter's session (``models.session("segmenter", threads)``). ``probe`` and ``stage1``
+    are the probe and Stage 1 (before the probe is applied) a project kept from measuring the recording
+    (``measure``), None to measure them on sample frames read on ``threads`` threads, ``advance`` counting
+    ``MEASURE_STEPS``; ``pixel_size_mm`` and ``crop_size_px`` the output crop, None for the
     probe's. ``frames`` is the most frames from the first the passes read, None for every frame: an ``.mkv``
     without a timestamp file is counted, and its frames' times read, only that far, and nothing else is read
     past the frames passed over. The lens and the ``metadata.json`` are read first, so a recording without a lens
@@ -309,8 +339,8 @@ def prepare(path: str | os.PathLike, segmenter, *, probe: Probe | None = None, p
         matched, counted = found, False
     else:
         matched, frames_left_out, timestamps_left_out = _match(recording, found, fps, name=name, source=source)
-    prepared = _scene(recording, name, segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                      crop_size_px=crop_size_px, intrinsics=intrinsics)
+    prepared = _scene(recording, name, segmenter, probe=probe, stage1=stage1, pixel_size_mm=pixel_size_mm,
+                      crop_size_px=crop_size_px, intrinsics=intrinsics, threads=threads, advance=advance)
     prepared.acquisition = acquisition
     prepared.acquisition_source = acquisition_source
     prepared.timestamps_ms = matched
@@ -383,13 +413,16 @@ def _left_out(n: int) -> str:
     return "is left out" if n == 1 else "are left out"
 
 
-def measure_probe(path: str | os.PathLike, *, threads: int = 2) -> Probe:
-    """The startup probe of the recording at ``path``, measured on its sample frames (``probe.probe_recording``);
-    its timestamps are not read."""
+def measure(path: str | os.PathLike, *, threads: int = 2, advance=None) -> tuple[Probe, Stage1]:
+    """The startup probe of the recording at ``path`` and its Stage 1 before the probe is applied, measured on its
+    sample frames read on ``threads`` threads (``probe.probe_recording``, ``stage1.build_stage1``), as an
+    extraction or the preview measures them; its timestamps are not read. ``advance``, when given, is called with
+    the steps done as they are, ``MEASURE_STEPS`` in all: each sample frame read, Stage 1, the probe."""
     with models.limit_library_threads():
         segmenter = models.session("segmenter", threads)
-        return _scene(open_recording(path), str(path), segmenter, probe=None, pixel_size_mm=None,
-                      crop_size_px=None).probe
+        prepared = _scene(open_recording(path), str(path), segmenter, probe=None, pixel_size_mm=None,
+                          crop_size_px=None, threads=threads, advance=advance)
+        return prepared.probe, prepared.raw_stage1
 
 
 def frame_range(n_total: int, frame_trim: Sequence[int] = (0, 0), num_frames: int | None = None,
@@ -710,13 +743,14 @@ def _ran_with(prepared: Prepared, first: int, last: int, tethered: bool) -> dict
 
 
 def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, record: Record | None = None,
-            uuid: str, probe: Probe | None = None, pixel_size_mm: float | None = None,
+            uuid: str, probe: Probe | None = None, stage1: Stage1 | None = None, pixel_size_mm: float | None = None,
             crop_size_px: int | None = None) -> Path:
     """Extract the recording at ``path`` into ``folder`` (module docstring); the ``results.h5`` written.
 
     ``options`` is a ``moseq2_extract.options.ExtractOptions``: its ``tethered`` picks the track, its
     ``frame_trim`` and ``num_frames`` the frames, its ``threads`` the cores. ``record`` is the run's record (a new
-    one when None); ``uuid`` the session's. ``probe`` is the probe a project cached, None to measure it;
+    one when None); ``uuid`` the session's. ``probe`` and ``stage1`` are what a project kept from measuring the
+    recording (``measure``), None to measure them;
     ``pixel_size_mm`` and ``crop_size_px`` the project's output crop, None for the probe's. Raises
     ``moseq2_common.errors.StepStopped`` when the person asks the step to stop (module docstring, "Progress and
     Stop").
@@ -729,8 +763,9 @@ def extract(path: str | os.PathLike, folder: str | os.PathLike, options, *, reco
     trim = tuple(options.frame_trim)
     with models.limit_library_threads():
         segmenter = models.session("segmenter", threads)
-        prepared = prepare(path, segmenter, probe=probe, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px,
-                           frames=options.num_frames, count_in_pass=len(trim) == 2 and trim[1] == 0)
+        prepared = prepare(path, segmenter, probe=probe, stage1=stage1, pixel_size_mm=pixel_size_mm,
+                           crop_size_px=crop_size_px, frames=options.num_frames,
+                           count_in_pass=len(trim) == 2 and trim[1] == 0, threads=threads)
         if tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
@@ -1025,7 +1060,8 @@ class Previewer:
     """One recording opened for the extraction preview: read once (``prepare``), then any number of timeline
     points (``point``) and clips (``clip``) from it, nothing written.
 
-    ``tethered``, ``probe``, ``pixel_size_mm`` and ``crop_size_px`` are as ``extract`` takes them; on the cabled
+    ``tethered``, ``probe``, ``stage1``, ``pixel_size_mm`` and ``crop_size_px`` are as ``extract`` takes them,
+    and ``advance`` counts the ``MEASURE_STEPS`` of measuring the recording when they are not given; on the cabled
     track a rat-sized animal is refused here (``cable.refiner.require_mouse_scale``). ``threads`` is the cores
     the networks run on. ``still`` is what the preview shows once per recording: ``background_mm`` (the
     background heights are measured against), ``arena_mask``, ``floor_flatness_mm`` (the background's height
@@ -1050,19 +1086,20 @@ class Previewer:
     """
 
     def __init__(self, recording: str | os.PathLike, *, tethered: bool = False, probe: Probe | None = None,
-                 pixel_size_mm: float | None = None, crop_size_px: int | None = None, threads: int = 2):
+                 stage1: Stage1 | None = None, pixel_size_mm: float | None = None, crop_size_px: int | None = None,
+                 threads: int = 2, advance=None):
         self.tethered = bool(tethered)
         self.threads = int(threads)
         with models.limit_library_threads():
             self.segmenter = models.session("segmenter", self.threads)
-            prepared = prepare(recording, self.segmenter, probe=probe, pixel_size_mm=pixel_size_mm,
-                               crop_size_px=crop_size_px, frames=TIMED_FRAMES)
+            prepared = prepare(recording, self.segmenter, probe=probe, stage1=stage1, pixel_size_mm=pixel_size_mm,
+                               crop_size_px=crop_size_px, frames=TIMED_FRAMES, threads=self.threads,
+                               advance=advance)
         if self.tethered:
             from moseq2_extract.depth.cable.refiner import require_mouse_scale
 
             require_mouse_scale(prepared.probe, prepared.name)
         self.still = _still(prepared)
-        prepared.samples = prepared.samples[:0]
         self.prepared = prepared
         self._n_frames = prepared.n_frames
         if not prepared.complete:

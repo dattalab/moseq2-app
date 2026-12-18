@@ -8,7 +8,11 @@ out of the button's count), "Where it runs" and "More settings" show the
 project's saved settings. Pressing the
 button runs ``moseq2_extract.project.extract`` in the background with the
 settings changed on the page, which it saves first, as ``moseq2 extract`` saves
-the options typed. While it runs, each recording's row follows its extraction:
+the options typed. It first measures each recording not measured yet, one at a
+time: the recording's row shows it being measured (the stage
+``moseq2_extract.project.MEASURING``, its sample frames read of how many, then
+its background, arena and animal), and the list's summary how many recordings
+are measured of how many. Then each recording's row follows its extraction:
 waiting, initializing (from when its extraction starts until its first pass
 does), extracting, with the pass it is in (``moseq2_extract.depth.loop.PASSES``),
 that pass's percentage of the frames and the time it has left, then extracted;
@@ -28,9 +32,10 @@ is queued or running, or after one failed, shows that submission's rows again.
 "This project" shows, as facts rather than settings, what the included
 recordings' cached startup probes decide for every extraction
 (``moseq2_app.preview.project_facts``): the output crop, the same for every
-recording, and the animals' size class, with how many recordings are measured
-so far and how many failed to be. Before any recording has a probe it says
-they are measured when extraction starts (or when Setup opens).
+recording, and the animals' size ("Mouse-sized"), which sets how far
+extraction zooms, with how many recordings are measured so far and how many
+failed to be. Before any recording has a probe it says they are measured when
+extraction starts.
 
 Above the rows, a run going on shows when the page last heard how it stands
 (``run["checked"]``): the page asks every few seconds while it shows a run going
@@ -79,13 +84,14 @@ def _length(seconds: float) -> str:
 
 
 #: The animals' size classes as "This project" names them (Claude's drafts, for John).
-SCALE_NAMES = {"mice": ("mouse", "mice"), "rats": ("rat", "rats"), "pups": ("pup", "pups")}
+SCALE_NAMES = {"mice": "mouse-sized", "rats": "rat-sized", "pups": "pup-sized"}
 
 #: What "This project" says about each fact (Claude's drafts, for John).
 CROP_HELP = ("The square each frame of the animal is cut to: the same for every recording, set by the largest "
              "animal the recordings show.")
-ANIMALS_HELP = "The animals' size, which picks the networks extraction uses, measured in each recording."
-NOT_MEASURED = "Measured when extraction starts, or when Setup opens."
+ANIMALS_HELP = ("How big the animals are in each recording. Extraction zooms in or out to match, so a mouse, a rat "
+                "or a pup fills the frame the same way.")
+NOT_MEASURED = "Measured when extraction starts."
 #: The title of a failing recording's panel in its row, above the error and its fix (Claude's draft, for John).
 FAILING_TITLE = "Measuring the animal failed, so it can't be extracted"
 
@@ -102,10 +108,10 @@ def project_facts(facts: Mapping) -> list[dict]:
         scales = facts["scales"]
         if len(scales) == 1:
             ((scale, n),) = scales.items()
-            animals_text = (f"{SCALE_NAMES[scale][1].capitalize()}, in "
+            animals_text = (f"{SCALE_NAMES[scale].capitalize()}, in "
                             + ("the one recording" if n == 1 else f"all {n} recordings"))
         else:
-            parts = [f"{SCALE_NAMES[scale][1]} in {n} {'recording' if n == 1 else 'recordings'}"
+            parts = [f"{SCALE_NAMES[scale]} in {n} {'recording' if n == 1 else 'recordings'}"
                      for scale, n in sorted(scales.items(), key=lambda item: -item[1])]
             animals_text = ", ".join(parts)
             animals_text = animals_text[0].upper() + animals_text[1:]
@@ -116,7 +122,7 @@ def project_facts(facts: Mapping) -> list[dict]:
             crop_text += so_far
             animals_text += so_far
     return [{"label": "Crop", "help": CROP_HELP, "value": crop_text},
-            {"label": "Animals", "help": ANIMALS_HELP, "value": animals_text}]
+            {"label": "Animal size", "help": ANIMALS_HELP, "value": animals_text}]
 
 
 #: Where a cluster run happens, as the ``run`` trait says it.
@@ -190,7 +196,12 @@ class ExtractWidget(RunningStep):
             except Exception:  # noqa: BLE001 -- a recording that cannot be measured shows no length
                 pass
         labels = session_labels([p.key for p in planned])
+        # a recording with neither a probe nor a kept failure is measured when extraction starts
+        unmeasured = {p.key for p in planned if p.plan in ("new", "redo")
+                      and extraction_steps.cached_probe(self.project, p.recording) is None
+                      and extraction_steps.probe_failure(self.project, p.recording) is None}
         self.recordings = [{"id": p.key, "label": labels[p.key], "plan": p.plan, "reason": p.reason,
+                            "unmeasured": p.key in unmeasured,
                             "changed": list(p.changed), "problem": _failing(p.failure) if p.failure else {},
                             "meta": _length(seconds[p.key]) if p.key in seconds else ""} for p in planned]
         computing, extraction = self._settings()

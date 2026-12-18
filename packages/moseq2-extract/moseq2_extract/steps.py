@@ -86,7 +86,7 @@ def _output_folder(input_file, output_dir):
 
 
 def extract(input_file: str, output_dir: str | None, opts: ExtractOptions, *, uuid: str | None = None,
-            record: Record | None = None, reporter: Reporter | None = None, probe=None,
+            record: Record | None = None, reporter: Reporter | None = None, probe=None, stage1=None,
             pixel_size_mm: float | None = None, crop_size_px: int | None = None) -> ExtractResult:
     """Extract ``input_file``.
 
@@ -94,8 +94,9 @@ def extract(input_file: str, output_dir: str | None, opts: ExtractOptions, *, uu
     into ``proc/`` beside it. ``uuid`` is the session's uuid when it has one already
     (``moseq2_extract.project.extract`` passes the one ``moseq2-project.yaml`` lists); None draws a new one.
     ``record`` is the run's record, started by the caller (the project layer starts it with the project and
-    the settings files); without one, the step starts its own. ``probe`` is the recording's startup probe when a
-    project cached it (``moseq2_extract.depth.types.Probe``), None to measure it; ``pixel_size_mm`` and
+    the settings files); without one, the step starts its own. ``probe`` and ``stage1`` are the recording's startup
+    probe and Stage 1 when a project kept them from measuring it (``moseq2_extract.depth.run.measure``), None to
+    measure them; ``pixel_size_mm`` and
     ``crop_size_px`` are the project's output crop, None for the recording's own. With ``opts.skip_completed``,
     a recording whose ``results.h5`` exists is left as it is, before anything about it is checked. A ``.dat``
     recording is compressed into an ``.avi`` beside it afterwards when ``opts.compress`` is on. What it does is
@@ -105,10 +106,10 @@ def extract(input_file: str, output_dir: str | None, opts: ExtractOptions, *, uu
     (``moseq2_extract.depth.run``, "Progress and Stop"), leaving the recording's previous outputs as they were.
     """
     with reporting(reporter):
-        return _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, crop_size_px)
+        return _extract(input_file, output_dir, opts, uuid, record, probe, stage1, pixel_size_mm, crop_size_px)
 
 
-def _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, crop_size_px):
+def _extract(input_file, output_dir, opts, uuid, record, probe, stage1, pixel_size_mm, crop_size_px):
     from moseq2_extract.depth import run
 
     folder = _output_folder(input_file, output_dir)
@@ -120,7 +121,7 @@ def _extract(input_file, output_dir, opts, uuid, record, probe, pixel_size_mm, c
     if record is None:
         record = start_record("extract", opts, [])
     h5 = run.extract(input_file, folder, opts, record=record, uuid=str(uuid) if uuid else str(uuid4()),
-                     probe=probe, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px)
+                     probe=probe, stage1=stage1, pixel_size_mm=pixel_size_mm, crop_size_px=crop_size_px)
     if str(input_file).endswith(".dat") and opts.compress:
         with h5py.File(h5, "r") as f:
             fps = float(f["metadata/fps"][()])
