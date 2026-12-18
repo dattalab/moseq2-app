@@ -307,7 +307,7 @@ def test_a_fit_killed_while_nothing_waited_for_it_is_about_memory_and_keeps_the_
     _kept_model(project)
     set_section(project, "model", {"num_iter": 70})
     write_yaml({"where": "notebook", "pid": _ended_pid(), "host": socket.gethostname(), "started": _now(),
-                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70},
+                "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": 70},
                str(_models(project) / "fit-submitted.yaml"))
     _write_progress(project, done=4, total=70)
     record = _record(project)

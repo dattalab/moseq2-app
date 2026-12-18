@@ -97,8 +97,8 @@ function results(r) {
     rankedBars(r.usage, (u) => u.share, (u) => u.syllable, new Set(), "Share of occurrences for each syllable"));
 }
 
-// While a fit runs: where, and where it was started when that was outside a notebook (`run.started_in`), that it
-// outlives the notebook, and Stop. Otherwise the run footer.
+// While a fit runs: where, and where it was started when that was outside a notebook (`run.started_in`), whether it
+// outlives the notebook (a cluster job does; a process on this computer ends with the kernel), and Stop. Otherwise the run footer.
 function fitFooter(status, run, hasModel, onStart, onStop, onAnswer) {
   if (run.state === "running") {
     const verb = run.labelling ? "Labelling" : "Fitting";
@@ -107,7 +107,11 @@ function fitFooter(status, run, hasModel, onStart, onStop, onAnswer) {
       h("div", { class: "m2-footer-text" },
         h("div", { class: "m2-footer-title" },
           `${verb} ${run.where === "the cluster" ? "on the cluster" : "on this computer"}${started}`),
-        `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again when you come back to see where it stands.`),
+        run.where === "the cluster"
+          ? `${run.labelling ? "Labelling" : "The fit"} keeps running if you close the notebook; run this cell again when you come back to see where it stands.`
+          : run.labelling
+            ? "You can keep using the notebook. Stop or closing the notebook ends the labelling; run this cell again to start it again."
+            : "You can keep using the notebook. Stop or closing the notebook ends the fit; run this cell again to continue it from its last save."),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   // waiting for Scores and changepoints with no model yet: the button still names the first fit

@@ -80,13 +80,15 @@ function helpLine(help) {
       h("a", { class: "m2-doc", href: help.link, target: "_blank", rel: "noopener" }, help.page), "."));
 }
 
-// While labelling runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
+// While labelling runs: where, whether it outlives the notebook (only a cluster job does), and Stop. Otherwise the run footer.
 function applyFooter(status, run, onStart, onStop) {
   if (run.state === "running" && status.state === "running") {
     return h("div", { class: "m2-footer dirty" },
       h("div", { class: "m2-footer-text" },
         h("div", { class: "m2-footer-title" }, `Labelling ${run.where === "the cluster" ? "on the cluster" : "on this computer"}`),
-        "Labelling keeps running if you close the notebook; run this cell again when you come back to see where it stands."),
+        run.where === "the cluster"
+          ? "Labelling keeps running if you close the notebook; run this cell again when you come back to see where it stands."
+          : "You can keep using the notebook. Stop or closing the notebook ends the labelling; run this cell again to start it again."),
       h("div", { class: "m2-buttons" }, h("button", { class: "m2-button", type: "button", onclick: onStop }, "Stop")));
   }
   return runFooter(status, run, { first: "Label new recordings", again: "Label new recordings",

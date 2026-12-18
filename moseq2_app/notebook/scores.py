@@ -19,7 +19,7 @@ first whether to go ahead with the components as they are
 with the PCA as it was trained.
 
 It runs as Train PCA does (``moseq2_app.notebook.pca``): on this computer in
-the background of the notebook's own Python, on a cluster as one SLURM job the
+a process of its own that ends with the kernel, on a cluster as one SLURM job the
 page follows, with how far along it is through both in percent and the time
 left. Stop ends it: an output it hasn't finished keeps what was there before,
 and the problem panel says when it stopped and which were kept (the scores are
@@ -80,8 +80,8 @@ class ScoresWidget(PCAStep):
     def _run_step(self, typed: dict, reporter):
         from moseq2_pca import project as pca
 
-        return pca.scores_and_changepoints(self.project, settings=typed, replace_existing=True,
-                                           even_if_out_of_date=self._answer(), reporter=reporter)
+        return self._apart(pca.scores_and_changepoints, reporter, project=self.project, settings=typed,
+                           replace_existing=True, even_if_out_of_date=self._answer())
 
     def _stopped(self, when: str, since: str | None) -> ExpectedError:
         """A stopped run never writes the changepoints, so those there now are the ones from before; the scores are

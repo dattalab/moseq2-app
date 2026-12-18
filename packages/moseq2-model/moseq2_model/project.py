@@ -35,9 +35,10 @@ take turns and the second finds the first running, and:
    holds says so, W8).
 
 Then the fit runs from that file (``run_job``): in this process for
-``fit_model`` on this computer; in a child process of its own, in a session of
-its own, for ``start`` on this computer, so closing the notebook or restarting
-its kernel leaves it running; or as one SLURM job on a cluster, asking for
+``fit_model`` on this computer; in a child process of its own for ``start`` on
+this computer, which ends when the process that started it does (the
+notebook's kernel, ``moseq2_common.apart.end_with``, told through
+``END_WITH_VARIABLE``); or as one SLURM job on a cluster, asking for
 ``FIT_JOB_CPUS`` cores, the block's memory and its time (``auto``: three times the
 estimate for its frames and rounds), for both. Where it went is recorded in ``models/fit-submitted.yaml``
 (``SUBMITTED_FILE``: the process and its computer, or the job's id, when and
@@ -212,6 +213,8 @@ LOCK_FILE = f"{LOCK_FOLDER}/fit-model.running"
 STARTING_FILE = f"{LOCK_FOLDER}/fit-model.starting"
 #: Seconds a start waits for another start's claim before it stops.
 STARTING_WAIT = 60.0
+#: The environment variable naming the process a fit's child process ends with (``start``).
+END_WITH_VARIABLE = "MOSEQ2_END_WITH"
 
 #: The settings ``fit_model`` and ``start`` take, by the class whose section saves them.
 FIT_CLASSES = (FitOptions, FitComputing)
@@ -390,7 +393,7 @@ def _now() -> str:
 
 def _write_yaml(path: Path, record: Mapping) -> None:
     """Write a small record whole, through a temporary name, so a reader never sees half of one."""
-    partial = path.with_name(f".{path.name}.{os.getpid()}.partial")
+    partial = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.partial")
     partial.write_text(dump_block_yaml(dict(record)))
     os.replace(partial, path)
 
@@ -406,10 +409,15 @@ def _submission(project: Project) -> dict | None:
 
 def _mark(project: Project, *, of: Callable[[Mapping], bool] | None = None, **values) -> None:
     """Add ``values`` to the submission record, when there is one, and, with ``of``, only when it is the fit ``of``
-    says (``_names_this_process``)."""
-    record = _submission(project)
-    if record is not None and (of is None or of(record)):
-        _write_yaml(_path(project, SUBMITTED_FILE), {**record, **values})
+    says (``_names_this_process``). Marks made at once in this process (Stop, and the waiter noting the exit code)
+    are made one after the other, so neither loses the other's."""
+    with _MARKING:
+        record = _submission(project)
+        if record is not None and (of is None or of(record)):
+            _write_yaml(_path(project, SUBMITTED_FILE), {**record, **values})
+
+
+_MARKING = threading.Lock()
 
 
 # ------------------------------------------------------------------------------- the recordings and the target
@@ -1100,8 +1108,8 @@ def _wait_for(child: subprocess.Popen, project: Project) -> None:
 def start(project: Project, *, settings: Mapping | None = None, even_if_out_of_date: bool | None = None,
           reporter: Reporter | None = None) -> FitRun | None:
     """Start Fit model in ``project`` for the notebook's step and return at once: on this computer as a child
-    process of its own (``python -m moseq2_app run-job models/fit-job.yaml``, its output in ``JOB_LOG``), in a
-    session of its own so it outlives the kernel that started it; on a cluster as the job (module docstring).
+    process of its own (``python -m moseq2_app run-job models/fit-job.yaml``, its output in ``JOB_LOG``), which
+    ends with the kernel that started it; on a cluster as the job (module docstring).
     What it says before the fit starts goes to ``reporter``. Where the fit stands, as a ``FitRun``;
     ``even_if_out_of_date`` as for ``fit_model``, None when told not to go ahead."""
     typed = dict(settings or {})
@@ -1120,7 +1128,7 @@ def start_labelling(project: Project, *, settings: Mapping | None = None,
 
 def _apart(project: Project, prepare: Callable[[], _Prepared | None], reporter: Reporter | None) -> FitRun | None:
     """Start what ``prepare`` prepares under the claim to start (``_starting``) and return at once: a child process
-    of its own on this computer, in a session of its own, or one SLURM job."""
+    of its own on this computer, which ends with this process, or one SLURM job."""
     check_not_old(project.folder)  # before the claim, so a 1.5 project is left as it was
     with _starting(project):
         with reporting(reporter):
@@ -1130,19 +1138,18 @@ def _apart(project: Project, prepare: Callable[[], _Prepared | None], reporter: 
         if prepared.computing.cluster_type == "slurm":
             return _submit(project, prepared)
         log = _path(project, JOB_LOG)
-        own_session = {"start_new_session": True} if os.name != "nt" else \
-            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         try:
             with open(log, "w") as output:
                 child = subprocess.Popen([sys.executable, "-m", "moseq2_app", "run-job", str(prepared.job_file)],
                                          stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                         cwd=str(project.folder), **own_session)
+                                         cwd=str(project.folder),
+                                         env={**os.environ, END_WITH_VARIABLE: str(os.getpid())})
         except BaseException:
             _put_back(project, prepared.before)
             raise
         _write_yaml(_path(project, SUBMITTED_FILE), {
             "where": started_from(), "pid": child.pid, "host": socket.gethostname(), "started": _now(),
-            "own_session": True, "log": log.name, **_submitted(prepared)})
+            "log": log.name, **_submitted(prepared)})
     threading.Thread(target=_wait_for, args=(child, project), name="moseq2-fit-waiter", daemon=True).start()
     return fit_run(project)
 
@@ -1206,6 +1213,12 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
     """
     from moseq2_model import steps
 
+    parent = os.environ.pop(END_WITH_VARIABLE, None)
+    if parent:
+        from moseq2_common.apart import end_with
+
+        # the thread that started this process ends at once, so only the watch on the process itself applies
+        end_with(int(parent), death_signal=False)
     data = read_config(job_file)
     check_top_level(job_file, data)
     job = data.get("job") or {}
@@ -1669,10 +1682,7 @@ def stop(project: Project) -> FitRun | None:
                             fix=f"stop it on {run.host}, where it was started.")
     _mark(project, stopped=_now())
     with contextlib.suppress(ProcessLookupError):
-        if record.get("own_session") and hasattr(os, "killpg"):
-            os.killpg(int(run.pid), signal.SIGTERM)
-        else:
-            os.kill(int(run.pid), signal.SIGTERM)
+        os.kill(int(run.pid), signal.SIGTERM)
     return run
 
 

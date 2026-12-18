@@ -15,7 +15,8 @@ trained before ("Train again"). While Extract is out of date or running, the
 button stays live with a note saying so, and asks first whether to go ahead with
 the extractions as they are (``moseq2_app.notebook._widget``, decision 9).
 
-On this computer the step runs in the background of the notebook's own Python.
+On this computer the step runs in a process of its own that ends with the kernel
+(``moseq2_app.notebook._widget``).
 On a cluster it is submitted as one SLURM job, which runs the whole step on its
 node, apart from the notebook: closing the notebook or restarting its kernel
 leaves it running, and the page asks every few seconds (``poll``) where it
@@ -382,8 +383,8 @@ class TrainPCAWidget(PCAStep):
     def _run_step(self, typed: dict, reporter):
         from moseq2_pca import project as pca
 
-        return pca.train_pca(self.project, settings=typed, replace_existing=True, even_if_out_of_date=self._answer(),
-                             reporter=reporter)
+        return self._apart(pca.train_pca, reporter, project=self.project, settings=typed, replace_existing=True,
+                           even_if_out_of_date=self._answer())
 
 
 def train_pca() -> TrainPCAWidget:

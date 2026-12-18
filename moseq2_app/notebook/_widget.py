@@ -31,8 +31,12 @@ so a reopened notebook shows that rather than an error until the cell runs.
 ``{"action": "start", "settings": {...}}``; ``start`` saves nothing itself and
 returns at once, running the step's work in a background thread
 (``moseq2_common.capture.in_background``) with a ``GuiReporter``, so the notebook
-stays usable while it runs. ``stop`` asks the work to stop at its next chunk;
-``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
+stays usable while it runs. A step whose work computes on this computer runs it
+in a process of its own (``_apart``, ``moseq2_common.apart.run_apart``), which
+gives back all its memory when it ends, ends the step rather than the kernel
+when it runs out of memory, and ends with the kernel; the background thread
+follows the process's log and replays it into the ``GuiReporter``. ``stop`` asks
+the work to stop at its next chunk; ``wait`` blocks until the run ends. The ``run`` trait is what the page draws:
 ``{"state", "where", "items", "checked", "finished_at"}``, ``state`` one of
 ``idle``, ``running``, ``finished``, ``failed``, ``stopped``.
 
@@ -415,6 +419,15 @@ class RunningStep(StepWidget):
     def _items(self) -> list[str]:
         """The keys of the rows a run draws."""
         return []
+
+    def _apart(self, function, reporter, **kwargs):
+        """``function(**kwargs, reporter=...)`` in a process of its own (module docstring), reported to ``reporter``;
+        what it returns, or the error it raises."""
+        from moseq2_common.apart import run_apart
+        from moseq2_common.up_to_date import STEPS
+
+        return run_apart(function, project_folder=self.project.folder, step=self.STEP,
+                         name=STEPS.get(self.STEP, self.NAME or "This step"), reporter=reporter, **kwargs)
 
     def _where(self, settings: Mapping) -> str:
         return "this computer"

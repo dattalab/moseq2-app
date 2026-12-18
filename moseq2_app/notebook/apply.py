@@ -22,8 +22,8 @@ picked: the model and its PCA are the project's, at their fixed places.
 Pressing the button runs ``moseq2_app.apply.start`` in the background with the
 settings changed on the page, which it saves first: the PC scores computed again
 first when they are not up to date, then labelling started apart from the
-notebook, in a child process of its own on this computer or as a SLURM job, so
-closing the notebook or restarting its kernel leaves it running. The page
+notebook, in a child process of its own on this computer, which ends when the
+kernel closes or restarts, or as a SLURM job, which keeps running. The page
 follows it as the Fit model step follows a fit (``FitWidget``): its recordings
 with a bar and the time left, "Last updated" with the time of the latest check,
 Stop, and how it ended, with a failure's fix in the problem panel.
@@ -51,8 +51,9 @@ __all__ = ["ApplyWidget", "apply_model"]
 WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 
 #: What "Where it runs" says under its title (Claude's draft, in W44's form).
-RUNS_APART = ("Labelling runs apart from this notebook: closing it or restarting its kernel leaves it running, and "
-              "this step picks it up again when you run the cell.")
+RUNS_APART = ("On this computer you can keep using the notebook. Stop or closing the notebook ends the labelling; "
+              "run this cell again to start it again. On the cluster labelling keeps running when the notebook "
+              "closes, and this step picks it up again when you run the cell.")
 #: The status while a fit runs (Claude's draft).
 FIT_RUNNING = "Waiting for Fit model: a fit is running. Run this cell again once it has finished."
 
