@@ -401,6 +401,68 @@ function onRunChange(model, root, paint, patch = null) {
   });
 }
 
+// ---- Asking after a run, and saying when the notebook stops answering.
+
+// How long, in milliseconds, the page waits for an answer before it says it has lost contact with the notebook.
+const LOST_AFTER = 10000;
+
+// A time of day as the notebook writes one: "12:43 pm".
+function clockText(ms) {
+  const d = new Date(ms);
+  const hours = d.getHours() % 12 || 12, minutes = String(d.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes} ${d.getHours() < 12 ? "am" : "pm"}`;
+}
+
+// Whether the notebook is answering: `asked(t)` when the page asks, `answered(t)` when an answer comes, and
+// `lostSince(t)` the time of the last answer once the page has asked for `LOST_AFTER` without one (null while
+// answers come, and while it has not asked).
+function contactWatch(start) {
+  let last = start, asking = false;
+  return {
+    asked(t) { if (!asking) { asking = true; last = Math.max(last, t); } },
+    answered(t) { last = t; },
+    idle(t) { asking = false; last = t; },
+    lostSince(t) { return asking && t - last > LOST_AFTER ? last : null; },
+  };
+}
+
+// What the page says once the notebook stops answering while it shows `run` going on (Claude's drafts, for John).
+function lostText(since, run) {
+  const lead = `Lost contact with the notebook at ${clockText(since)}.`;
+  return run && run.where === "the cluster"
+    ? `${lead} The job goes on without it; reload the page and run this cell again to see where it stands.`
+    : `${lead} The run goes on while the notebook's kernel does; reload the page and run this cell again to see where it stands.`;
+}
+
+// Ask the notebook where a run stands (`{action: "poll"}`) every `every` milliseconds while `asking()`; Python
+// answers every ask (`{pong: true}`). Once the asks have gone unanswered for `LOST_AFTER`, a line above `root`
+// says so and the rest is dimmed, until an answer comes. Returns the function that stops asking.
+function pollWhile(model, el, root, every, asking) {
+  const banner = h("div", { class: "m2 m2-lost", role: "alert" });
+  banner.hidden = true;
+  el.prepend(banner);
+  const watch = contactWatch(Date.now());
+  const show = (since) => {
+    banner.hidden = since === null;
+    banner.textContent = since === null ? "" : lostText(since, model.get("run"));
+    root.classList.toggle("m2-stale", since !== null);
+  };
+  const onMessage = (msg) => {
+    if (!msg || !msg.pong) return;
+    watch.answered(Date.now());
+    show(null);
+  };
+  model.on("msg:custom", onMessage);
+  const timer = setInterval(() => {
+    const now = Date.now();
+    if (!asking()) { watch.idle(now); show(null); return; }
+    watch.asked(now);
+    model.send({ action: "poll" });
+    show(watch.lostSince(now));
+  }, every);
+  return () => { clearInterval(timer); model.off("msg:custom", onMessage); banner.remove(); };
+}
+
 // How many seconds a counted run has left: the steps still to do at the pace of those done so far, the time since
 // the counting began over the steps done since; null until three steps are done. `item.step_times` holds
 // [seconds, steps done] marks, the first when the counting began (moseq2_common.report.mark_step), and the last

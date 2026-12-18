@@ -270,10 +270,9 @@ function render({ model, el }) {
   paint();
   // Ask where the run stands while this page shows it going on: a cluster run's rows follow its jobs, and on
   // either kind the list's "Last updated" moves. A run that is not this page's is asked after too, until it ends.
-  const poll = setInterval(() => {
-    if (model.get("run").state === "running" || (model.get("status") || {}).elsewhere) model.send({ action: "poll" });
-  }, POLL_EVERY);
-  return () => { clearInterval(poll); root.remove(); };
+  const stopPolling = pollWhile(model, el, root, POLL_EVERY,
+    () => model.get("run").state === "running" || (model.get("status") || {}).elsewhere);
+  return () => { stopPolling(); root.remove(); };
 }
 
 export default { render };

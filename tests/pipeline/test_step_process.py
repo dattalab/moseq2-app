@@ -120,3 +120,70 @@ console.log(JSON.stringify({ afterChecked, afterCount, afterState: counts }));
     assert seen["afterChecked"] == {"paint": 0, "patch": 0}
     assert seen["afterCount"] == {"paint": 0, "patch": 1}
     assert seen["afterState"] == {"paint": 1, "patch": 1}
+
+
+class Waiting(RunningStep):
+    """A step whose work waits until it is let go."""
+
+    STEP = "extract"
+
+    def __init__(self, project):
+        import threading
+
+        self.let_go = threading.Event()
+        super().__init__(project)
+
+    def _work(self, settings, reporter):
+        self.let_go.wait(60)
+
+
+def test_a_start_says_at_once_what_it_is_doing(tmp_path):
+    """Item 20: the press changes the status before any check runs; a run that ends reads the project again."""
+    from moseq2_app.notebook._widget import CHECKING
+
+    (tmp_path / "config.yaml").write_text("{}\n")
+    widget = Waiting(Project.at(tmp_path))
+    widget.status = {"state": "current", "text": "Up to date.", "blocked": False}
+
+    widget.start({})
+    assert widget.status == {"state": "running", "text": CHECKING, "blocked": False}
+    widget.let_go.set()
+    assert widget.wait(60)["state"] == "finished"
+
+
+def test_every_ask_is_answered(tmp_path):
+    """Item 21: the page counts on an answer to each ask (``pollWhile``), whatever the step does with it."""
+    (tmp_path / "config.yaml").write_text("{}\n")
+    widget = Counting(Project.at(tmp_path))
+    sent = []
+    widget.send = lambda content, buffers=None: sent.append(content)
+
+    widget._on_msg(widget, {"action": "poll"}, [])
+
+    assert sent == [{"pong": True}]
+
+
+def test_unanswered_asks_say_contact_is_lost_until_an_answer_comes(tmp_path):
+    from test_kit_js_controls import _node
+
+    seen = _node(tmp_path, """
+const watch = contactWatch(0);
+const at = (t) => watch.lostSince(t);
+const steps = {};
+watch.asked(3000); steps.asking = at(3000);
+watch.asked(9000); steps.nine = at(9000);
+watch.asked(12000); steps.twelve = at(12000);
+watch.asked(14000); steps.fourteen = at(14000);
+watch.answered(13000); steps.answered = at(13000);
+watch.asked(30000); steps.later = at(30000);
+watch.idle(31000); steps.idle = at(45000);
+const here = lostText(new Date(2026, 11, 18, 12, 43).getTime(), { where: "this computer" });
+const job = lostText(new Date(2026, 11, 18, 9, 5).getTime(), { where: "the cluster" });
+console.log(JSON.stringify({ steps, text: here, job }));
+""")
+
+    assert seen["steps"] == {"asking": None, "nine": None, "twelve": None, "fourteen": 3000, "answered": None,
+                             "later": 13000, "idle": None}
+    assert seen["text"] == ("Lost contact with the notebook at 12:43 pm. The run goes on while the notebook's kernel "
+                            "does; reload the page and run this cell again to see where it stands.")
+    assert seen["job"].startswith("Lost contact with the notebook at 9:05 am. The job goes on without it;")
