@@ -80,17 +80,17 @@ def test_the_second_box_gives_its_group_to_every_recording_shown(project, in_fol
     assert widget.shown == [key("amphetamine_example_1"), key("saline_example_1")], "matching ignores case"
 
     for typed in ("r", "re", "relabeled"):
-        _send(widget, "group_shown", group=typed)
+        _send(widget, "group_rows", group=typed, ids=widget.shown)
     relabeled = {**OPENED, key("amphetamine_example_1"): "relabeled", key("saline_example_1"): "relabeled"}
     assert widget.draft == relabeled
     assert widget.counts == [{"group": "default", "count": 1, "default": True},
                              {"group": "relabeled", "count": 2, "default": False},
                              {"group": "sal", "count": 1, "default": False}]
 
-    _send(widget, "group_shown", group="")
+    _send(widget, "group_rows", group="", ids=widget.shown)
     assert widget.draft == OPENED, "emptying the box gives the recordings shown back their groups"
 
-    _send(widget, "group_shown", group="relabeled")
+    _send(widget, "group_rows", group="relabeled", ids=widget.shown)
     _send(widget, "filter", text="")
     assert widget.shown == [key(name) for name in INCLUDED]
     assert widget.draft == relabeled, "changing the filter keeps what the box set"
@@ -105,7 +105,7 @@ def test_save_writes_groups(project, in_folder):
     assert earlier.comm is None, "the cell run again closes the GUI it opened before"
 
     _send(widget, "filter", text="amphetamine")
-    _send(widget, "group_shown", group="amphetamine 2 mg/kg")
+    _send(widget, "group_rows", group="amphetamine 2 mg/kg", ids=widget.shown)
     _send(widget, "set", id=key("saline_example_2"), group="saline ")
     _send(widget, "save")
 
@@ -127,7 +127,7 @@ def test_the_footer_sums_up_matching_changes(project, in_folder):
     assert widget.changes_title == "Unsaved: 1 recording's group"
 
     _send(widget, "filter", text="saline")
-    _send(widget, "group_shown", group="control")
+    _send(widget, "group_rows", group="control", ids=widget.shown)
     assert widget.changes == ["amphetamine_example_2: default → amph", "2 recordings → control"]
     assert widget.changes_title == "Unsaved: 3 recordings' groups"
 
