@@ -22,6 +22,7 @@ import hashlib
 import io
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -105,9 +106,11 @@ def test_rows_follow_the_run(tmp_path, raw_sessions, in_folder):
     assert measuring[0] == ("running", MEASURING, 0, MEASURE_STEPS)
     assert measuring[-1] == ("running", MEASURING, MEASURE_STEPS, MEASURE_STEPS)
     assert progress.index(measuring[-1]) < progress.index(("starting", MEASURING, MEASURE_STEPS, MEASURE_STEPS))
-    # each frame of the first pass, then the second pass a slab of frames at a time: all 20 in one slab here
-    assert [step for step in progress if step[0] == "running" and step[1] != MEASURING] == [
-        *[("running", FIRST_PASS, done, 20) for done in range(21)],
+    # the first pass's frames as the step's log writes them, a few times a second, then the second pass a slab of
+    # frames at a time: all 20 in one slab here
+    first = [done for state, stage, done, total in progress if state == "running" and stage == FIRST_PASS]
+    assert first[0] == 0 and first[-1] == 20 and first == sorted(first)
+    assert [step for step in progress if step[0] == "running" and step[1] == SECOND_PASS] == [
         ("running", SECOND_PASS, 0, 20), ("running", SECOND_PASS, 20, 20)]
     assert progress[-1] == ("done", SECOND_PASS, 20, 20)
 
@@ -136,7 +139,8 @@ def test_a_recording_reads_initializing_until_its_first_frame_then_keeps_its_fra
     assert "waiting" not in states[states.index("starting"):]
     running = [item for item in seen if item.get("state") == "running"]
     first = [item for item in running if item.get("stage") == FIRST_PASS][-1]
-    assert [done for _, done in first["step_times"]] == [0, *range(20 - KEPT_STEP_TIMES + 2, 21)]
+    marks = [done for _, done in first["step_times"]]
+    assert marks[0] == 0 and marks[-1] == 20 and marks == sorted(marks) and len(marks) <= KEPT_STEP_TIMES
     # the second pass's times count its own frames, from when it began
     assert [done for _, done in running[-1]["step_times"]] == [0, 20]
     assert run["items"][f"{TWO[0]}/depth.avi"]["step_times"] == running[-1]["step_times"]
@@ -159,6 +163,7 @@ def test_each_row_gives_its_recording_length_as_one(tmp_path, raw_sessions, in_f
 
 def test_a_run_on_this_computer_says_when_the_page_last_heard_from_it(tmp_path, raw_sessions, in_folder,
                                                                       monkeypatch):
+    monkeypatch.setenv("MOSEQ2_STEPS_IN_PROCESS", "1")  # the step's work runs where this test changes it
     import threading
 
     from moseq2_app.notebook import _widget
@@ -196,6 +201,7 @@ def test_an_expected_error_is_a_problem_panel_with_its_fix(tmp_path, raw_session
 
 
 def test_a_bug_is_a_panel_with_the_traceback_folded(tmp_path, raw_sessions, in_folder, monkeypatch):
+    monkeypatch.setenv("MOSEQ2_STEPS_IN_PROCESS", "1")  # the step's work runs where this test changes it
     project = small_project(tmp_path / "project", raw_sessions, TWO[:1])
     widget = _open(project, in_folder)
 
@@ -225,6 +231,7 @@ def _digest(path):
 def test_stop_ends_a_local_run_at_the_next_frame(tmp_path, raw_sessions, in_folder, monkeypatch):
     """Stop pressed while the first frame of a redo is extracted: the run stops at that frame, and the recording
     keeps the extraction it had."""
+    monkeypatch.setenv("MOSEQ2_STEPS_IN_PROCESS", "1")  # the step's work runs where this test changes it
     from moseq2_extract.depth import loop
 
     project = small_project(tmp_path / "project", raw_sessions, TWO[:1], num_frames=20)
@@ -244,6 +251,7 @@ def test_stop_ends_a_local_run_at_the_next_frame(tmp_path, raw_sessions, in_fold
 
     def stop_at_the_first_frame():
         widget.stop()
+        time.sleep(1.0)  # the stop reaches the step's log within a second
         real_checkpoint()
 
     monkeypatch.setattr(loop, "checkpoint", stop_at_the_first_frame)

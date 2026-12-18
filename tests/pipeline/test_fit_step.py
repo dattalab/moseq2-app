@@ -7,7 +7,8 @@ once there is a model, the target syllable length (the changepoints' median,
 or a length set on the page), where it runs and more settings. Its button
 saves the settings changed on the page and starts the fit outside the
 notebook's kernel (``moseq2_model.project.start``): a child process of its own
-on this computer, or a SLURM job, so closing the notebook leaves it running.
+on this computer, which ends with the kernel, or a SLURM job, which keeps running
+when the notebook closes.
 The settings it saves reach the fit as the same options typed on the command
 line do. The GUI follows the fit's progress file while it shows the fit, a GUI
 opened later picks the fit up, and Stop ends it with the model from before
@@ -55,8 +56,8 @@ from moseq2_common.yaml import read_yaml, write_yaml
 LONG = 1000
 
 #: What "Where it runs" says under its title (W44).
-W44 = ("Fitting runs apart from this notebook: closing it or restarting its kernel leaves the fit running, and this "
-       "step picks it up again when you run the cell.")
+W44 = ("Fitting on this computer runs in a process of its own that ends when this notebook's kernel closes or "
+       "restarts; on the cluster it keeps running, and this step picks it up again when you run the cell.")
 #: Fit model waiting for Scores and changepoints (W43).
 WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. Run it first."
 #: A time of day today as the GUI writes it (``moseq2_common.clock.time_of_day``).
@@ -184,9 +185,9 @@ def test_start_saves_the_settings_and_fits_outside_the_kernel(tmp_path, in_folde
     assert saved["computing"]["fit-model"].get("cores") is None
     fit = model.fit_run(project)
     assert fit.state == "running"
-    # a child process of its own, leading a session of its own, so it outlives the kernel
+    # a child process of its own, in the kernel's session, which ends with the kernel
     assert fit.pid != os.getpid()
-    assert os.getsid(fit.pid) == fit.pid != os.getsid(0)
+    assert os.getsid(fit.pid) == os.getsid(0)
     assert read_yaml(str(_models(project) / "fit-job.yaml"))["job"]["target_duration"] == 0.5
     assert (run["where"], run["total"]) == ("this computer", LONG)
     assert widget.status["state"] == "running"
@@ -627,7 +628,7 @@ def test_a_fit_killed_while_the_kernel_was_gone_is_still_about_memory(tmp_path, 
     ended.wait()
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     write_yaml({"where": "notebook", "pid": ended.pid, "host": socket.gethostname(), "started": now,
-                "own_session": True, "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": LONG},
+                "log": "fit-job.log", "settings_file": "fit-job.yaml", "rounds": LONG},
                str(_models(project) / "fit-submitted.yaml"))
     (_models(project) / "fit-progress.json").write_text(
         '{"state": "running", "stage": "", "done": 12, "total": %d, "updated": "%s", "message": null, "fix": null, '

@@ -373,16 +373,28 @@ function updatedText(time) {
 
 // Repaint a GUI (`paint`) when its run changes, except when all that moved is when the page last heard from it:
 // then only the "Last updated" under `root` changes, so a setting being typed in or a list open is not rebuilt
-// every few seconds.
-function onRunChange(model, root, paint) {
+// every few seconds. A GUI that gives `patch` has it update its rows in place when all that moved besides is how
+// far its rows have counted (each item's `done` and `step_times`), so a list being scrolled or a button being
+// clicked is not rebuilt under the pointer while a run counts.
+function onRunChange(model, root, paint, patch = null) {
   const rest = () => { const { checked, ...others } = model.get("run"); return JSON.stringify(others); };
-  let before = rest();
+  const shape = () => {
+    const { checked, items, ...others } = model.get("run");
+    const kept = Object.fromEntries(Object.entries(items || {}).map(([key, item]) => {
+      const { done, step_times, ...state } = item;
+      return [key, state];
+    }));
+    return JSON.stringify({ ...others, items: kept });
+  };
+  let before = rest(), beforeShape = shape();
   model.on("change:run", () => {
-    const now = rest();
+    const now = rest(), nowShape = shape();
     if (now !== before) {
+      const counted = patch && nowShape === beforeShape;
       before = now;
-      paint();
-      return;
+      beforeShape = nowShape;
+      if (counted) patch(model.get("run"));
+      else paint();
     }
     const text = updatedText(model.get("run").checked);
     root.querySelectorAll(".m2-updated").forEach((el) => { el.textContent = text; });

@@ -6,7 +6,8 @@ the project and writes nothing: "What this run will do" is
 its startup probe failed, shown in its row with the error and the fix, and left
 out of the button's count), "Where it runs" and "More settings" show the
 project's saved settings. Pressing the
-button runs ``moseq2_extract.project.extract`` in the background with the
+button runs ``moseq2_extract.project.extract`` in a process of its own that ends
+with the kernel (``moseq2_app.notebook._widget``), with the
 settings changed on the page, which it saves first, as ``moseq2 extract`` saves
 the options typed. It first measures each recording not measured yet, one at a
 time: the recording's row shows it being measured (the stage
@@ -347,7 +348,7 @@ class ExtractWidget(RunningStep):
     def _work(self, settings: Mapping, reporter):
         from moseq2_extract import project as extraction_steps
 
-        return extraction_steps.extract(self.project, settings=self._typed(settings), reporter=reporter)
+        return self._apart(extraction_steps.extract, reporter, project=self.project, settings=self._typed(settings))
 
     def _finish(self, outcome: capture.Outcome) -> dict:
         from moseq2_common.errors import ExpectedError, StepStopped

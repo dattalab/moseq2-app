@@ -22,8 +22,8 @@ changed on the page, which it saves first, as ``moseq2 fit-model`` saves the
 options typed; a target set back to the changepoints' median is saved as
 ``--target-duration median`` saves it, so the fit aims for whatever their
 median is when it runs. The fit runs outside the notebook's kernel, in a child
-process of its own on this computer or as a SLURM job, so closing the notebook
-or restarting its kernel leaves it running (W44). While the page shows a fit
+process of its own on this computer, which ends when the kernel closes or
+restarts, or as a SLURM job, which keeps running (W44). While the page shows a fit
 running, it asks every few seconds (``poll``) where the fit stands
 (``moseq2_model.project.fit_run``): its round, with a bar and the time the
 rounds have left (``FitRun.step_times``), and the fit's latest line about
@@ -71,9 +71,9 @@ THE_MODEL = ("target_duration",)
 WHERE_IT_RUNS = ("cluster_type", "cores", "partition", "memory", "wall_time")
 MORE_SETTINGS = ("num_iter", "robust")
 
-#: What "Where it runs" says under its title (W44).
-RUNS_APART = ("Fitting runs apart from this notebook: closing it or restarting its kernel leaves the fit running, "
-              "and this step picks it up again when you run the cell.")
+#: What "Where it runs" says under its title (W44; Claude's draft, for John).
+RUNS_APART = ("Fitting on this computer runs in a process of its own that ends when this notebook's kernel closes or "
+              "restarts; on the cluster it keeps running, and this step picks it up again when you run the cell.")
 
 #: The target syllable length's two choices: the changepoints' median, or a length set on the page (Claude's
 #: drafts).

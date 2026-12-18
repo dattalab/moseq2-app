@@ -83,6 +83,7 @@ function timeLeftInRow(item) {
 }
 
 function planRow(r, item) {
+  const shownState = item ? rowState(item) : "";
   let chip;
   if (item && rowState(item) === "waiting" && item.state === "running") item = { ...item, state: "waiting" };
   if (item) {
@@ -92,7 +93,7 @@ function planRow(r, item) {
       : item.state === "cancelled" ? h("span", { class: "m2-chip muted" }, "Cancelled")
       : item.state === "starting" ? h("span", { class: "m2-chip new" }, "Initializing extraction")
       : item.state === "waiting" || item.state === "stopped" ? h("span", { class: "m2-chip muted" }, "Waiting")
-      : h("span", { class: "m2-chip new" }, extractingText(item));
+      : h("span", { class: "m2-chip new m2-counting" }, extractingText(item));
   } else {
     const p = PLAN[r.plan] || PLAN.new;
     const tip = r.plan === "in progress" || r.plan === "done" ? r.reason || null
@@ -102,12 +103,12 @@ function planRow(r, item) {
   }
   const running = item && (item.state === "running" || item.state === "done");
   const extracting = item && item.state === "running" && item.stage !== MEASURING;
-  return h("div", { class: "m2-plan-row" },
+  return h("div", { class: "m2-plan-row", "data-key": r.id, "data-state": shownState },
     h("span", { class: r.plan === "done" && !item ? "m2-check-name m2-dim" : "m2-check-name" }, r.label),
     chip,
     r.meta || extracting ? h("div", { class: "m2-plan-meta" },
       h("span", { class: "m2-check-meta" }, r.meta || ""),
-      extracting ? h("span", { class: "m2-check-meta" }, timeLeftInRow(item)) : null) : null,
+      extracting ? h("span", { class: "m2-check-meta m2-left" }, timeLeftInRow(item)) : null) : null,
     running ? h("div", { class: "m2-bar" }, h("span", { style: `width: ${item.state === "done" ? 100 : percent(item)}%` })) : null,
     item && item.problem && item.problem.title ? problemPanel(item.problem, "m2-in-row")
       : !item && r.problem && r.problem.title ? problemPanel(r.problem, "m2-in-row") : null);
@@ -238,7 +239,28 @@ function render({ model, el }) {
       actionFooter(run, targets)].filter(Boolean));
   }
 
-  onRunChange(model, root, paint);
+  // How far each extracting row has counted, updated in place (`onRunChange`); a row whose count moved it to
+  // another state (a recording measured, now waiting for its extraction) repaints the window.
+  function patch(run) {
+    const rows = [...root.querySelectorAll(".m2-plan-row[data-key]")];
+    if (rows.some((rowEl) => run.items && run.items[rowEl.dataset.key]
+        && rowState(run.items[rowEl.dataset.key]) !== rowEl.dataset.state)) {
+      paint();
+      return;
+    }
+    for (const rowEl of rows) {
+      const item = run.items && run.items[rowEl.dataset.key];
+      if (!item || item.state !== "running") continue;
+      const chip = rowEl.querySelector(".m2-counting");
+      if (chip) chip.textContent = extractingText(item);
+      const left = rowEl.querySelector(".m2-left");
+      if (left) left.textContent = timeLeftInRow(item);
+      const fill = rowEl.querySelector(".m2-bar > span");
+      if (fill) fill.style.width = `${percent(item)}%`;
+    }
+  }
+
+  onRunChange(model, root, paint, patch);
   model.on("change:recordings", paint);
   model.on("change:problem", paint);
   model.on("change:sections", paint);

@@ -170,8 +170,17 @@ def _git() -> dict | str | None:
     return {"commit": commit.stdout.strip(), "uncommitted_changes": bool(status.stdout.strip())}
 
 
+def front_end() -> str:
+    """The front end running the step: ``cli``, ``notebook`` or ``script`` (``_invocation``)."""
+    return _invocation()[0]
+
+
 def _invocation() -> tuple[str, str | None]:
-    """The front end running the step, and the command typed when it is a command."""
+    """The front end running the step, and the command typed when it is a command. A step's own process
+    (``moseq2_common.apart``) is run by the front end that started it, which ``MOSEQ2_FRONT_END`` names."""
+    started_by = os.environ.get("MOSEQ2_FRONT_END")
+    if started_by in ("notebook", "script"):
+        return started_by, None
     context = click.get_current_context(silent=True)
     if context is not None:
         name = context.find_root().info_name or ""
