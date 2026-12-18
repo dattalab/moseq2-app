@@ -90,8 +90,8 @@ started leaves that one's record, lock and progress as they are.
 
 ``label_recordings(project)`` labels new recordings with the project's model as
 it is: every included recording it was not fitted to and labels nothing of yet
-(``recordings_to_label``). ``moseq2 apply-model`` and the notebook's Apply model
-step reach it through ``moseq2_app.apply``, which brings the PC scores up to date
+(``recordings_to_label``). ``moseq2 apply-model`` and the Apply model
+window reach it through ``moseq2_app.apply``, which brings the PC scores up to date
 first; ``start_labelling`` starts the same run for the notebook and returns at
 once. Labelling runs as a fit does, from the same job file and its ``job:``
 block (which says ``labelling``), holding the same claim and lock, so a fit and
@@ -162,6 +162,7 @@ from moseq2_common.changepoints import read_changepoints
 from moseq2_common.clock import time_of_day
 from moseq2_common.computing import gigabytes, hours
 from moseq2_common.errors import ExpectedError, StepRunning, StepStopped, in_sentence
+from moseq2_common.help_pages import APPLY_PAGE
 from moseq2_common.options import Options, check_top_level, read_config, read_settings, save_settings, \
     setting_fields, setting_named, unknown_names
 from moseq2_common.project import LOCK_FOLDER, Project, check_not_old, earlier_out_of_date, going_ahead, \
@@ -1694,8 +1695,10 @@ STARTING = stages.STARTING
 LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
 #: The wait while an input the step reads is missing, so it refuses (W28) rather than asks (Claude's draft).
 WAITING_NO_SCORES = "Waiting for Scores and changepoints: this project has no PC scores yet. Run it first."
-#: What a reason adds about an included recording the model doesn't cover (Claude's draft).
-ADDED_NOTE = " (Analysis leaves {it} out until Apply model labels {it} or the model is fitted again)"
+#: What a reason adds about an included recording the model doesn't cover (Claude's draft): Apply model is not one of
+#: the notebook's cells, so it names the help page that says how to open it.
+ADDED_NOTE = (" (Analysis leaves {it} out until Apply model labels {it} or the model is fitted again; the help page "
+              f'"{APPLY_PAGE}" says how to open Apply model)')
 
 
 def started_elsewhere(run: FitRun) -> str:

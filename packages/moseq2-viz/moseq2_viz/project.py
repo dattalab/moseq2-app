@@ -115,6 +115,7 @@ from moseq2_common import capture, report, syllables
 from moseq2_common.bookkeeping import BookkeepingError, load, resolve_path, session_index, sessions_folder
 from moseq2_common.clock import time_of_day
 from moseq2_common.errors import ExpectedError, in_sentence, with_list
+from moseq2_common.help_pages import APPLY_PAGE
 from moseq2_common.options import read_settings, save_settings, setting_fields, unknown_names
 from moseq2_common.project import Project, StepStatus, check_not_old, earlier_out_of_date, going_ahead, step_lock
 from moseq2_common.records import Record, check_inputs, start_record, unchanged
@@ -258,8 +259,9 @@ NOTHING_INCLUDED_FIX = ("include the recordings to analyze again in the notebook
 #: A recording's labels and scores that don't line up, and a recording the scores don't hold (Claude's drafts).
 LABELS_MISMATCH = ("The model in {model} has {labels} labels for {key}, and the PC scores in {scores} have {frames} "
                    "frames for it, so its labels can't be matched to its frames.")
-LABELS_MISMATCH_FIX = ("label it again with Apply model (`moseq2 apply-model`), or fit the model again on these "
-                       "scores (`moseq2 fit-model`).")
+LABELS_MISMATCH_FIX = ("label it again with Apply model (`moseq2 apply-model`; the help page "
+                       f'"{APPLY_PAGE}" says how to open it in the notebook), or fit the model again on these scores '
+                       "(`moseq2 fit-model`).")
 NO_SCORES = "The PC scores in {scores} have no frames for {key}, which the model labels."
 NO_SCORES_FIX = "compute the scores again (`moseq2 scores-and-changepoints`), then run `moseq2 analyze` again."
 #: View settings that don't go together (Claude's draft): the problem as ``group_stats.check_choices`` says it.
@@ -638,7 +640,8 @@ def _write_measures(ctx: _Context, record: Record) -> None:
         index = indexes[uuid]
         if len(labels) not in (len(index), syllable_results.labelled_rows(ctx.run, len(index))):
             raise ExpectedError(LABELS_MISMATCH.format(model=ctx.model, labels=len(labels), key=key, scores=ctx.scores,
-                                                       frames=len(index)), fix=LABELS_MISMATCH_FIX)
+                                                       frames=len(index)), fix=LABELS_MISMATCH_FIX,
+                                help_page=APPLY_PAGE)
         index = index[:len(labels)]
         found, _, pooled = syllable_results.syllable_rows(key, uuid, labels, index, measures, fps, shown, n)
         minutes = pooled["frames"] / fps / 60.0

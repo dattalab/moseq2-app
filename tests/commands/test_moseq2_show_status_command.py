@@ -345,9 +345,9 @@ def test_extraction_diagnostics_reads_what_it_saved_and_compares_nothing(tmp_pat
 
     _save_comparison(project, [KEYS[0]])
     assert _entry(_json(project)["check-extractions"]) == {
-        "state": "current", "text": "1 of 2 recordings extracted unusually."}
+        "state": "current", "text": "1 of 2 recordings had the most extreme values: a place to start looking."}
     _save_comparison(project)
-    assert _lines(project)["Extraction diagnostics"] == "Every recording extracted as expected."
+    assert _lines(project)["Extraction diagnostics"] == "No recording's values were far from the others'."
 
     # what a run saved, no longer up to date: run with another mouse threshold, or an extraction made again since
     threshold = diagnostics._options(project).mouse_threshold

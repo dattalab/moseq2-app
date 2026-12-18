@@ -18,7 +18,7 @@ are, and without a terminal stops naming ``--even-if-out-of-date``
 (``moseq2_app.cli.decided``).
 
 ``moseq2 apply-model`` labels new recordings with the project's model
-(``moseq2_app.apply.apply_model``, which the notebook's Apply model step calls
+(``moseq2_app.apply.apply_model``, which the Apply model window calls
 too): every included recording the model labels nothing of, after computing
 the PC scores again when they are not up to date. It runs as a fit does, from
 ``config.yaml``'s ``computing.apply-model`` block, with the same ``--wait`` and

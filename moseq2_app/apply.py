@@ -1,5 +1,5 @@
-"""Apply model: labelling new recordings with the project's own model, the project layer of the notebook's Apply
-model step and ``moseq2 apply-model``.
+"""Apply model: labelling new recordings with the project's own model, the project layer of the Apply
+model window and ``moseq2 apply-model``.
 
 The model is the project's, ``models/model.p``, and its PCA the project's,
 ``_pca/pca.h5``, each at its fixed place; nothing is picked. ``apply_model``

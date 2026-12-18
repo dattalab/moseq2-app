@@ -1,4 +1,5 @@
-"""Extraction diagnostics: which recordings extracted unusually, why, and how every recording compares.
+"""Extraction diagnostics: the recordings with the most extreme values, worth looking at first, why, and how every
+recording compares.
 
 ``check_extractions(project)`` is the step's project layer: the notebook's
 Extraction diagnostics GUI (``moseq2_app.notebook.diagnostics``) and
@@ -18,11 +19,13 @@ there are now, each unchanged since, covering every recording the project
 lists, with the ``mouse_threshold`` set now and every file it wrote there, its
 exports included.
 
-The tests are in ``moseq2_app.validation``: an outlier
-test across the recordings' mean scalars, and for each recording the share of
-its frames the camera dropped, with no animal, where the animal barely moves,
-where it measures very small and whose scalars could not be measured, each
-named at five percent. A recording whose first frames average no more than
+The tests are in ``moseq2_app.validation``: a comparison
+of the recordings' mean scalars that names a recording far from the others,
+and for each recording the share of its frames the camera dropped, with no
+animal, where the animal barely moves, where it measures very small and whose
+scalars could not be measured, each named at five percent. They suggest where to
+start looking rather than judge an extraction, and a project of ordinary
+recordings can have none named. A recording whose first frames average no more than
 ``DiagnosticsOptions.mouse_threshold`` holds no animal there. Each reason is a
 plain sentence (``reasons``); a recording that stands out from the others is
 said to look bigger, smaller, longer, shorter, taller or flatter, or to move
@@ -164,7 +167,8 @@ _FLAGGED_COLOUR, _OTHER_COLOUR = "#fab219", "#8c8c8c"
 
 @dataclass(frozen=True)
 class Flagged:
-    """A recording that extracted unusually: its session key, why, and its clip (None without a movie)."""
+    """A recording worth a look, for its extreme values: its session key, why, and its clip (None without a
+    movie)."""
 
     key: str
     reasons: list[str]
@@ -273,16 +277,18 @@ def measure_behind(reason: str) -> str | None:
 
 
 def _standing_out(values: Mapping[str, Mapping[str, float]], key: str) -> tuple[str, bool]:
-    """The measure ``key`` stands out on most among the recordings in ``values``, by how many standard deviations
-    it lies from their mean, and whether it lies above."""
+    """The measure ``key`` stands out on most among the recordings in ``values``, by how many robust standard
+    deviations (1.4826 times the median absolute deviation) it lies from their median, as the comparison in
+    ``moseq2_app.validation`` measures it, and whether it lies above."""
     best, best_z = MEASURES[0]["key"], 0.0
     for measure in MEASURES:
         column = np.array([v[measure["key"]] for v in values.values()], dtype=float)
         column = column[np.isfinite(column)]
         value = values[key][measure["key"]]
-        if len(column) < 2 or not math.isfinite(value) or column.std() == 0:
+        spread = 1.4826 * np.median(np.abs(column - np.median(column))) if len(column) else 0.0
+        if len(column) < 2 or not math.isfinite(value) or spread == 0:
             continue
-        z = (value - column.mean()) / column.std()
+        z = (value - np.median(column)) / spread
         if abs(z) > abs(best_z):
             best, best_z = measure["key"], z
     return best, best_z >= 0
@@ -293,7 +299,7 @@ def _standing_out(values: Mapping[str, Mapping[str, float]], key: str) -> tuple[
 
 def check_extractions(project: Project, *, settings: Mapping | None = None, reuse_saved: bool = False,
                       reporter: Reporter | None = None) -> Diagnostics:
-    """Compare every extracted recording of ``project`` and say which extracted unusually (module docstring).
+    """Compare every extracted recording of ``project`` and name the ones worth looking at first (module docstring).
 
     ``settings`` are ``DiagnosticsOptions`` settings typed for this run, saved to ``config.yaml`` first. With
     ``reuse_saved`` (and no ``settings``), the last run's result is returned, nothing written, while it is up
@@ -391,8 +397,8 @@ def _check(project: Project, settings: Mapping | None) -> Diagnostics:
 
 #: Extraction diagnostics' status lines that are its own, in W43's form (Claude's drafts): what the last run found
 #: while it is up to date, and why it waits while no session is listed yet.
-DIAGNOSTICS_FLAGGED = "{n} of {total} recordings extracted unusually."
-DIAGNOSTICS_FINE = "Every recording extracted as expected."
+DIAGNOSTICS_FLAGGED = "{n} of {total} recordings had the most extreme values: a place to start looking."
+DIAGNOSTICS_FINE = "No recording's values were far from the others'."
 DIAGNOSTICS_WAITING_NONE = "Waiting for Extract, which hasn't been run yet. Run it first."
 #: Its reasons of its own (Claude's drafts, for John).
 NOT_COMPARED = "the comparison doesn't cover {names}"

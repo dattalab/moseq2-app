@@ -191,7 +191,9 @@ def test_a_recording_added_later_is_labelled_the_next_time_and_one_left_out_is_n
 
     found = step_status(added, "fit-model")
     assert (found.state, found.text) == ("stale", f"Out of date: the model doesn't cover {CAT[0]} (Analysis leaves it "
-                                                  "out until Apply model labels it or the model is fitted again).")
+                                                  "out until Apply model labels it or the model is fitted again; the "
+                                                  'help page "Applying a model to new recordings" says how to open '
+                                                  "Apply model).")
     assert [item["key"] for item in model.recordings_to_label(added)] == [CAT[0]]
 
     _apply(added)

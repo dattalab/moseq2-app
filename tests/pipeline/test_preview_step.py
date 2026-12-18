@@ -316,6 +316,8 @@ def test_the_pointers_lead_to_three_help_pages():
     from moseq2_app.notebook.preview import POINTERS
 
     assert [p["key"] for p in POINTERS] == ["early", "segmentation", "flip"]
+    assert [p["page"] for p in POINTERS] == ["Reporting a problem early in extraction",
+                                             "Fine-tuning the segmentation model",
+                                             "Fine-tuning the head and tail classifier"]
     for pointer in POINTERS:
-        assert pointer["link"].startswith("https://github.com/dattalab/moseq2-app/wiki/How-do-I-")
-        assert " " not in pointer["link"] and pointer["link"].endswith("%3F")
+        assert pointer["link"] == "https://github.com/dattalab/moseq2-app/wiki/" + pointer["page"].replace(" ", "-")

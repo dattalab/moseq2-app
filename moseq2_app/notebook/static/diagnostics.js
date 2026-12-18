@@ -1,4 +1,5 @@
-// Step 4, Extraction diagnostics. Top to bottom: the recordings that extracted unusually (why, Show extraction,
+// Step 4, Extraction diagnostics. Top to bottom: where to start looking, the recordings with the most extreme
+// values (why, Show extraction,
 // and apart from it a switch between keeping each and leaving it out); how every recording compares, a dot per
 // recording on each measure, where clicking dots picks the recordings to follow; the picked recordings' per-frame
 // measure on one timeline that zooms and pans, over the band most frames of every recording fall in; two-panel
@@ -281,12 +282,13 @@ function render({ model, el }) {
 
   // ---- the tooltip, for the dots and the timeline: values lead, names follow
   function showTip(event, rows, heading) {
-    tip.replaceChildren(
+    tip.replaceChildren(...[
       heading ? h("div", { class: "m2-tip-head" }, heading) : null,
-      rows.map((r) => h("div", { class: "m2-tip-row" },
+      ...rows.map((r) => h("div", { class: "m2-tip-row" },
         r.color ? h("span", { class: "m2-tip-key", style: `border-top-color: ${r.color}` }) : null,
         h("span", { class: "m2-tip-value" }, r.value),
-        h("span", { class: "m2-tip-name" }, r.name))));
+        h("span", { class: "m2-tip-name" }, r.name))),
+    ].filter(Boolean));
     tip.hidden = false;
     const box = root.getBoundingClientRect();
     const x = event.clientX - box.left, y = event.clientY - box.top;
@@ -296,7 +298,7 @@ function render({ model, el }) {
   }
   const hideTip = () => { tip.hidden = true; };
 
-  // ---- Recordings to check
+  // ---- Where to start looking
   const showing = (id) => model.get("picked").includes(id) && spanSet();
 
   function keepSwitch(r) {
@@ -330,11 +332,14 @@ function render({ model, el }) {
   function flaggedSection() {
     const all = recordings(), list = all.filter((r) => r.reasons.length);
     return h("div", { class: "m2-section" },
-      h("div", { class: "m2-section-title" }, "Recordings to check"),
-      h("div", { class: "m2-section-lead" }, list.length
-        ? `${list.length} of ${all.length} recordings extracted unusually. Show each one's extraction and decide `
-          + "whether to keep it or leave it out; most turn out fine."
-        : "Every recording extracted as expected."),
+      h("div", { class: "m2-section-title" }, "Where to start looking"),
+      h("div", { class: "m2-section-lead" }, list.length > 1
+        ? `It's worth looking over a handful of extractions. These ${list.length} had the most extreme values of `
+          + `the ${all.length}, so they're a good place to start; most turn out fine.`
+        : list.length
+          ? `It's worth looking over a handful of extractions. This one had the most extreme values of the `
+            + `${all.length}, so it's a good place to start; most turn out fine.`
+          : "No recording's values were far from the others'. It's still worth looking over a few extractions."),
       list.map(flaggedCard));
   }
 
@@ -423,7 +428,7 @@ function render({ model, el }) {
       hit.style.cursor = "pointer";
       const state = picked.includes(r.id) ? "Click to stop following it" : "Click to follow it frame by frame";
       showTip(event, [{ value: `${valueText(r.values[measure.key])} ${measure.unit}`,
-        name: flagged.has(r.id) ? "flagged" : "" }], [h("b", {}, r.label), h("span", { class: "m2-tip-name" }, ` · ${state}`)]);
+        name: flagged.has(r.id) ? "worth a look" : "" }], [h("b", {}, r.label), h("span", { class: "m2-tip-name" }, ` · ${state}`)]);
     });
     hit.addEventListener("pointerleave", () => { placeAt(ring, null); hideTip(); });
     hit.addEventListener("click", (event) => { const r = nearest(event); if (r) { hideTip(); togglePick(r.id); } });
@@ -436,7 +441,7 @@ function render({ model, el }) {
       h("div", { class: "m2-section-head" },
         h("div", { class: "m2-section-title" }, "How every recording compares"), exportButton(model)),
       h("div", { class: "m2-section-lead" },
-        "One dot per recording: flagged ones in amber (ringed in amber once followed), followed ones in their colour "
+        "One dot per recording: the ones worth a look in amber (ringed in amber once followed), followed ones in their colour "
         + `on the timeline below. Click any dot to follow that recording frame by frame (up to ${limits.picked} at `
         + "once); hover a dot to see which it is."),
       model.get("measures").map((m) => h("div", { class: "m2-strip-row" },
@@ -448,7 +453,7 @@ function render({ model, el }) {
     return h("span", { class: "m2-pick" },
       h("span", { class: "m2-pick-key", style: `border-top-color: ${p.color}` }),
       h("span", {}, p.label),
-      p.flagged ? h("span", { class: "m2-tag" }, "flagged") : null,
+      p.flagged ? h("span", { class: "m2-tag" }, "worth a look") : null,
       h("button", { class: "m2-pick-remove", type: "button", "aria-label": `Stop following ${p.label}`,
         title: "Stop following it", onclick: () => togglePick(p.id) }, "×"));
   }
@@ -460,7 +465,7 @@ function render({ model, el }) {
       disabled: !others.length,
       onchange: (e) => { if (e.target.value) togglePick(e.target.value); } },
       h("option", { value: "" }, "Follow another recording…"),
-      others.map((r) => h("option", { value: r.id }, r.reasons.length ? `${r.label} (flagged)` : r.label)));
+      others.map((r) => h("option", { value: r.id }, r.reasons.length ? `${r.label} (worth a look)` : r.label)));
   }
 
   function timelineSection() {
@@ -766,7 +771,7 @@ function render({ model, el }) {
       h("div", { class: "m2-clip-head" },
         h("span", { class: "m2-pick-key", style: `border-top-color: ${p.color}` }),
         h("span", { class: "m2-card-name" }, p.label),
-        p.flagged ? h("span", { class: "m2-tag" }, "flagged") : null),
+        p.flagged ? h("span", { class: "m2-tag" }, "worth a look") : null),
       body,
       h("div", { class: "m2-clip-foot" },
         h("button", { class: "m2-button quiet", type: "button", "aria-expanded": "true",

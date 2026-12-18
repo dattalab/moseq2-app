@@ -6,15 +6,11 @@
 // the button. Labelling runs outside the notebook's kernel, as a fit does; while it runs, the page asks Python
 // every few seconds how far it has got, and Stop ends it. While labelling started elsewhere computes the scores
 // and changepoints first, the status says so, the button is held and the page asks after it until it ends
-// (`status.elsewhere`). State from Python: `status`, `results`, `sections`, `saved`, `run`, `lines` and
+// (`status.elsewhere`). State from Python: `status`, `results`, `sections`, `saved`, `run`, `lines`, `help_page` and
 // `problem`.
 
 // How often, in milliseconds, the page asks where running labelling stands.
 const POLL_EVERY = 3000;
-
-// The help page, at its wiki address.
-const HELP_TITLE = "How do I Apply a MoSeq Model to New Data?";
-const HELP_PAGE = "https://github.com/dattalab/moseq2-app/wiki/How-do-I-Apply-a-MoSeq-Model-to-New-Data%3F";
 
 function spinnerStatus(text, bar, checked) {
   return h("div", { class: "m2-status" },
@@ -75,11 +71,13 @@ function applySections(sections, values, setValue) {
     s.fields.filter((f) => shown(f, values)).map((f) => row(f, control(f, values[f.key], (v) => setValue(f.key, v))))));
 }
 
-// The help page, in a band of its own under the sections, lined up with their text.
-function helpLine() {
+// The help page (`help_page`: its name and address from Python), in a band of its own under the sections, lined up
+// with their text.
+function helpLine(help) {
+  if (!help || !help.page) return null;
   return h("div", { class: "m2-section" },
     h("div", { class: "m2-section-lead", style: "margin: 10px 0 6px 0" }, "Adding recordings to a project with a model: see ",
-      h("a", { class: "m2-doc", href: HELP_PAGE, target: "_blank", rel: "noopener" }, HELP_TITLE), "."));
+      h("a", { class: "m2-doc", href: help.link, target: "_blank", rel: "noopener" }, help.page), "."));
 }
 
 // While labelling runs: where, that it outlives the notebook, and Stop. Otherwise the run footer.
@@ -112,7 +110,7 @@ function render({ model, el }) {
       runWarnings(run, model.get("lines")),
       newRecordings((model.get("results") || {}).to_label || [], scroll),
       ...applySections(model.get("sections"), draft, (k, v) => { draft = { ...draft, [k]: v }; paint(); }),
-      helpLine(),
+      helpLine(model.get("help_page")),
       applyFooter(status, run, () => model.send({ action: "start", settings: draft }), () => model.send({ action: "stop" })),
     ].filter(Boolean));
   }

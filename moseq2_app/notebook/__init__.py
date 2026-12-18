@@ -3,8 +3,9 @@
 Each function opens its step's GUI on the project in the kernel's working folder,
 where the notebook sits: ``setup``, ``extraction_preview``, ``extract``,
 ``diagnostics``, ``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``name_syllables``,
-``assign_groups`` and ``analysis``, and ``apply_model``, which labels recordings
-added to the project after the model was fitted. Running a cell only opens the
+``assign_groups`` and ``analysis``. ``apply_model`` opens the same way but is
+not one of the notebook's cells: it labels recordings added to the project after
+the model was fitted, in a cell a person adds as its help page says. Running a cell only opens the
 GUI; its buttons do the work through the step's project layer
 (``moseq2_<package>.project``, or ``moseq2_viz.names`` for Name syllables,
 ``moseq2_app.groups`` for Assign groups and ``moseq2_app.apply`` for Apply

@@ -291,7 +291,8 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
         "train-pca": trained,
         "scores-and-changepoints": ("stale", f"Out of date: {scores_reason}.", None),
         "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out until Apply model "
-                               "labels it or the model is fitted again).",
+                               "labels it or the model is fitted again; the help page "
+                               '"Applying a model to new recordings" says how to open Apply model).',
                       f"Scores and changepoints is out of date: {scores_reason}."),
     })
 
@@ -300,7 +301,9 @@ def test_a_recording_added_and_extracted_is_scored_with_the_pca_as_it_is(chain, 
         "train-pca": trained,
         "scores-and-changepoints": ("current", "Up to date: computed for all 4 included recordings, {T}.", None),
         "fit-model": ("stale", f"Out of date: the model doesn't cover {W} (Analysis leaves it out until Apply model "
-                               "labels it or the model is fitted again); Scores and changepoints ran again since the "
+                               "labels it or the model is fitted again; the help page "
+                               '"Applying a model to new recordings" says how to open Apply model); '
+                               "Scores and changepoints ran again since the "
                                "model was fitted ({T}).", None),
     })
 
@@ -692,7 +695,8 @@ def _first_extraction(project) -> tuple[str, Path]:
 def test_diagnostics_is_up_to_date_after_it_compared(compared):
     state, text, note = _diagnostics(compared)
     assert state == "current" and note is None
-    assert re.fullmatch(r"(\d+ of 4 recordings extracted unusually|Every recording extracted as expected)\.", text)
+    assert re.fullmatch(r"\d+ of 4 recordings had the most extreme values: a place to start looking\.|"
+                        r"No recording's values were far from the others'\.", text)
 
 
 def test_diagnostics_goes_out_of_date_when_an_extraction_is_run_again(compared):

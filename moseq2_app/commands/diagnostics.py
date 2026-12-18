@@ -2,7 +2,7 @@
 
 It runs the step the notebook's Extraction diagnostics GUI runs
 (``moseq2_app.diagnostics.check_extractions``): it compares every extracted
-recording, names each one that extracted unusually with why as a warning, and
+recording, names each one with the most extreme values with why as a warning, and
 says where it saved the clips, the chart, the list of what it found and the
 numbers behind them (its exports). A --mouse-threshold typed as an option is saved
 to the project first. Leaving a recording out is a setting of ``moseq2 setup``.
@@ -32,10 +32,14 @@ def summary_lines(project, found) -> tuple[list[str], list[str], list[str]]:
 
     n, total = len(found.flagged), len(found.values)
     if n:
-        head = [f"{n} of {total} recordings extracted unusually. Watch each one's clip and decide whether to leave "
-                "it out; most turn out fine."]
+        head = [(f"It's worth looking over a handful of extractions. These {n} had the most extreme values of the "
+                 f"{total}, so they're a good place to start: watch each one's clip. Most turn out fine.")
+                if n > 1 else
+                (f"It's worth looking over a handful of extractions. This one had the most extreme values of the "
+                 f"{total}, so it's a good place to start: watch its clip. Most turn out fine.")]
     else:
-        head = [f"Every recording extracted as expected ({total} compared)."]
+        head = [f"No recording's values were far from the others' ({total} compared). It's still worth looking over "
+                "a few extractions."]
     warnings = [f"{item.key}: {'; '.join(item.reasons)}."
                 + (f" Its clip: {relative_path(project, item.clip)}" if item.clip is not None else "")
                 for item in found.flagged]
@@ -48,16 +52,16 @@ def summary_lines(project, found) -> tuple[list[str], list[str], list[str]]:
     return head, warnings, tail
 
 
-@click.command("check-extractions", short_help="Point out the recordings that extracted unusually, to watch "
-                                                "before going on.")
+@click.command("check-extractions", short_help="Point out the recordings with the most extreme values, a place "
+                                                "to start looking before going on.")
 @settings_flags(DiagnosticsOptions)
 @common_options
 @click.pass_context
 def check_extractions(ctx, quiet, debug, **_):
-    """Point out the recordings that extracted unusually, and say why.
+    """Point out the recordings with the most extreme values, a place to start looking, and say why.
 
     Run it in the project folder once every recording is extracted. It compares the recordings and names each
-    one that stands out from the others or lost frames, then saves a 20-second clip of each, a chart of how
+    one far from the others or with many frames lost, missing the animal or hard to measure, then saves a 20-second clip of each, a chart of how
     every recording compares and a list of what it found in the project's _diagnostics folder. A setting typed
     as an option is saved to the project first.
     """

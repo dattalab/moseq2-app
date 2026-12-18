@@ -2,9 +2,9 @@
 
 ``MoSeq2-Pipeline.ipynb`` is the Welcome cell and then, for each of the ten
 steps in order, its header and a two-line cell: the step's import from
-``moseq2_app.notebook`` and its call. After the ten comes Apply model, the cell
-a person runs for recordings added after the fit, with a header of its own and
-no step number. It is the only notebook in ``notebooks/``.
+``moseq2_app.notebook`` and its call. It ends at Analysis: Apply model, and any
+other tool outside the main pipeline, is not one of its cells (its help page
+tells a person how to add the cell). It is the only notebook in ``notebooks/``.
 
 Every header is drawn in its step's phase colour, the colour ``kit.css`` gives
 the step's GUI, and no phase colour can be taken for a status colour (red,
@@ -47,7 +47,7 @@ STEPS = (
 )
 #: The step that saves nothing, which ``moseq2 show-status`` leaves out.
 PREVIEW = "Extraction preview"
-#: The cell after the ten steps, the same way.
+#: The window a person adds a cell for, outside the notebook's steps, the same way.
 APPLY = ("apply_model", "apply", "Apply model")
 #: Each GUI phase as the headers name it.
 PHASE_NAMES = {"extraction": "Extraction", "pca": "PCA", "modeling": "Modeling", "analysis": "Analysis"}
@@ -107,7 +107,7 @@ def _widget_phase(module, title):
 
 
 def test_each_step_cell_is_two_lines():
-    assert _code() == [f"from moseq2_app.notebook import {step}\n{step}()" for step, _, _ in (*STEPS, APPLY)]
+    assert _code() == [f"from moseq2_app.notebook import {step}\n{step}()" for step, _, _ in STEPS]
 
 
 def test_the_steps_are_numbered_1_to_10_in_order():
@@ -121,22 +121,21 @@ def test_the_steps_are_numbered_1_to_10_in_order():
     assert cells[0]["cell_type"] == "markdown"
     pairs = list(zip(cells[1::2], cells[2::2]))
 
-    assert len(cells) == 1 + 2 * (len(STEPS) + 1) and len(pairs) == len(STEPS) + 1
+    assert len(cells) == 1 + 2 * len(STEPS) and len(pairs) == len(STEPS)
     for number, ((step, _, title), (header, code)) in enumerate(zip(STEPS, pairs), start=1):
         assert header["cell_type"] == "markdown" and code["cell_type"] == "code", step
         assert re.search(rf", step {number} of {len(STEPS)} {number} {re.escape(title)} ", _text(header)), _text(header)
         assert "".join(code["source"]).endswith(f"{step}()"), step
 
 
-def test_apply_model_is_the_last_cell_after_the_ten_steps():
-    """Apply model comes last, after Analysis: its header names it, takes no step number, and links the help page
-    that says when to run it."""
+def test_the_notebook_ends_at_analysis_and_leaves_apply_model_out():
+    """The last cell is Analysis's, and nothing in the notebook, the Welcome included, opens or mentions Apply
+    model."""
     header, code = _cells()[-2:]
 
-    assert header["cell_type"] == "markdown" and code["cell_type"] == "code"
-    assert "".join(code["source"]) == "from moseq2_app.notebook import apply_model\napply_model()"
-    assert " Apply model " in f" {_text(header)} " and " step " not in _text(header)
-    assert "How do I Apply a MoSeq Model to New Data?" in _text(header)
+    assert "".join(code["source"]) == "from moseq2_app.notebook import analysis\nanalysis()"
+    everything = "".join("".join(cell["source"]) for cell in _cells())
+    assert "apply_model" not in everything and "Apply model" not in everything
 
 
 def test_the_headers_use_the_guis_phase_colours():
@@ -144,8 +143,8 @@ def test_the_headers_use_the_guis_phase_colours():
     phases, _ = _kit_colours()
     headers = _cells()[1::2]
 
-    assert len(headers) == len(STEPS) + 1
-    for (_, module, title), header in zip((*STEPS, APPLY), headers):
+    assert len(headers) == len(STEPS)
+    for (_, module, title), header in zip(STEPS, headers):
         phase = _widget_phase(module, title)
         source = "".join(header["source"])
         edge = re.search(r"border-left: 4px solid (#[0-9a-f]{6})", source).group(1)
