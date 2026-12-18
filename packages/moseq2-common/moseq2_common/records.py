@@ -59,6 +59,7 @@ package, raises a ``StepInputError``, which the command line prints as a message
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import io
 import os
@@ -76,7 +77,7 @@ import numpy as np
 
 from moseq2_common.errors import ExpectedError
 from moseq2_common.slurm import terminated
-from moseq2_common.yaml import dump_block_yaml, read_yaml
+from moseq2_common.yaml import dump_block_yaml, read_record_yaml
 
 __all__ = ["RECORD_ATTRIBUTE", "InputError", "Record", "StepInputError", "atomic_output", "atomic_outputs",
            "check_inputs", "fingerprint", "find_record", "partial_name", "print_record_command", "read_record",
@@ -189,8 +190,14 @@ def _invocation() -> tuple[str, str | None]:
 
 def fingerprint(path: str | os.PathLike) -> dict:
     """``path``'s size and SHA-256: of the whole file up to ``SMALL_FILE``, else of its first and last 1 MB
-    (about 0.02 s for any size). No file time: a copy of a file has its fingerprint."""
-    path = Path(path)
+    (about 0.02 s for any size). No file time: a copy of a file has its fingerprint. Hashed once in this process
+    while the file is unchanged (``moseq2_common.reading.kept``)."""
+    from moseq2_common.reading import kept
+
+    return dict(kept("fingerprint", path, lambda: _fingerprint(Path(path))))
+
+
+def _fingerprint(path: Path) -> dict:
     stat = path.stat()
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -485,11 +492,21 @@ def _stored_text(path: Path) -> str | None:
 
 
 def read_record(path: str | os.PathLike) -> dict:
-    """The record of the output at ``path``, for display and checks; never settings to run on."""
-    text = _stored_text(Path(path))
-    if text is None:
-        raise FileNotFoundError(f"{path} carries no record.")
-    return read_yaml(io.StringIO(text))
+    """The record of the output at ``path``, for display and checks; never settings to run on. Parsed once in
+    this process while the file holding it is unchanged (``moseq2_common.reading.kept``), with the C parser
+    (``moseq2_common.yaml.read_record_yaml``); each call gets its own copy."""
+    from moseq2_common.reading import kept
+
+    path = Path(path)
+    holder = path if path.suffix == ".h5" else sidecar_path(path)
+
+    def parse():
+        text = _stored_text(path)
+        if text is None:
+            raise FileNotFoundError(f"{path} carries no record.")
+        return read_record_yaml(text)
+
+    return copy.deepcopy(kept("record", holder, parse))
 
 
 def find_record(target: str, cwd: str | os.PathLike | None = None) -> tuple[Path, str]:

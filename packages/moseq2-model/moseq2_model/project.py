@@ -174,6 +174,7 @@ from moseq2_common.syllables import AFTER_FIT, occurrences
 from moseq2_common.timestamps import frame_rate
 from moseq2_common.up_to_date import Input, Judged, Output, Setting, Step, Walk, input_entry
 from moseq2_common.yaml import dump_block_yaml, read_yaml
+from moseq2_model import stages
 from moseq2_model.options import FIT_JOB_CPUS, MODEL_STAGE, ApplyComputing, ApplyOptions, FitComputing, FitOptions, \
     check_targets, wall_time_hours
 
@@ -280,6 +281,9 @@ class FitRun:
     #: The latest steps of what ``done`` counts, as ``[seconds, done]`` marks (``moseq2_common.report.mark_step``),
     #: from which the time left is estimated: the rounds, recordings or stage's steps as its progress file kept them.
     step_times: list = field(default_factory=list)
+    #: The stage the run is at before its first round (or recording) ends, as its last status line said
+    #: (``moseq2_model.stages``); None for any other line.
+    starting: str | None = None
 
     @property
     def words(self) -> _Words:
@@ -1509,7 +1513,7 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
                pid=record.get("pid"), host=record.get("host"),
                done=progress.get("done") if progress is not None else 0, total=total, log=log,
                labelling=bool(record.get("labelling")), stage=stage if stage in AFTER_FIT else None,
-               finishing=bool(record.get("finishing")),
+               finishing=bool(record.get("finishing")), starting=stages.starting_line(stage),
                step_times=list(progress.get("step_times") or []) if progress is not None else [])
     finished = progress is not None and progress["state"] == "finished"
     if finished:
@@ -1684,7 +1688,8 @@ CURRENT_LABELLED = "Up to date: fitted to {n} of the {total} included recordings
 FITTING = "Fitting: round {done} of {total}, started {when}{where}."
 AFTER_FITTING = "Model fitted; {stage}: {done} of {total}, started {when}{where}."
 QUEUED = "Waiting in the cluster's queue since {when}."
-GETTING_READY = "Getting ready…"
+#: What a fit says until its process says which stage it is at.
+STARTING = stages.STARTING
 #: The progress while new recordings are labelled with the model, in W43's form.
 LABELLING = "Labelling {done} of {total} recordings, started {when}{where}."
 #: The wait while an input the step reads is missing, so it refuses (W28) rather than asks (Claude's draft).
@@ -1701,8 +1706,10 @@ def started_elsewhere(run: FitRun) -> str:
 
 
 def fit_running_text(run: FitRun) -> str:
-    """What Fit model's status says while ``run`` is queued or running (W43): "Getting ready…" for a fit no round
-    of which has ended; once the model is saved, the stage of the syllables' results it is at. A fit on the
+    """What Fit model's status says while ``run`` is queued or running (W43): for a fit no round of which has
+    ended, the stage it is at (``FitRun.starting``: loading the scores, setting up the model, compiling it), or
+    ``STARTING`` before its process says; for a fit continued from its save, that it continues, until its first
+    round there ends; for labelling no recording of which is done, the stage it is at; once the model is saved, the stage of the syllables' results it is at. A fit on the
     cluster says so, as does one started outside a notebook (``started_elsewhere``)."""
     if run.state == "queued":
         return QUEUED.format(when=time_of_day(run.started))
@@ -1711,8 +1718,12 @@ def fit_running_text(run: FitRun) -> str:
         return AFTER_FITTING.format(stage=f"{run.stage[0].lower()}{run.stage[1:]}", done=run.done or 0,
                                     total=run.total if run.total is not None else "?",
                                     when=time_of_day(run.started), where=where)
+    if run.state == "running" and not run.labelling and stages.continuing(run.starting) and not run.finishing:
+        return run.starting
     if run.state == "running" and not run.labelling and (not run.done or run.finishing):
-        return GETTING_READY
+        return run.starting or STARTING
+    if run.state == "running" and run.labelling and not run.done and run.starting:
+        return run.starting
     total = run.total if run.total is not None else "?"
     return (LABELLING if run.labelling else FITTING).format(done=run.done or 0, total=total,
                                                             when=time_of_day(run.started), where=where)

@@ -289,7 +289,7 @@ def test_a_fit_before_its_first_round_ends_is_getting_ready(tmp_path, in_folder,
     if labelling:
         assert found["text"].startswith("Labelling 0 of 3 recordings, started ")
     else:
-        assert found["text"] == "Getting ready…"
+        assert found["text"] == "Starting the fit…"
     assert _shown(_open(project, in_folder, "fit_model")) == found
 
 

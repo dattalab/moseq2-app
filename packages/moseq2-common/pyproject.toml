@@ -34,6 +34,8 @@ dependencies = [
     "click>=8.5.0",
     "h5py>=3.16.0",
     "numpy>=2.2.6",
+    # Records are parsed on libyaml's C parser (moseq2_common.yaml.read_record_yaml).
+    "pyyaml>=6.0.3",
     "ruamel.yaml>=0.19.1",
     # The progress bars moseq2_common.report draws on a terminal.
     "tqdm>=4.70.1",

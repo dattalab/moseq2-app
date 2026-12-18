@@ -135,10 +135,12 @@ def _open(h5file: str | os.PathLike) -> Opened:
 
 def opened(h5file: str | os.PathLike) -> Opened:
     """``h5file``'s attributes, uuid and acquisition metadata (``Opened``), from one open: once per file inside a
-    ``moseq2_common.reading.reading`` block. Raises ``OSError`` for a file that can't be opened."""
-    from moseq2_common.reading import once
+    ``moseq2_common.reading.reading`` block, and once in this process while the file is unchanged
+    (``moseq2_common.reading.kept``). Raises ``OSError`` for a file that can't be opened."""
+    from moseq2_common.reading import kept, once
 
-    return once("h5", os.path.abspath(h5file), lambda: _open(h5file))
+    key = os.path.abspath(h5file)
+    return once("h5", key, lambda: kept("h5", key, lambda: _open(h5file)))
 
 
 def extraction_labels(h5file: str | os.PathLike) -> tuple[str | None, dict]:

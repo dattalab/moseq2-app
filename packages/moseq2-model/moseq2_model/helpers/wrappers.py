@@ -13,7 +13,9 @@ from os.path import basename, dirname, splitext
 import numpy as np
 from cytoolz import valmap
 
+from moseq2_common import report
 from moseq2_common.errors import with_list
+from moseq2_model import stages
 from moseq2_common.syllables import renumbered
 from moseq2_model.helpers.data import (
     get_heldout_data_splits,
@@ -21,6 +23,7 @@ from moseq2_model.helpers.data import (
     prepare_model_metadata,
 )
 from moseq2_model.train.models import ARHMM
+from moseq2_model.train.saves import FitSave, scores_digest
 from moseq2_model.train.util import apply_model, run_e_step, train_model
 from moseq2_model.util import (
     copy_model,
@@ -63,7 +66,7 @@ def prepare_output_file(dest_file):
         )
 
 
-def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
+def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0, save_file=None):
     """
     Fit the AR-HMM to each recording's scores, and return what the model file holds.
 
@@ -79,6 +82,9 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
     settings (dict): ``FitOptions``' values.
     target_frames (float or None): the median syllable length to aim for, in frames.
     fps (float): frames per second, for the status lines' seconds.
+    save_file (path or None): where the fit keeps its save (``moseq2_model.train.saves``), continuing from a
+        save there of a fit with the same settings on the same scores; no save when None. The save is left in
+        place: the caller removes it once the model is written.
 
     Returns:
     contents (dict): ``loglikes``, ``labels``, ``keys``, ``heldout_ll``, ``model_parameters``,
@@ -86,6 +92,7 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
         ``train_ll``, ``expected_states``, ``whitening_parameters``, ``kappa_history``, ``median_history`` and
         ``renumbered``.
     """
+    report.current().status(stages.SETTING_UP)
     fixed = settings.get("kappa") is not None
     config_data = {**settings, "kappa": settings["kappa"] if fixed else count_frames(data_dict)}
     data_metadata = {"uuids": list(data_dict), "groups": dict(groups)}
@@ -103,8 +110,12 @@ def fit_scores(data_dict, groups, settings, *, target_frames=None, fps=30.0):
         train_data, test_data = data_dict, None
 
     arhmm = ARHMM(data_dict=train_data, silent=True, **model_parameters)
+    save = None
+    if save_file is not None:
+        save = FitSave(save_file, {**settings, "target_frames": target_frames, "fps": fps},
+                       scores_digest(train_data, groups), config_data["num_iter"])
     arhmm, loglikes, labels, kappa_history, median_history = train_model(
-        arhmm, config_data["num_iter"], target_frames=None if fixed else target_frames, fps=fps
+        arhmm, config_data["num_iter"], target_frames=None if fixed else target_frames, fps=fps, save=save
     )
 
     groupings = get_session_groupings(data_metadata, train_list, hold_out_list)

@@ -416,7 +416,7 @@ def test_fit_model_running_says_how_far_it_has_got(chain):
                 "started": datetime.now().astimezone().isoformat(timespec="seconds")},
                str(Path(chain.folder) / "models" / "fit-submitted.yaml"))
     (Path(chain.folder) / "models" / "fit-progress.json").unlink(missing_ok=True)
-    _check(_rows(chain), {"fit-model": ("running", "Getting ready…", None)})
+    _check(_rows(chain), {"fit-model": ("running", "Starting the fit…", None)})
 
 
 def test_a_step_never_run_leaves_the_steps_after_it_waiting(tmp_path):

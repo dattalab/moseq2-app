@@ -2,7 +2,7 @@
 
 Running the cell only opens the GUI: its status (up to date or not, and why;
 waiting for Scores and changepoints while that is not up to date; or how far a
-running fit has got, "Getting ready…" until its first round ends), its results
+running fit has got, "Starting the fit…" or the stage it is at until its first round ends), its results
 once there is a model, the target syllable length (the changepoints' median,
 or a length set on the page), where it runs and more settings. Its button
 saves the settings changed on the page and starts the fit outside the
@@ -62,7 +62,7 @@ WAITING_NONE = "Waiting for Scores and changepoints, which hasn't been run yet. 
 #: A time of day today as the GUI writes it (``moseq2_common.clock.time_of_day``).
 CLOCK = r"(1[0-2]|[1-9]):[0-5]\d [ap]m"
 #: What the status says while a fit runs, until its first round ends.
-GETTING_READY = "Getting ready…"
+GETTING_READY = "Starting the fit…"
 
 
 @pytest.fixture

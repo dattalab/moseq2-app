@@ -33,7 +33,10 @@ notes the kappa every round ran with and the median syllable length it gave
 (``kappa_history``, ``median_history``), which the model file holds too. A model
 file and its record are written under temporary names and renamed into place
 together once the fit is done, so a fit that stops leaves the model from before
-as it was.
+as it was. As it runs, a fit keeps a save of its state beside the model file
+(``moseq2_model.train.saves``, ``model.p``: ``model.fit-save.p``); the same fit
+run again (the same settings on the same scores) continues from it, and a
+finished fit removes it once the model file is written.
 
 Before any work, a step stops on a scores or model file that does not exist, is
 empty or cannot be read (``moseq2_common.records.check_inputs``).
@@ -56,10 +59,12 @@ from moseq2_common.bookkeeping import DEFAULT_GROUP, recording_order
 from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.h5 import h5_to_dict
 from moseq2_common.records import Record, atomic_outputs, check_inputs, start_record, write_record
-from moseq2_common.report import Reporter, checkpoint, progress, reporting
+from moseq2_common.report import Reporter, checkpoint, current, progress, reporting
 from moseq2_common.syllables import RENUMBERED, SHARE, covering
+from moseq2_model import stages
 from moseq2_model.helpers.wrappers import fit_scores, label_scores, prepare_output_file
 from moseq2_model.options import ApplyOptions, FitOptions
+from moseq2_model.train.saves import save_path
 from moseq2_model.util import count_frames as _count_frames
 from moseq2_model.util import load_model, load_pcs, save_dict
 
@@ -68,6 +73,7 @@ __all__ = ["APPLY_BAR", "MODEL_ADVICE", "SCORES_ADVICE", "ApplyResult", "FitResu
 
 #: The bar ``apply_model`` counts the recordings it has labelled on.
 APPLY_BAR = "Labelling recordings"
+
 
 #: What to do about each kind of file a model step reads, when it is unusable.
 SCORES_ADVICE = ("Compute the PC scores again (`moseq2 scores-and-changepoints`, or the notebook's Scores and "
@@ -189,6 +195,7 @@ def fit_model(scores_file: str | os.PathLike, output_file: str | os.PathLike, op
                                 fix="pass target_frames=, the median syllable length to aim for in frames, or set "
                                     "kappa in the options to hold it fixed.")
         prepare_output_file(output_file)
+        current().status(stages.LOADING_SCORES)
         data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name, npcs=opts.npcs)
         data_dict = _selected(data_dict, sessions, scores_file) if sessions is not None else \
             _in_recording_order(scores_file, data_dict)
@@ -197,13 +204,16 @@ def fit_model(scores_file: str | os.PathLike, output_file: str | os.PathLike, op
             raise ExpectedError(ONE_GROUP.format(group=next(iter(groups.values()), DEFAULT_GROUP)), fix=ONE_GROUP_FIX)
         if record is None:
             record = start_record("fit-model", opts, [scores_file])
-        contents = fit_scores(data_dict, groups, opts.as_dict(), target_frames=target_frames, fps=fps)
+        save = save_path(output_file)
+        contents = fit_scores(data_dict, groups, opts.as_dict(), target_frames=target_frames, fps=fps,
+                              save_file=save)
         contents["pc_score_path"] = os.path.abspath(scores_file)
         record.note("target_frames", target_frames)
         record.note("fps", fps)
         record.note("kappa_history", contents["kappa_history"])
         record.note("median_history", contents["median_history"])
         model_file = _write(output_file, contents, record)
+        save.unlink(missing_ok=True)
         return FitResult(model_file=model_file, kappa_history=contents["kappa_history"],
                          median_history=contents["median_history"], syllables=used_syllables(contents["labels"]),
                          median_frames=contents["median_history"][-1] if contents["median_history"] else float("nan"))
@@ -238,6 +248,7 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
     with reporting(reporter):
         check_inputs("apply-model", {model_file: MODEL_ADVICE, scores_file: SCORES_ADVICE})
         prepare_output_file(output_file)
+        current().status(stages.LOADING_MODEL)
         model_data = load_model(str(model_file))
         _usable_model(model_file, model_data)
         data_dict, _ = load_pcs(str(scores_file), var_name=opts.var_name,
@@ -247,6 +258,7 @@ def apply_model(model_file: str | os.PathLike, scores_file: str | os.PathLike, o
         if record is None:
             record = start_record("apply-model", opts, [model_file, scores_file])
         labels = OrderedDict()
+        current().status(stages.COMPILING_LABELS)
         with progress(APPLY_BAR, len(data_dict), unit="recordings") as bar:
             for uuid, scores in data_dict.items():
                 checkpoint()
