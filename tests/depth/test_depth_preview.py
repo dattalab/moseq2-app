@@ -88,6 +88,24 @@ def test_a_recording_shorter_than_a_point_has_one_point(previewer, monkeypatch):
     assert list(previewer.timeline_starts()) == [0]
 
 
+def test_a_zoomed_stretch_is_read_at_more_points_inside_it(previewer, monkeypatch):
+    """At most ``TIMELINE_ZOOM_POINTS``, no two closer than a point's length, each a whole point inside the
+    recording, from the stretch's start to its end; the stretch's ends in either order."""
+    monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
+    monkeypatch.setattr(depth_run, "TIMELINE_ZOOM_POINTS", {False: 3, True: 3})
+
+    starts = previewer.zoom_starts(0.4, 2.0)
+    assert len(starts) == 3
+    assert starts[0] == previewer.frame_at(0.4) and starts[-1] == previewer.frame_at(2.0) - 10
+    assert np.all(np.diff(starts) >= 10) and starts[-1] + 10 <= previewer.n_frames
+    assert list(previewer.zoom_starts(2.0, 0.4)) == list(starts)
+    # a stretch shorter than two points is one point
+    assert len(previewer.zoom_starts(0.4, 0.5)) == 1
+    # the whole recording, with room for more points than its length allows: one every point's length
+    monkeypatch.setattr(depth_run, "TIMELINE_ZOOM_POINTS", {False: 30, True: 30})
+    assert len(previewer.zoom_starts(0.0, previewer.duration_s)) == previewer.n_frames // 10
+
+
 def test_a_point_says_how_sure_the_passes_were(previewer):
     point = previewer.point(0)
 
@@ -152,6 +170,20 @@ def test_the_clip_holds_the_seconds_asked_for(clip, previewer):
     assert set(previewer.still) == {"background_mm", "arena_mask", "floor_flatness_mm", "dist_to_wall_mm",
                                     "burnt_in_patch"}
     assert len(clip.traces["jump_mm"]) == 15
+
+
+def test_the_full_frame_view_takes_in_the_band_outside_the_arena(clip, previewer):
+    """A rearing animal's head over the wall sits in the 3D test's band outside the arena: the view shows all of
+    it, not only the arena's own box."""
+    stage1 = previewer.prepared.stage1
+    band = stage1.roi3d.outer_band
+    assert band.any()
+    y0, x0, y1, x1 = clip.overlay_box
+    ys, xs = np.nonzero(band | stage1.arena.mask)
+    assert (y0, x0, y1, x1) == (ys.min(), xs.min(), ys.max() + 1, xs.max() + 1)
+    ay0, ax0, ay1, ax1 = depth_run._arena_box(stage1.arena.mask)
+    assert y0 <= ay0 and x0 <= ax0 and y1 >= ay1 and x1 >= ax1
+    assert (y1 - y0) * (x1 - x0) > (ay1 - ay0) * (ax1 - ax0)
 
 
 def _has(image, colour):
