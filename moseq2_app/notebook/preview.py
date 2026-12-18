@@ -16,9 +16,13 @@ measure (``moseq2_app.preview.open_previewer``). The page shows, top to bottom:
   (``depth.run.timeline_order``) and drawn as one trace per measure of how sure
   extraction was: finding the animal, telling head from tail, how far the
   animal jumped, and on the untethered track how often it searched the whole
-  arena, on the cabled track how much of the body the cable covered. Clicking
-  it picks a moment, and "Preview 10 seconds" sends ``{"action": "clip",
-  "time_s"}``.
+  arena, on the cabled track how much of the body the cable covered. Hovering
+  marks the nearest point and reads out its values; a click picks it, and
+  "Preview 10 seconds" sends ``{"action": "clip", "time_s"}`` with a start
+  ``POINT_LEAD_S`` before the point, so the dip sits inside the clip. Dragging
+  across a stretch zooms the timeline to it and sends ``{"action": "zoom",
+  "from_s", "to_s"}``: the stretch is read at more points
+  (``Previewer.zoom_starts``), before any point still unread elsewhere.
 - The clip (``clip``): ``PREVIEW_SECONDS`` from that moment, extracted with a
   margin either side (``Previewer.clip``), as three clips playing in step (the
   whole frame with what extraction drew over it, the crop around the animal,
@@ -27,7 +31,7 @@ measure (``moseq2_app.preview.open_previewer``). The page shows, top to bottom:
 
 The work runs on one thread of the GUI's own, one piece at a time, so the
 notebook stays usable: the clip asked for last first, then opening the picked
-recording, then its timeline's next point. Picking another recording or asking
+recording, then its timeline's next point (a zoomed stretch's first). Picking another recording or asking
 for another clip stops the piece running at its next frame
 (``moseq2_common.report.checkpoint``); a timeline point stopped for a clip is
 done again after it. Recordings opened and their points are kept while the
@@ -69,6 +73,9 @@ REPORT_PAGE = "How do I Report a Problem Early in Extraction?"
 SEGMENTATION_PAGE = "How do I Fine-Tune the Segmentation and Tracking Model?"
 FLIP_PAGE = "How do I Fine-Tune the Head and Tail Classifier?"
 ISSUES = "https://github.com/dattalab/moseq2-app/issues"
+#: How long before a picked timeline point the clip starts, in seconds, so the point's stretch sits inside the clip
+#: with a lead-in.
+POINT_LEAD_S = 2.0
 
 
 def wiki_link(page: str) -> str:
@@ -192,7 +199,7 @@ class PreviewWidget(StepWidget):
     _css = static_text("kit.css", "diagnostics.css", "preview.css")
 
     def __init__(self, project=None, *, threads: int | None = None):
-        from moseq2_extract.depth.run import PREVIEW_MARGIN_S, PREVIEW_SECONDS
+        from moseq2_extract.depth.run import PREVIEW_SECONDS
 
         self._threads = threads
         self._lock = threading.RLock()
@@ -200,7 +207,8 @@ class PreviewWidget(StepWidget):
         #: What the recordings are opened with: the Animals setting and the included recordings.
         self._signature: tuple | None = None
         self._paths: dict = {}
-        #: Recordings opened, by key; timelines, by key: their start frames and the points done.
+        #: Recordings opened, by key; timelines, by key: their points' start frames in time order, the points
+        #: done by start frame, and the start frames still to read, next first.
         self._opened: OrderedDict = OrderedDict()
         self._timelines: OrderedDict = OrderedDict()
         #: Keys that failed to open, with the problem, until the project is read again.
@@ -214,7 +222,7 @@ class PreviewWidget(StepWidget):
         self._serial = 0
         self._closed = False
         super().__init__(project, pointers=[dict(p) for p in POINTERS],
-                         limits={"seconds": PREVIEW_SECONDS, "margin": PREVIEW_MARGIN_S, "issues": ISSUES})
+                         limits={"seconds": PREVIEW_SECONDS, "lead": POINT_LEAD_S, "issues": ISSUES})
         self.refresh()
 
     # ---- reading the project
@@ -292,6 +300,32 @@ class PreviewWidget(StepWidget):
             self.clip = {"serial": self._serial, "id": self.recording, "state": "making", "start_s": seconds}
         self._wake()
 
+    def _on_zoom(self, content: Mapping) -> None:
+        """Read the stretch of the timeline the page zoomed to at more points, before the rest still unread."""
+        try:
+            from_s, to_s = float(content.get("from_s")), float(content.get("to_s"))
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            key = self.recording
+            previewer = self._opened.get(key)
+            timeline = self._timelines.get(key)
+            if previewer is None or timeline is None:
+                return
+            from moseq2_extract.depth.run import TIMELINE_FRAMES, timeline_order
+
+            length = TIMELINE_FRAMES[previewer.tethered]
+            have = timeline["starts"]
+            fresh = [int(s) for s in previewer.zoom_starts(from_s, to_s)
+                     if all(abs(int(s) - old) >= length for old in have)]
+            if not fresh:
+                return
+            timeline["starts"] = sorted([*have, *fresh])
+            first = [fresh[i] for i in timeline_order(len(fresh))]
+            timeline["todo"] = first + [s for s in timeline["todo"] if s not in first]
+        self.timeline = self._timeline_view(key)
+        self._wake()
+
     def _pick(self, key: str) -> None:
         with self._lock:
             self.recording = key
@@ -322,7 +356,7 @@ class PreviewWidget(StepWidget):
         if found is None:
             return {}
         return {"id": key, "tethered": self.tethered, "total": len(found["starts"]),
-                "points": [found["points"].get(i) for i in range(len(found["starts"]))]}
+                "points": [found["points"].get(start) for start in found["starts"]]}
 
     # ---- the work (module docstring)
     def _wake(self) -> None:
@@ -357,8 +391,8 @@ class PreviewWidget(StepWidget):
                     lambda: self.clip.get("serial") == serial and self.recording == key and not self._closed)
         timeline = self._timelines.get(key)
         if timeline is not None and timeline["todo"]:
-            i = timeline["todo"][0]
-            return (self._point(key, i),
+            start = timeline["todo"][0]
+            return (self._point(key, start),
                     lambda: self.recording == key and self._asked is None and not self._closed)
         return None
 
@@ -409,7 +443,8 @@ class PreviewWidget(StepWidget):
                     from moseq2_extract.depth.run import timeline_order
 
                     starts = [int(s) for s in previewer.timeline_starts()]
-                    self._timelines[key] = {"starts": starts, "points": {}, "todo": timeline_order(len(starts))}
+                    self._timelines[key] = {"starts": starts, "points": {},
+                                            "todo": [starts[i] for i in timeline_order(len(starts))]}
                     while len(self._timelines) > KEPT_TIMELINES:
                         self._timelines.popitem(last=False)
             if self.recording == key:
@@ -419,7 +454,7 @@ class PreviewWidget(StepWidget):
 
         return run
 
-    def _point(self, key: str, i: int):
+    def _point(self, key: str, start: int):
         def run(wanted):
             from moseq2_app.preview import plain_point
 
@@ -432,11 +467,11 @@ class PreviewWidget(StepWidget):
             self.working = {"what": "timeline", "done": done, "total": len(timeline["starts"])}
             reporter = _WorkReporter(self, "timeline", wanted, bars=False)
             with reporting(reporter):
-                point = plain_point(previewer.point(timeline["starts"][i]))
+                point = plain_point(previewer.point(start))
             with self._lock:
-                timeline["points"][i] = point
-                if i in timeline["todo"]:
-                    timeline["todo"].remove(i)
+                timeline["points"][start] = point
+                if start in timeline["todo"]:
+                    timeline["todo"].remove(start)
             if self.recording == key:
                 self.timeline = self._timeline_view(key)
 

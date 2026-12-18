@@ -141,7 +141,7 @@ from moseq2_extract.depth.stage1 import build_stage1
 from moseq2_extract.depth.types import Intrinsics, Probe, Stage1
 
 __all__ = ["CACHE_NAME", "OUTPUT_NAME", "OUTPUT_SUFFIXES", "PREVIEW_MARGIN_S", "PREVIEW_SECONDS", "SAMPLE_FRAMES",
-           "SLAB_FRAMES", "TIMED_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS",
+           "SLAB_FRAMES", "TIMED_FRAMES", "TIMELINE_EVERY_S", "TIMELINE_FRAMES", "TIMELINE_POINTS", "TIMELINE_ZOOM_POINTS",
            "FrameRangeError", "Prepared", "PreviewClip", "Previewer", "Trajectory", "extract", "frame_range",
            "measure_probe", "prepare", "preview_clip", "second_pass", "timeline_order", "trajectory"]
 
@@ -461,6 +461,12 @@ def _arena_box(mask: np.ndarray) -> tuple[int, int, int, int]:
     if ys.size == 0:
         return 0, 0, mask.shape[0], mask.shape[1]
     return int(ys.min()), int(xs.min()), int(ys.max()) + 1, int(xs.max()) + 1
+
+
+def _preview_box(stage1: Stage1) -> tuple[int, int, int, int]:
+    """``(y0, x0, y1, x1)``: what the preview's full-frame view shows, the arena and the band outside it where the
+    3D test keeps a rearing animal's head or body over the wall (``roi3d.outer_band``)."""
+    return _arena_box(stage1.arena.mask | stage1.roi3d.outer_band)
 
 
 def _first_pass(prepared: Prepared, first: int, last: int | None, cache, movie, *, tethered: bool, threads: int,
@@ -826,8 +832,8 @@ class PreviewClip:
     """What the extraction preview shows of one stretch of a recording (``Previewer.clip``).
 
     - ``frames``: the recording's frame index of each frame shown; ``fps`` its frame rate.
-    - ``overlay``: uint8 ``(n, H, W, 3)``, each frame's heights over the arena's bounding box ``overlay_box``
-      (``(y0, x0, y1, x1)`` in the image), enlarged ``overlay_scale`` times, in the movie's colours (``_overlay``).
+    - ``overlay``: uint8 ``(n, H, W, 3)``, each frame's heights over ``overlay_box`` (``(y0, x0, y1, x1)`` in
+      the image: the arena and the band outside it a rearing animal reaches, ``_preview_box``), enlarged ``overlay_scale`` times, in the movie's colours (``_overlay``).
     - ``unrotated``: float32 ``(n, C, C)``, the streaming pass's crops in mm before the warp, each cut along the
       image's axes around the animal (the cabled track's crops, cut along the body axis, turned back).
     - ``final``: uint8 ``(n, C, C)``, the frames as ``results.h5`` would hold them.
@@ -854,6 +860,8 @@ TIMELINE_FRAMES = {False: 60, True: 20}
 #: One timeline point every this many seconds of the recording, by track, between the fewest and the most.
 TIMELINE_EVERY_S = {False: 10.0, True: 30.0}
 TIMELINE_POINTS = {False: (12, 120), True: (12, 40)}
+#: The most points a stretch of the timeline the person zooms to is read at, by track (``Previewer.zoom_starts``).
+TIMELINE_ZOOM_POINTS = {False: 30, True: 12}
 #: The longer side the overlay is enlarged towards, in pixels, by a whole factor.
 OVERLAY_SIDE = 480
 #: The overlay's colours: the arena's outline, the outline on a frame that searched the whole arena, and the
@@ -932,7 +940,8 @@ def _dashed_box(image: np.ndarray, x0: float, y0: float, x1: float, y1: float, c
 
 def _overlay(prepared: Prepared, raw_boxes: list, box: tuple, scale: int, shown: dict, masks: np.ndarray,
              *, tethered: bool) -> np.ndarray:
-    """The full-frame view of each frame shown: the heights over the arena's bounding box ``box`` as
+    """The full-frame view of each frame shown: the heights over ``box`` (``_preview_box``: the arena and the band
+    outside it a rearing animal can reach over the wall) as
     ``results.mp4`` colours them, enlarged ``scale`` times, with the pixels that hold no depth in
     ``OVERLAY_NO_DEPTH``; the arena's outline, on the untethered track in ``OVERLAY_WHOLE_ARENA`` and thicker on
     a frame that searched the whole arena; the animal's outline (its crop's mask brought back onto the image) and
@@ -1010,7 +1019,10 @@ class Previewer:
     **The timeline** is the points ``timeline_starts`` spreads evenly across the recording, one every
     ``TIMELINE_EVERY_S`` seconds within the track's fewest and most ``TIMELINE_POINTS``, each extracting
     ``TIMELINE_FRAMES`` frames from its start through the streaming pass and the heading model, as ``extract``
-    does.
+    does. A stretch the person zooms to is read more finely (``zoom_starts``).
+
+    **The clip's full-frame view** shows the arena and the band outside it where a rearing animal's head or body
+    over the wall is kept (``_preview_box``).
 
     **An .mkv without a timestamp file** has the times of its first ``TIMED_FRAMES`` frames read, for its
     frame rate; past them, frame ``k`` is found by its time, one frame at that rate after the last frame read for
@@ -1116,6 +1128,18 @@ class Previewer:
         n = max(1, min(n, room // length + 1))
         return np.unique(np.linspace(0, room, n).round().astype(np.int64))
 
+    def zoom_starts(self, from_s: float, to_s: float) -> np.ndarray:
+        """The first frame of each point a stretch of the timeline from ``from_s`` to ``to_s`` seconds is read at,
+        for a person narrowing down a dip: evenly spread across the stretch, at most ``TIMELINE_ZOOM_POINTS`` and
+        no two closer than a point's length, each a whole point inside the recording."""
+        length = TIMELINE_FRAMES[self.tethered]
+        room = max(0, self.n_frames - length)
+        first = min(self.frame_at(min(from_s, to_s)), room)
+        end = self.n_frames if max(from_s, to_s) >= self.duration_s else self.frame_at(max(from_s, to_s))
+        last = min(max(first, end - length), room)
+        n = int(min(TIMELINE_ZOOM_POINTS[self.tethered], (last - first) // length + 1))
+        return np.unique(np.linspace(first, last, max(1, n)).round().astype(np.int64))
+
     def point(self, start_frame: int) -> dict:
         """One timeline point: ``TIMELINE_FRAMES`` frames from ``start_frame`` through the streaming pass and the
         heading model. ``frame``, ``time_s`` and ``frames`` say which; then, over those frames, ``found`` (the
@@ -1166,14 +1190,14 @@ class Previewer:
         times, last = self._times(first, min(n_total, stop + pad))
         start, stop = min(start, last - 1), min(stop, last)
         size = prepared.output.crop_size_px
-        box = _arena_box(prepared.stage1.arena.mask)
+        box = _preview_box(prepared.stage1)
         y0, x0, y1, x1 = box
         scale = max(1, int(round(OVERLAY_SIDE / max(y1 - y0, x1 - x0))))
         cache = MemoryCache(size, cabled=tethered)
         raw_boxes: list = []
 
         class _Keep:
-            """Holds the arena's box of each raw frame shown, beside the cache, as the writer appends."""
+            """Holds the full-frame view's box of each raw frame shown, beside the cache, as the writer appends."""
 
             def __init__(self):
                 self.k = 0

@@ -127,6 +127,30 @@ def test_a_clip_sends_three_movies_a_browser_plays_and_its_traces(tmp_path, in_f
     assert _listing(project.folder) == before
 
 
+def test_zooming_reads_the_stretch_at_more_points(tmp_path, in_folder, sent, monkeypatch):
+    """A stretch the page zooms to is read at more points, kept in time order beside the points read before."""
+    from moseq2_extract.depth import run as depth_run
+
+    monkeypatch.setattr(depth_run, "TIMELINE_FRAMES", {False: 10, True: 10})
+    monkeypatch.setattr(depth_run, "TIMELINE_POINTS", {False: (2, 2), True: (2, 2)})
+    project = walking_project(tmp_path / "project", names=("s0",))
+    widget = _open(project.folder, in_folder)
+    assert [p["frame"] for p in widget.timeline["points"]] == [0, 110]
+    # the page starts a picked point's clip this long before it
+    assert widget.limits["lead"] == 2.0 and widget.limits["seconds"] == 10.0
+
+    widget._handle_custom_msg({"action": "zoom", "from_s": 1.0, "to_s": 3.0}, [])
+    assert widget.idle(timeout=300)
+
+    frames = [p["frame"] for p in widget.timeline["points"]]
+    assert widget.timeline["total"] == len(frames) == 8
+    assert frames == sorted(frames) and frames[0] == 0 and frames[-1] == 110
+    assert all(30 <= f <= 80 for f in frames[1:-1])
+    # the same stretch again adds nothing
+    widget._handle_custom_msg({"action": "zoom", "from_s": 1.0, "to_s": 3.0}, [])
+    assert widget.idle(timeout=300) and widget.timeline["total"] == 8
+
+
 def test_a_page_drawn_again_gets_the_still_and_the_movies_again(tmp_path, in_folder, sent):
     project = walking_project(tmp_path / "project", names=("s0",))
     widget = _open(project.folder, in_folder)
