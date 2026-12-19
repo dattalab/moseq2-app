@@ -18,14 +18,14 @@ from moseq2_common.project import Project
 from moseq2_common.syllables import AFTER_FIT
 from moseq2_common.up_to_date import Input, Output, Step, Walk
 
-__all__ = ["BOUTS", "CROWD_MOVIES", "DECLARED_STEPS", "FOLDER", "GROUPING", "GROUP_MOVIES", "STAGES", "STATISTICS",
-           "SUMMARY", "TRANSITION_COUNTS", "TRANSITION_ORDER", "UNFINISHED", "UNGROUPED", "results_folder",
-           "stage_output", "stage_record", "tiled_inputs"]
+__all__ = ["BOUTS", "CROWD_MOVIES", "DECLARED_STEPS", "EXPLORER", "FOLDER", "GROUPING", "STAGES", "STATISTICS",
+           "SUMMARY", "TRANSITION_COUNTS", "TRANSITION_ORDER", "UNFINISHED", "results_folder", "stage_output",
+           "stage_record"]
 
 #: The folder in the model's analysis folder holding the syllables' results.
 FOLDER = "syllables"
 #: The stages, in order, by key, each with the label of its progress bar.
-STAGES = dict(zip(("statistics", "crowd_movies", "grouping", "group_movies"), AFTER_FIT))
+STAGES = dict(zip(("statistics", "crowd_movies", "grouping", "explorer"), AFTER_FIT))
 
 STATISTICS = "statistics.csv"
 SUMMARY = "summary.csv"
@@ -34,8 +34,7 @@ TRANSITION_COUNTS = "transition_counts.csv"
 TRANSITION_ORDER = "transition_order.csv"
 CROWD_MOVIES = "crowd_movies"
 GROUPING = "grouping"
-GROUP_MOVIES = "group_movies"
-UNGROUPED = "ungrouped"
+EXPLORER = "explorer"
 
 #: What a reason says while the results are unfinished (Claude's draft).
 UNFINISHED = "the syllables' results are unfinished"
@@ -54,23 +53,13 @@ def stage_record(folder: Path, stage: str) -> Path:
     return folder / f"{stage}.yaml"
 
 
-def tiled_inputs(folder: Path) -> list[Path]:
-    """What each group's movie is made from, besides the model: the groups (``grouping/groups.csv``) and which bouts
-    each crowd movie shows (``crowd_movies.csv``)."""
-    return [folder / GROUPING / "groups.csv", folder / f"{CROWD_MOVIES}.csv"]
-
-
 def stage_output(folder: Path, model: Path, stage: str, walk: Walk) -> Output:
     """``stage``'s outputs as the judgement compares them: against the model (a model fitted since leaves them
-    unfinished), with every file its record lists (paths in the syllables folder). Each group's movie is also
-    compared against the groups and the crowd movies it tiles (``tiled_inputs``)."""
+    unfinished), with every file its record lists (paths in the syllables folder)."""
     record_file = stage_record(folder, stage)
     record = walk.record(record_file, record_file) if record_file.is_file() else None
     listed = ((record or {}).get("outputs") or {}).get("files") or []
     inputs = [Input(model, "fit-model", "Fit model ran again", gone="the model is gone")]
-    if stage == GROUP_MOVIES:
-        inputs += [Input(path, "fit-model", "Fit model ran again", gone="the syllables' results are incomplete")
-                   for path in tiled_inputs(folder)]
     return Output(record_file, "the syllables' results", "the syllables' results were computed", plural=True,
                   name=stage, record_file=record_file, files=[folder / str(name) for name in listed],
                   inputs=inputs, unfinished=UNFINISHED)

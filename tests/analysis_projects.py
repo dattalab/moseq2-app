@@ -16,9 +16,9 @@ by uuid.
 each with its step replaced by a recorder, so a test of what a run decides costs
 nothing to compute.
 
-``name_syllables`` names syllables as the Name syllables step saves them
-(``moseq2_viz.labels.save_syllable_names``): in the analysis folder's names file
-(``moseq2_viz.project.NAMES_FILE``), with the record that names the model they
+``tag_syllables`` tags syllables as the Syllable explorer saves them
+(``moseq2_viz.explorer.save_syllable_tags``): in the analysis folder's tags file
+(``moseq2_viz.explorer.TAGS_FILE``), with the record that names the model they
 were given for.
 """
 
@@ -106,10 +106,10 @@ def only_parts(monkeypatch, keys=None) -> list[str]:
     return ran
 
 
-def name_syllables(project: Project, names: dict[int, str]) -> Path:
-    """Save ``names`` (by syllable; an empty name clears one) as the Name syllables step saves them
-    (``moseq2_viz.labels.save_syllable_names``); the names file."""
-    from moseq2_viz.labels import names_file, save_syllable_names
+def tag_syllables(project: Project, tags: dict[int, list[str]]) -> Path:
+    """Save ``tags`` (by syllable; an empty list clears a syllable's) as the Syllable explorer saves them
+    (``moseq2_viz.explorer.save_syllable_tags``); the tags file."""
+    from moseq2_viz.explorer import save_syllable_tags, tags_file
 
-    save_syllable_names(project, names)
-    return names_file(project)
+    save_syllable_tags(project, tags)
+    return tags_file(project)

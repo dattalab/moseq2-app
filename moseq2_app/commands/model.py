@@ -4,8 +4,8 @@
 ``moseq2 fit-model`` runs Fit model in the project in the working folder
 (``moseq2_model.project.fit_model``), the same function with the same settings
 the notebook's Fit model step calls, and once the model is saved computes the
-syllables' results in the same run, then writes Name syllables' exports
-(``moseq2_viz.names.after_fit``, which it hands the fit as ``after``). Settings typed as options are saved to the
+syllables' results in the same run, then writes the Syllable explorer's exports
+(``moseq2_viz.explorer.after_fit``, which it hands the fit as ``after``). Settings typed as options are saved to the
 project before the run, as the notebook saves its own; where it runs is
 ``config.yaml``'s ``computing.fit-model`` block. On this computer it fits in
 this process and returns once the fit has ended; on a SLURM cluster it submits
@@ -115,7 +115,8 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
 
     Run it in the project folder, after Scores and changepoints. It fits the PC scores of every included recording
     and writes models/model.p, with its figures beside it, as the project's model, then computes each syllable's
-    statistics and crowd movie and groups similar syllables, into models/model/syllables. Kappa, the setting that
+    statistics, crowd movie and Syllable explorer measures and groups similar syllables, into
+    models/model/syllables. Kappa, the setting that
     decides how long syllables last, is adjusted after every round so that syllables last --target-duration seconds
     at the median; by default the median time between the changepoints. Settings typed as options are saved to the
     project first and stay saved when the fit is stopped or fails; they go back as they were only when the fit is
@@ -128,7 +129,7 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
     and only the syllables' results are unfinished (a fit stopped while computing them), it computes only them.
     """
     from moseq2_model import project as model
-    from moseq2_viz.names import after_fit
+    from moseq2_viz.explorer import after_fit
 
     settings = typed_settings(ctx, FIT_CLASSES)
 

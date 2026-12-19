@@ -11,7 +11,7 @@ number the notebook's header gives it (``step_number``).
 
 Whether a step's output is up to date is judged in one place,
 ``moseq2_common.up_to_date``, for Extract, Extraction diagnostics, Train PCA,
-Scores and changepoints, Fit model, Name syllables and Analysis, each as its
+Scores and changepoints, Fit model, the Syllable explorer and Analysis, each as its
 package declares it; this module asks it. A step that can go ahead while a step
 before it is out of date or running carries that step (``StepStatus.earlier``),
 which its GUI names beside its button. ``analysis_status`` gives Analysis's status with each
@@ -41,7 +41,7 @@ __all__ = ["NOTEBOOK_STEPS", "STEPS", "analysis_status", "gui_labels", "project_
 #: The pipeline notebook's steps, in its order, as its headers number them ("Extraction, step 3 of 10"): every step
 #: of ``STEPS``, and the Extraction preview as step 2.
 NOTEBOOK_STEPS = ("setup", "extraction-preview", "extract", "check-extractions", "train-pca",
-                  "scores-and-changepoints", "fit-model", "name-syllables", "assign-groups", "analyze")
+                  "scores-and-changepoints", "fit-model", "syllable-explorer", "assign-groups", "analyze")
 
 #: W57: Setup's line ("Kinect v2 (detected), no cable; 20 recordings included, none left out.").
 SETUP = "{camera}, {animals}; {included} included, {left_out} left out."

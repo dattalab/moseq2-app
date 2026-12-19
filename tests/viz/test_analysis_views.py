@@ -6,7 +6,7 @@ over its recordings' values (``syllable_measures.csv`` for each syllable,
 those values, with the correction across the syllables for each comparison. The
 behavioral summary is corrected across pairs only, never across its measures.
 With one group the views summarize every recording and test nothing. Every view
-and export names the syllables as the Name syllables step saved them.
+and export tags the syllables as the Syllable explorer saved them.
 
 The project is the analysis bundle's, analyzed once (``conftest.analyzed``): 20
 recordings in two groups, 47 syllables. Its model was fitted before Fit model
@@ -25,7 +25,7 @@ import pytest
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
-from analysis_projects import light_copy, name_syllables
+from analysis_projects import light_copy, tag_syllables
 from moseq2_common.yaml import read_yaml, write_config
 
 
@@ -191,22 +191,22 @@ def test_with_one_group_every_recording_is_summarized_and_nothing_tested(analyze
     assert view_tables(inputs, settings)["group_tests"].empty
 
 
-def test_every_view_and_export_names_the_syllables(analyzed, tmp_path):
+def test_every_view_and_export_tags_the_syllables(analyzed, tmp_path):
     from moseq2_viz.project import view_inputs, view_tables, views
 
     project = light_copy(analyzed.project.folder, tmp_path / "project")
-    name_syllables(project, {0: "rear", 2: "groom"})
+    tag_syllables(project, {0: ["rear", "up"], 2: ["groom"]})
 
     inputs = view_inputs(project)
     settings = _settings(project, test="parametric")
     drawn = views(inputs, settings)
     tables = view_tables(inputs, settings)
 
-    assert drawn["names"] == {"0": "rear", "2": "groom"}
+    assert drawn["tags"] == {"0": "rear, up", "2": "groom"}
     measures = tables["syllable_measures"]
-    assert set(measures.loc[measures["syllable"] == 0, "name"]) == {"rear"}
-    assert set(measures.loc[measures["syllable"] == 1, "name"]) == {""}
+    assert set(measures.loc[measures["syllable"] == 0, "tags"]) == {"rear, up"}
+    assert set(measures.loc[measures["syllable"] == 1, "tags"]) == {""}
     tests = tables["group_tests"]
-    assert set(tests.loc[tests["syllable"] == 2, "name"]) == {"groom"}
+    assert set(tests.loc[tests["syllable"] == 2, "tags"]) == {"groom"}
     order = tables["transition_order"].set_index("syllable")
-    assert order.loc[0, "name"] == "rear"
+    assert order.loc[0, "tags"] == "rear, up"

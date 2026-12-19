@@ -160,21 +160,6 @@ def test_a_crowd_movie_is_one_size_and_length_and_plays_in_a_browser(tmp_path):
     assert crowd_in_place.crowd_matrix_rotated_in_place([(1, 5, "a")], _sessions(), SETTINGS) is None
 
 
-def test_movies_tile_into_one_that_plays_in_step(tmp_path):
-    import av
-
-    frames = crowd_in_place.crowd_matrix_rotated_in_place([(15, 25, "a")], _sessions(), SETTINGS)
-    movies = [crowd_in_place.write_crowd_movie(frames, tmp_path / f"m{i}.mp4", SETTINGS) for i in range(3)]
-
-    tiled = crowd_in_place.tile_movies(movies, ["0", "1", "2"], tmp_path / "G1.mp4")
-
-    crowd_in_place.check_browser_mp4(tiled)
-    assert crowd_in_place.grid_shape(3) == (2, 2) and crowd_in_place.grid_shape(40) == (6, 7)
-    with av.open(str(tiled)) as container:
-        stream = container.streams.video[0]
-        assert (stream.width, stream.height, stream.frames) == (2 * 266, 2 * 266, frames.shape[0])
-
-
 def test_a_movie_browsers_cannot_play_is_refused(tmp_path):
     import av
 

@@ -1,12 +1,10 @@
-"""Crowd movies with each animal rotated in place, and grids of them that play in step (the file layer).
+"""Crowd movies with each animal rotated in place (the file layer).
 
 A syllable's crowd movie overlays the bouts of it nearest its median duration,
 each animal turned about its own centroid to face right when the syllable
 starts, so shared movements line up while animals keep their place in the
 arena. Every movie is the same length (``max_dur + 2 * pad`` frames) and the
-same size (``ORIENT_SIDE_PX`` square), so several can be tiled into one video
-whose tiles play in lockstep (``tile_movies``), which separate videos on a page
-do not.
+same size (``ORIENT_SIDE_PX`` square).
 
 What a movie is drawn from (``CrowdMovieInputs``): for each recording, its
 egocentric frames with the per-frame centroid and heading that place them in
@@ -24,9 +22,7 @@ from __future__ import annotations
 
 import os
 import struct
-from collections.abc import Sequence
 from dataclasses import dataclass
-from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -36,9 +32,9 @@ import numpy as np
 from moseq2_common.frames import clean_frames
 from moseq2_common.records import partial_name
 
-__all__ = ["CROWD_MOVIE_SETTINGS", "GRID_MAX_COLS", "ORIENT_MARGIN_PX", "ORIENT_SIDE_PX", "TILE_PX",
+__all__ = ["CROWD_MOVIE_SETTINGS", "ORIENT_MARGIN_PX", "ORIENT_SIDE_PX",
            "CrowdMovieInputs", "ExtractionFrames", "SessionFrames", "check_browser_mp4",
-           "crowd_matrix_rotated_in_place", "crowd_movie_selection", "grid_shape", "select_crowd_bouts", "tile_movies",
+           "crowd_matrix_rotated_in_place", "crowd_movie_selection", "select_crowd_bouts",
            "top_level_boxes", "write_crowd_movie"]
 
 # The crowd-movie settings of the 1.x notebook (moseq2_app/viz/controller.py). Selection here is the bouts nearest
@@ -48,10 +44,8 @@ CROWD_MOVIE_SETTINGS = {"max_examples": 20, "pad": 10, "min_dur": 3, "max_dur": 
                         "raw_size": [512, 424], "cmap": "jet", "gaussfilter_space": [0, 0], "medfilter_space": [0],
                         "legacy_jitter_fix": False, "frame_path": "frames"}
 ORIENT_MARGIN_PX = 120  # border added around the arena so an animal rotated near the edge stays in frame
-ORIENT_SIDE_PX = 400  # every movie is cut to this square around the occupied area, so tiles share one scale
+ORIENT_SIDE_PX = 400  # every movie is cut to this square around the occupied area, so movies share one scale
 FACE_RIGHT_DEG = 0  # extra rotation; the extraction's angle already leaves the animal nose-right
-TILE_PX = 266  # a tile's side in a grid of movies
-GRID_MAX_COLS = 6
 
 
 @dataclass
@@ -361,68 +355,3 @@ def write_crowd_movie(mtx: np.ndarray, path: str | os.PathLike, settings: dict) 
     os.replace(partial, path)
     return path
 
-
-def grid_shape(n: int) -> tuple[int, int]:
-    """Columns and rows for n tiles: near-square, at most GRID_MAX_COLS columns."""
-    cols = min(GRID_MAX_COLS, max(1, int(np.ceil(np.sqrt(n)))))
-    return cols, int(np.ceil(n / cols))
-
-
-def _decoded(path: Path) -> tuple[list[np.ndarray], Fraction]:
-    """Every frame of the movie at ``path`` as an RGB array, and its frame rate."""
-    import av
-
-    with av.open(str(path)) as container:
-        stream = container.streams.video[0]
-        rate = stream.average_rate or stream.guessed_rate or Fraction(30)
-        frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(stream)]
-    return frames, Fraction(rate)
-
-
-def _label(tile: np.ndarray, text: str) -> np.ndarray:
-    """``tile`` with ``text`` in its top-left corner, white on a dark box."""
-    font, scale, thickness = cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2
-    (width, height), base = cv2.getTextSize(text, font, scale, thickness)
-    shaded = tile[2:2 + height + base + 8, 2:2 + width + 10]
-    tile[2:2 + height + base + 8, 2:2 + width + 10] = (shaded * 0.4).astype(np.uint8)
-    cv2.putText(tile, text, (7, 6 + height), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
-    return tile
-
-
-def tile_movies(movies: Sequence[str | os.PathLike], labels: Sequence[str], path: str | os.PathLike, *,
-                tile_px: int = TILE_PX) -> Path:
-    """One video of ``movies`` tiled in a near-square grid (``grid_shape``), each labelled with its entry of
-    ``labels``, so they play in lockstep; written at ``path`` as a browser-ready mp4 (H.264, yuv420p, faststart)
-    through a temporary name. The movies share one length and frame rate, as crowd movies do; a shorter one holds
-    its last frame."""
-    from moseq2_common.video import VideoWriter
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    decoded = [_decoded(Path(movie)) for movie in movies]
-    rate = decoded[0][1] if decoded else Fraction(30)
-    length = max((len(frames) for frames, _ in decoded), default=0)
-    cols, rows = grid_shape(len(decoded))
-    side = tile_px + tile_px % 2
-    partial = partial_name(path)
-    partial.unlink(missing_ok=True)
-    writer = VideoWriter(partial, codec="h264", pix_fmt="yuv420p", frame_size=(cols * side, rows * side), fps=rate,
-                         threads=4)
-    try:
-        for t in range(length):
-            canvas = np.zeros((rows * side, cols * side, 3), dtype=np.uint8)
-            for i, ((frames, _), text) in enumerate(zip(decoded, labels)):
-                if not frames:
-                    continue
-                tile = cv2.resize(frames[min(t, len(frames) - 1)], (side, side), interpolation=cv2.INTER_AREA)
-                r, c = divmod(i, cols)
-                canvas[r * side:(r + 1) * side, c * side:(c + 1) * side] = _label(tile, str(text))
-            writer.write(canvas, format="rgb24")
-        writer.communicate()
-        check_browser_mp4(partial)
-    except BaseException:
-        writer.communicate()
-        partial.unlink(missing_ok=True)
-        raise
-    os.replace(partial, path)
-    return path

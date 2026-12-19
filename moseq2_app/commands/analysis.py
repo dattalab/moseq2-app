@@ -45,7 +45,7 @@ def analyze(ctx, even_if_out_of_date, quiet, debug, **_):
     every recording in one group it summarizes them all together.
 
     Each result is computed again only when what it was made from changed: the model, the recordings, their groups,
-    the syllable names or its settings. The settings typed as options choose what the group comparisons show (the
+    the syllable tags or its settings. The settings typed as options choose what the group comparisons show (the
     measure, the point and spread estimates, the test, the post-hoc test and the correction, how the transitions
     are shown, where the syllables that move alike are cut); they are saved to the project first, and changing
     them draws only the group comparisons' figures and exports again. When Fit model is out of date or running, it

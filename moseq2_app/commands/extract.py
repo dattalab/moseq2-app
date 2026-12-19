@@ -257,7 +257,7 @@ def run_job(job_file, quiet, debug):
     more = {}
     if job_step(job_file) == "fit-model":
         from moseq2_model import project as step
-        from moseq2_viz.names import after_fit
+        from moseq2_viz.explorer import after_fit
 
         more = {"after": after_fit}
     elif job_step(job_file) in ("train-pca", "scores-and-changepoints"):

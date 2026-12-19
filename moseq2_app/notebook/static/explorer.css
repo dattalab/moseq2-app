@@ -1,0 +1,106 @@
+/* The syllable explorer, on top of kit.css. */
+.m2.m2-ex { max-width: 1120px; }
+.m2-ex-lead { margin: 4px 0 10px 0; }
+.m2-ex-soft { color: var(--m2-soft); font-size: 13px; }
+.m2-ex-small { font-size: 11.5px; font-weight: 400; line-height: 1.35; margin-top: 4px; }
+.m2-ex-label { font-size: 12px; font-weight: 700; color: var(--m2-soft); margin-bottom: 6px; }
+
+.m2-ex-maprow { display: flex; gap: 28px; align-items: flex-start; padding: 8px 0 14px 0; }
+.m2-ex-mapwrap { position: relative; flex: 0 0 470px; }
+.m2-ex-map { user-select: none; width: 470px; height: 470px; display: block; background: var(--m2-wash); border-radius: 8px; }
+.m2-ex-hit { fill: transparent; cursor: crosshair; }
+.m2-ex-box { fill: var(--m2-navy-tint); stroke: var(--m2-navy); stroke-width: 1; stroke-dasharray: 4 3; pointer-events: none; }
+.m2-ex-dot { cursor: pointer; }
+.m2-ex-disc { fill: #c9cfdb; stroke: var(--m2-surface, #fff); stroke-width: 2; }
+.m2-ex-disc.colored { stroke: rgba(0, 0, 0, 0.25); stroke-width: 1; }
+.m2-ex-dot:hover .m2-ex-disc { stroke: var(--m2-navy); stroke-width: 2; }
+.m2-ex-ring { fill: none; stroke-width: 3; }
+.m2-ex-num { font-size: 9.5px; font-weight: 700; text-anchor: middle; fill: #26303f; pointer-events: none; }
+.m2-ex-num.on { fill: #ffffff; }
+.m2-ex-tip {
+  position: absolute; transform: translate(-50%, calc(-100% - 16px)); pointer-events: none; white-space: nowrap;
+  background: var(--m2-raised, #fff); border: 1px solid var(--m2-rule-strong); border-radius: 6px;
+  padding: 4px 9px; font-size: 12.5px; z-index: 2;
+}
+.m2-ex-tip-tags { color: var(--m2-soft); }
+
+.m2-ex-side { flex: 1; min-width: 0; padding-top: 4px; }
+.m2-ex-picks { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.m2-ex-pick {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border-radius: 6px;
+  border: 1px solid var(--m2-rule-strong); font-size: 13px; font-weight: 600;
+}
+.m2-ex-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: 0 0 10px; }
+.m2-ex-x {
+  font: inherit; font-size: 14px; line-height: 1; color: var(--m2-soft); background: none; border: none;
+  border-radius: 4px; padding: 1px 5px; cursor: pointer;
+}
+.m2-ex-x:hover { color: var(--m2-ink); background: var(--m2-wash); }
+.m2-ex-select { min-width: 260px; height: 34px; border: 1px solid var(--m2-rule-strong); border-radius: 8px;
+  background-color: var(--m2-surface); color: var(--m2-ink); font: inherit; font-size: 13px; }
+.m2-ex-legend { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--m2-soft); }
+.m2-ex-ramp { display: inline-block; width: 140px; height: 10px; border-radius: 3px; }
+
+.m2-ex-rows { margin: 8px 0 14px 0; }
+.m2-ex-row {
+  display: grid; grid-template-columns: 220px 560px 1fr; column-gap: 18px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--m2-rule);
+}
+.m2-ex-rowlabel { font-size: 13px; font-weight: 600; }
+.m2-ex-plot { width: 560px; display: block; overflow: visible; }
+.m2-ex-axis { stroke: var(--m2-rule-strong); stroke-width: 1; }
+.m2-ex-zero { stroke: var(--m2-rule-strong); stroke-width: 1; }
+.m2-ex-median { stroke: var(--m2-ink); stroke-width: 1.3; stroke-dasharray: 4 3; opacity: 0.75; }
+.m2-ex-violin { fill-opacity: 0.30; stroke-width: 1.2; }
+.m2-ex-value { stroke: var(--m2-surface, #fff); stroke-width: 1.5; }
+.m2-ex-tick { font-size: 10.5px; fill: var(--m2-soft); }
+.m2-ex-median-text { font-style: italic; }
+.m2-ex-values { display: grid; gap: 4px; font-size: 12.5px; }
+.m2-ex-valueline { display: flex; align-items: center; gap: 6px; white-space: nowrap; height: 20px; }
+.m2-ex-rose-ring { fill: none; stroke: var(--m2-rule-strong); stroke-width: 1; }
+.m2-ex-wedge { fill-opacity: 0.55; }
+.m2-ex-arrow { stroke-width: 2.5; stroke-linecap: round; }
+
+.m2-ex-cards { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 16px 0; }
+.m2-ex-card {
+  width: 200px; border: 1px solid var(--m2-rule); border-top: 4px solid; border-radius: 8px; padding: 8px;
+  background: var(--m2-raised);
+}
+.m2-ex-cardhead { font-size: 13px; margin-bottom: 6px; }
+.m2-ex-movie { width: 182px; height: 182px; display: grid; place-items: center; background: #000080; border-radius: 4px; }
+div.m2-ex-movie { background: var(--m2-wash); }
+.m2-ex-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; align-items: center; }
+.m2-ex-chip {
+  display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border-radius: 6px;
+  background: var(--m2-navy-tint); font-size: 12.5px;
+}
+.m2-ex-tagin {
+  width: 100%; height: 28px; margin-top: 2px; padding: 0 8px; font: inherit; font-size: 12.5px; color: var(--m2-ink);
+  border: 1px solid var(--m2-rule-strong); border-radius: 6px; background: var(--m2-surface);
+}
+.m2-ex-tagin:focus { outline: none; border-color: var(--m2-navy); box-shadow: 0 0 0 3px var(--m2-navy-ring); }
+
+.m2-ex-dot.dim { opacity: 0.18; }
+.m2-ex-tagfilter { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 560px; }
+.m2-ex-tagopt {
+  display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; color: var(--m2-ink);
+  padding: 2px 8px; border-radius: 6px; border: 1px solid var(--m2-rule-strong); background: none; cursor: pointer;
+}
+.m2-ex-tagopt:hover { border-color: var(--m2-navy); }
+.m2-ex-tagopt.on { background: var(--m2-navy-fill); border-color: var(--m2-navy-fill); color: #ffffff; }
+.m2-ex-tagcount { font-size: 11px; opacity: 0.7; }
+
+.m2-ex-pick.focus { border-width: 2px; }
+.m2-ex-pickname { font: inherit; font-weight: 600; color: inherit; background: none; border: none; padding: 0; cursor: pointer; }
+.m2-ex-pick:not(.focus) .m2-ex-pickname { font-weight: 500; }
+.m2-ex-pickname:hover { text-decoration: underline; }
+
+.m2-ex-groupline { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 6px; }
+.m2-ex-grouplabel { font-size: 12px; font-weight: 700; color: var(--m2-soft); min-width: 70px; }
+.m2-ex-cardrow { margin: 10px 0 4px 0; }
+.m2-ex-cardrow .m2-ex-cards { margin-top: 4px; }
+.m2-ex-member { stroke-width: 2; stroke-linecap: round; }
+.m2-ex-arrow.thin { stroke-width: 1.5; opacity: 0.8; }
+
+.m2-ex-sliderrow { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12.5px; }
+.m2-ex-slider { flex: 1; accent-color: var(--m2-navy); }

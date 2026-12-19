@@ -25,7 +25,7 @@ Settings Module
    :undoc-members:
    :show-inheritance:
 
-Syllable Names Module
+Syllable Labels Module
 ------------------------
 
 .. automodule:: moseq2_viz.labels

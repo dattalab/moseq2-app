@@ -47,7 +47,7 @@ function fitTimeLeft(run) {
   const left = timeLeftText({ done: run.done || 0, total: run.total, step_times: run.step_times || [] });
   if (run.labelling) return `${left}.`;
   if (run.stage_number) return `${left} in this stage (${run.stage_number} of ${run.stages}).`;
-  return `${left} in the fitting rounds; then each syllable's statistics, crowd movie and group are computed.`;
+  return `${left} in the fitting rounds; then each syllable's statistics, crowd movie, group and Syllable explorer measures are computed.`;
 }
 
 // The status: up to date or not, and why; while a fit runs, a spinner, its round, when the page last heard

@@ -820,14 +820,14 @@ def test_a_group_changed_puts_the_parts_that_compare_groups_out_of_date(analysis
     assert parts == {part: "current" if part == "measures" else "stale" for part in PARTS}
 
 
-def test_new_syllable_names_put_only_the_views_out_of_date(analysis_copy):
-    """Names given in the Name syllables step label the views' figures and exports, and nothing else."""
-    from analysis_projects import name_syllables
+def test_new_syllable_tags_put_only_the_views_out_of_date(analysis_copy):
+    """Tags given in the Syllable explorer label the views' figures and exports, and nothing else."""
+    from analysis_projects import tag_syllables
     from moseq2_viz.project import PARTS
 
-    name_syllables(analysis_copy, {0: "rear"})
+    tag_syllables(analysis_copy, {0: ["rear"]})
     judged, own, parts = _analysis(analysis_copy)
-    assert len(own) == 1 and re.fullmatch(_pattern("the syllable names changed since the analysis ran") +
+    assert len(own) == 1 and re.fullmatch(_pattern("the syllable tags changed since the analysis ran") +
                                           rf"( \({T}\))?", own[0])
     assert parts == {key: "stale" if key == "views" else "current" for key in PARTS}
 
