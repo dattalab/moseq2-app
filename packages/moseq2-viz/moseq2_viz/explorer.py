@@ -74,7 +74,7 @@ from moseq2_common.errors import ExpectedError, in_sentence
 from moseq2_common.project import Project
 from moseq2_common.up_to_date import Input, Judged, Output, Step, Walk
 
-__all__ = ["DECLARED_STEPS", "EXPORT_TABLES", "MOST", "ROWS", "STEP", "TAGS_FILE", "ExplorerRun", "SyllableTags",
+__all__ = ["DECLARED_STEPS", "EXPORT_TABLES", "ROWS", "STEP", "TAGS_FILE", "ExplorerRun", "SyllableTags",
            "after_fit", "compute_results", "missing_results", "page", "read_tags_file", "save_syllable_tags",
            "spreadsheet_file", "syllable_explorer", "syllable_tags", "tags_file", "write_exports"]
 
@@ -87,8 +87,6 @@ EXPORT_TABLES = ("syllables", "syllables_by_recording", "bouts", "instances")
 #: How tags are joined in the exports and in the views that show them.
 TAG_JOIN = ", "
 
-#: The most syllables in each of the two groups the explorer compares.
-MOST = 5
 #: The chart's histograms: how many bins a row's axis has, and how many the heading's circle has.
 GRID = 72
 ROSE_BINS = 24
@@ -231,8 +229,8 @@ def _number(value: float) -> float | None:
 
 def page(project: Project) -> dict:
     """What the explorer draws for the project's model (module docstring): ``syllables`` (``{"id", "instances"}``
-    each), ``rows``, ``maps`` (``{"perplexity", "xy"}`` each), ``map_start`` (the map the slider starts at),
-    ``most`` and ``found_tags``; empty when the explorer's measures aren't computed for the model as it is now."""
+    each), ``rows``, ``maps`` (``{"perplexity", "xy"}`` each), ``map_start`` (the map the slider starts at)
+    and ``found_tags``; empty when the explorer's measures aren't computed for the model as it is now."""
     from moseq2_viz import explorer_measures, syllable_results
 
     found = syllable_results.explorer(project)
@@ -289,7 +287,7 @@ def page(project: Project) -> dict:
     perplexities = [item["perplexity"] for item in maps]
     start = explorer_measures.START_PERPLEXITY
     return {"syllables": [{"id": s, "instances": int(table.loc[s, "instances"])} for s in ids],
-            "rows": rows, "most": MOST, "maps": maps,
+            "rows": rows, "maps": maps,
             "map_start": perplexities.index(start) if start in perplexities else 0,
             "found_tags": {str(s): list(found.tags.get(s, [])) for s in ids}}
 

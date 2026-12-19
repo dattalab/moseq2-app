@@ -82,7 +82,7 @@ def test_the_page_has_a_row_per_measure_and_a_map_per_perplexity(fitted):
     assert all(len(m["xy"]) == len(ids) for m in drawn["maps"])
     assert drawn["maps"][drawn["map_start"]]["perplexity"] == explorer_measures.START_PERPLEXITY
     assert drawn["found_tags"] == {str(s): found.tags.get(s, []) for s in ids}
-    assert drawn["most"] == explorer.MOST == 5
+    assert "most" not in drawn
 
 
 def test_a_project_without_a_model_has_no_page_and_no_tags(tmp_path):

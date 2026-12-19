@@ -190,7 +190,7 @@ def test_a_model_without_results_offers_to_compute_them(bare, tmp_path, in_folde
     run = widget.wait(600)
 
     assert run["state"] == "finished", widget.problem
-    assert [run["items"][label]["state"] for label in AFTER_FIT] == ["done"] * 4
+    assert [run["items"][label]["state"] for label in AFTER_FIT] == ["done"] * len(AFTER_FIT)
     assert widget.stages == [] and widget.data["syllables"]
     assert explorer.missing_results(project) == []
     assert explorer.spreadsheet_file(project).is_file()

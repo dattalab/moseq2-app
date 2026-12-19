@@ -16,7 +16,7 @@ function svgEl(tag, attrs = {}, text) {
 }
 
 const PICK = ["#3987e5", "#d95926", "#199e70", "#d14fbd", "#a37f00", "#8c564b"];  // one per syllable, one compared
-const GROUP_COLORS = ["#3987e5", "#d95926"];  // the compared group, the group it is compared against
+const GROUP_COLORS = ["#3987e5", "#d95926"];  // the compared group, the group it is compared against (or pooled)
 const ALL_COLOR = "#8a8f99";                  // all syllables, when the compared group has nothing to compare against
 
 function ordinal(n) {
@@ -51,6 +51,10 @@ function explore(model, el, data, titleExtra) {
   let colorBy = "";
   const NO_TAG = "\u0000none";  // the "(no tag)" choice, which no typed tag can equal
   const showing = new Set();      // the tags whose syllables the map shows in full; empty shows every syllable
+  const tagOf = (id) => model.get("tags")[String(id)] || [];
+  // whether the tag filter shows syllable `id`; only shown syllables can be picked on the map
+  const visible = (id) => !showing.size || (showing.has(NO_TAG) && !tagOf(id).length)
+    || tagOf(id).some((t) => showing.has(t));
 
   const root = h("div", { class: "m2-ex-body" });
   const mapPart = h("div", { class: "m2-section" });
@@ -65,16 +69,17 @@ function explore(model, el, data, titleExtra) {
     mapPart, moviePart, chartPart);
   el.append(root);
 
-  // The compared group (A) and the group it is compared against (B), up to `most` each. A plain click or drag adds to
+  // The compared group (A) and the group it is compared against (B), each of any size. A plain click or drag adds to
   // A while A is empty and to B after that; a shift-click or shift-drag always adds to A. Clicking a picked dot lets
-  // go of it; shift-clicking it, or clicking its name under "Picked", moves it to the other group. While A holds one
-  // syllable, every pick keeps a color of its own; once A holds more, the two groups each have one color.
+  // go of it; shift-clicking it, or clicking its name under "Picked", moves it to the other group. While the tag
+  // filter is on, only the syllables it shows can be picked, and its button puts all of them in A, emptying B.
+  // While A holds one syllable and every pick can have a color of its own (PICK's), every pick has one; past that,
+  // A keeps its color and B is pooled under one (`pooledAgainst`); once A holds more, the two groups each have one.
   let groupA = [], groupB = [];
   const allPicks = () => [...groupA, ...groupB];
   const grouped = () => groupA.length > 1;
+  const pooledAgainst = () => !grouped() && allPicks().length > PICK.length;
   function commit() {
-    groupA = groupA.slice(-data.most);
-    groupB = groupB.slice(-data.most);
     if (!groupA.length && groupB.length) groupA = [groupB.shift()];
     const keep = allPicks();
     for (const id of [...slots.keys()]) if (!keep.includes(id)) slots.delete(id);
@@ -106,7 +111,11 @@ function explore(model, el, data, titleExtra) {
     else if (groupA.length > 1) { groupA = groupA.filter((i) => i !== id); groupB = [...groupB, id]; }
     commit();
   }
-  const colorOf = (id) => (grouped() ? GROUP_COLORS[groupA.includes(id) ? 0 : 1] : PICK[slots.get(id) % PICK.length]);
+  const ownColor = (id) => PICK[slots.get(id) % PICK.length];
+  // the pooled syllables' color: the second group's, or the first's when the compared syllable has that one
+  const againstColor = () => GROUP_COLORS.find((c) => c !== ownColor(groupA[0]));
+  const colorOf = (id) => (grouped() ? GROUP_COLORS[groupA.includes(id) ? 0 : 1]
+    : pooledAgainst() && !groupA.includes(id) ? againstColor() : ownColor(id));
   groupA = model.get("picked").slice(0, 1);
   groupB = model.get("picked").slice(1);
   allPicks().forEach((id, k) => slots.set(id, k));
@@ -176,8 +185,6 @@ function explore(model, el, data, titleExtra) {
     const hit = svgEl("rect", { x: 0, y: 0, width: W, height: H, class: "m2-ex-hit" });
     svg.append(hit);
     const chosen = allPicks();
-    const tagsNow = model.get("tags");
-    const tagOf = (id) => tagsNow[String(id)] || [];
     const counts = new Map([[NO_TAG, 0]]);
     for (const s of data.syllables) {
       const own = tagOf(s.id);
@@ -185,8 +192,6 @@ function explore(model, el, data, titleExtra) {
       for (const t of new Set(own)) counts.set(t, (counts.get(t) || 0) + 1);
     }
     for (const t of [...showing]) if (!counts.has(t)) showing.delete(t);
-    const visible = (id) => !showing.size || (showing.has(NO_TAG) && !tagOf(id).length)
-      || tagOf(id).some((t) => showing.has(t));
     const order = [...data.syllables].sort((a, b) => chosen.includes(a.id) - chosen.includes(b.id));
     for (const s of order) {
       const on = chosen.includes(s.id);
@@ -202,7 +207,7 @@ function explore(model, el, data, titleExtra) {
         String(s.id)));
       g.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (!allPicks().includes(s.id)) add([s.id], e.shiftKey);
+        if (!allPicks().includes(s.id)) { if (visible(s.id)) add([s.id], e.shiftKey); }
         else if (e.shiftKey) moveAcross(s.id);
         else letGo(s.id);
       });
@@ -246,10 +251,8 @@ function explore(model, el, data, titleExtra) {
       start = null;
       box.setAttribute("visibility", "hidden");
       if (r - l < 5 && b - t < 5) return;
-      const cx = (l + r) / 2, cy = (t + b) / 2;
-      const inside = data.syllables.filter((s) => px(s) >= l && px(s) <= r && py(s) >= t && py(s) <= b)
-        .sort((a, c) => Math.hypot(px(a) - cx, py(a) - cy) - Math.hypot(px(c) - cx, py(c) - cy))
-        .slice(0, data.most).map((s) => s.id);
+      const inside = data.syllables
+        .filter((s) => visible(s.id) && px(s) >= l && px(s) <= r && py(s) >= t && py(s) <= b).map((s) => s.id);
       if (inside.length) add(inside, shift);
     });
     mapBox.replaceChildren(svg, tip);
@@ -267,12 +270,15 @@ function explore(model, el, data, titleExtra) {
       h("button", { class: "m2-ex-x", title: `Let go of syllable ${id}`, onclick: () => letGo(id) }, "×"));
     const list = chosen.length
       ? h("div", {},
-          h("div", { class: "m2-ex-groupline" }, h("span", { class: "m2-ex-grouplabel" }, "Compared"), groupA.map(chip)),
+          h("div", { class: "m2-ex-groupline" }, h("span", { class: "m2-ex-grouplabel" }, "Compared"),
+            h("div", { class: "m2-ex-picks" }, groupA.map(chip))),
           h("div", { class: "m2-ex-groupline" }, h("span", { class: "m2-ex-grouplabel" }, "Against"),
-            groupB.length ? groupB.map(chip) : h("span", { class: "m2-ex-soft" }, "all syllables")),
+            h("div", { class: "m2-ex-picks" },
+              groupB.length ? groupB.map(chip) : h("span", { class: "m2-ex-soft" }, "all syllables"))),
           h("div", { class: "m2-ex-soft m2-ex-small", style: "margin-top: 6px" },
             "A plain click or drag adds to the syllables they are compared against; shift-click or shift-drag adds to ",
-            "the compared ones. Click a name to move it to the other group. Up to ", String(data.most), " in each."),
+            "the compared ones. Click a name to move it to the other group. While tags are chosen under ",
+            "“Show syllables with tag”, only the syllables shown can be picked."),
           h("button", { class: "m2-button quiet", style: "margin-left: -12px",
             onclick: () => { groupA = []; groupB = []; slots.clear(); commit(); } }, "Clear"))
       : h("div", { class: "m2-ex-soft" }, "Nothing picked yet.");
@@ -286,23 +292,33 @@ function explore(model, el, data, titleExtra) {
           tagFilter(counts))));
   }
 
-  // one toggle per tag in use, "(no tag)" first; a syllable shows in full when it has any of the tags turned on
+  // One toggle per tag in use, "(no tag)" first; a syllable shows in full when it has any of the tags turned on.
+  // While any is on, a button compares every syllable shown against all syllables, and "Show all" turns them off.
   function tagFilter(counts) {
     const names = [...counts.keys()].filter((t) => t !== NO_TAG).sort((a, b) => a.localeCompare(b));
     const options = [NO_TAG, ...names];
     const toggle = (t) => { if (showing.has(t)) showing.delete(t); else showing.add(t); paintMap(); };
-    return h("div", { class: "m2-ex-tagfilter" },
-      options.map((t) => h("button", { class: showing.has(t) ? "m2-ex-tagopt on" : "m2-ex-tagopt",
-        "aria-pressed": showing.has(t) ? "true" : "false", onclick: () => toggle(t) },
-        t === NO_TAG ? "(no tag)" : t, h("span", { class: "m2-ex-tagcount" }, String(counts.get(t))))),
-      showing.size ? h("button", { class: "m2-button quiet", onclick: () => { showing.clear(); paintMap(); } },
-        "Show all") : null);
+    const shown = data.syllables.map((s) => s.id).filter(visible);
+    const compareShown = () => { groupA = shown; groupB = []; commit(); };
+    return h("div", {},
+      h("div", { class: "m2-ex-tagfilter" },
+        options.map((t) => h("button", { class: showing.has(t) ? "m2-ex-tagopt on" : "m2-ex-tagopt",
+          "aria-pressed": showing.has(t) ? "true" : "false", onclick: () => toggle(t) },
+          t === NO_TAG ? "(no tag)" : t, h("span", { class: "m2-ex-tagcount" }, String(counts.get(t)))))),
+      showing.size ? h("div", { class: "m2-ex-tagactions" },
+        h("button", { class: "m2-button", onclick: compareShown,
+          title: "Compare them against all syllables, replacing what is picked" },
+          shown.length === 1 ? `Compare syllable ${shown[0]}` : `Compare the ${shown.length} shown`),
+        h("button", { class: "m2-button quiet", onclick: () => { showing.clear(); paintMap(); } }, "Show all"))
+        : null);
   }
 
   // ---- the chart
-  // Each row's lanes: one per pick while the compared group holds one syllable, otherwise one per group, with all
-  // syllables standing in for the second group while it is empty.
+  // Each row's lanes: one per pick while the compared group holds one syllable and every pick has a color of its own;
+  // past that, the compared syllable's and one pooling those it is compared against; otherwise one per group, with
+  // all syllables standing in for the second group while it is empty.
   function lanes() {
+    if (pooledAgainst()) return [{ color: colorOf(groupA[0]), ids: groupA }, { color: againstColor(), ids: groupB }];
     if (!grouped()) return allPicks().map((id) => ({ color: colorOf(id), ids: [id] }));
     return [{ color: GROUP_COLORS[0], ids: groupA, name: "Compared" },
       groupB.length ? { color: GROUP_COLORS[1], ids: groupB, name: "Against" }
@@ -427,6 +443,11 @@ function explore(model, el, data, titleExtra) {
       ? [`From where syllable ${groupA[0]} stands furthest from the middle of all syllables to where it is most `,
         "typical. Each shape shows every instance of the syllable; its dot is the syllable's average. The number after ",
         "each value is its percentile among all syllables."]
+      : pooledAgainst()
+        ? [`From where syllable ${groupA[0]} stands most apart from the ${groupB.length} syllables it is compared `,
+          "against to where it blends in with them. Its shape shows every instance of it, and its dot is its average; ",
+          "the other shape pools the instances of the syllables it is compared against, each syllable counting ",
+          "equally, and each tick is one syllable's average."]
       : !grouped()
         ? [`From where syllable ${groupA[0]} stands most apart from the syllables it is compared against to where it `,
           "blends in with them. Each shape shows every instance of a syllable; its dot is the syllable's average."]
