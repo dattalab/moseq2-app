@@ -10,16 +10,19 @@ run, waiting for it, when the page shows nothing else.
 The page draws what ``moseq2_viz.explorer.page`` gives. The map places each
 syllable so that syllables that move alike sit together (a t-SNE of their
 measures), at the perplexity a slider picks, from clumped to spread out. Clicking
-a dot picks it and dragging a box picks the dots inside it, into two groups of up
-to ``moseq2_viz.explorer.MOST`` each: the compared syllables and those they are
-compared against (all syllables while that group is empty). The map can be
-colored by any measure and narrowed to the syllables with chosen tags. The chart
-has a row per measure, each picked syllable's (or group's) instances drawn as a
+a dot picks it and dragging a box picks the dots inside it, into two groups of any
+size: the compared syllables and those they are compared against (all syllables
+while that group is empty). The map can be colored by any measure and narrowed to
+the syllables with chosen tags; while it is narrowed, only the syllables it shows
+can be picked, and one button compares all of them against all syllables. The
+chart has a row per measure, each picked syllable's (or group's) instances drawn as a
 histogram on the row's axis with its own value marked and a dashed line at the
 median of every syllable's value, ordered by how far one picked syllable sits
 from the middle of all syllables, or, with more, by how little the compared
 group's histogram overlaps the other's; the heading row draws circular
-histograms instead. Under the map, each picked syllable's crowd movie, asked for
+histograms instead. With one compared syllable and more picks than the chart has
+colors (six), the syllables it is compared against are pooled into one shape, as a
+group's are. Under the map, each picked syllable's crowd movie, asked for
 as it is picked, and its tags.
 
 The tags start as those drawn from the measures; each change saves every
