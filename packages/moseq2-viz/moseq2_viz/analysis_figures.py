@@ -63,9 +63,9 @@ def _number(value) -> float:
     return math.nan if value is None else float(value)
 
 
-def _label(syllable: int, names: Mapping) -> str:
-    name = names.get(str(syllable))
-    return f"{syllable} {name}" if name else str(syllable)
+def _label(syllable: int, tags: Mapping) -> str:
+    own = tags.get(str(syllable))
+    return f"{syllable} {own}" if own else str(syllable)
 
 
 def _subtitle(drawn: Mapping) -> str:
@@ -114,7 +114,7 @@ def group_comparison(drawn: Mapping):
     labels = []
     edge = []
     for r, row in enumerate(rows):
-        labels.append(_label(row["syllable"], drawn["names"]))
+        labels.append(_label(row["syllable"], drawn["tags"]))
         for g, entry in enumerate(row["groups"]):
             y = r + (g - (k - 1) / 2) * lane
             point = _number(entry["point"])

@@ -1,5 +1,5 @@
 // Step 10, Analysis: what is computed (a row for each part), then how the groups compare, every syllable labelled
-// with its name from the Name syllables step: the comparison settings with the Export button, how the groups
+// with its tags from the Syllable explorer: the comparison settings with the Export button, how the groups
 // differ syllable by syllable in the measure chosen, the behavioral summary, each group's transitions in the order
 // of the communities, and the syllables that move alike. Every mark gives its numbers on hover. While Fit model
 // hasn't been run the step waits, saying so, and shows nothing else; while it is out of date or running, the step
@@ -115,9 +115,9 @@ function cut(text, most) {
   return text.length <= most ? text : `${text.slice(0, most - 1)}…`;
 }
 
-// A syllable as the page names it: its number, then its name when it has one.
-function syllableText(s, names) {
-  const name = names[String(s)];
+// A syllable as the page names it: its number, then its tags when it has any.
+function syllableText(s, tags) {
+  const name = tags[String(s)];
   return name ? `${s} ${name}` : String(s);
 }
 
@@ -315,7 +315,7 @@ function testRows(tests) {
 // spread, each recording a marker when they are shown, the asterisks at the row's right with a bracket for each
 // pair a post-hoc test found different. Returns the axis (drawn above the rows' scroll box) and the rows.
 function comparisonChart(v, tips) {
-  const rows = v.comparison.rows, groups = v.groups, names = v.names, unit = v.comparison.unit;
+  const rows = v.comparison.rows, groups = v.groups, names = v.tags, unit = v.comparison.unit;
   const k = Math.max(groups.length, 1);
   const show = !!v.settings.show_recordings;
   const pairsShown = k > 2;
@@ -550,7 +550,7 @@ function fingerprintChart(d, groupOrder, tips) {
 // Each group's transitions, the syllables in the communities' order, the same for every group, each community
 // outlined, one colour scale for all of them.
 function transitionMaps(t, v, tips) {
-  const order = t.order, groups = Object.keys(t.groups), names = v.names;
+  const order = t.order, groups = Object.keys(t.groups), names = v.tags;
   const size = groups.length === 1 ? 440 : 330;
   let top = 0;
   for (const g of groups) for (const line of t.groups[g].shares) for (const value of line) top = Math.max(top, value || 0);
@@ -586,7 +586,7 @@ function leftOutLead(leftOut) {
 }
 
 function alikeCharts(a, v, tips) {
-  const leaves = a.leaves, n = Math.max(leaves.length, 1), names = v.names;
+  const leaves = a.leaves, n = Math.max(leaves.length, 1), names = v.tags;
   const W = 760, L = 48, R = 8, T = 12, PH = 170;
   const slot = (W - L - R) / n;
   const upright = slot >= 16;

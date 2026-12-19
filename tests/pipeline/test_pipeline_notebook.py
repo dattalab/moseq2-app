@@ -41,7 +41,7 @@ STEPS = (
     ("train_pca", "pca", "Train PCA"),
     ("scores_and_changepoints", "scores", "Scores and changepoints"),
     ("fit_model", "fit", "Fit model"),
-    ("name_syllables", "names", "Name syllables"),
+    ("syllable_explorer", "explorer", "Syllable explorer"),
     ("assign_groups", "groups", "Assign groups"),
     ("analysis", "analysis", "Analysis"),
 )

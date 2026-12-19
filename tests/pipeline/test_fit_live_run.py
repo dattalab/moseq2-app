@@ -132,10 +132,10 @@ console.log(JSON.stringify([
 """)
 
     assert said == [
-        "Estimating time left in the fitting rounds; then each syllable's statistics, crowd movie and group are "
-        "computed.",
-        "About 1 h 39 min left in the fitting rounds; then each syllable's statistics, crowd movie and group are "
-        "computed.",
+        "Estimating time left in the fitting rounds; then each syllable's statistics, crowd movie, group and Syllable "
+        "explorer measures are computed.",
+        "About 1 h 39 min left in the fitting rounds; then each syllable's statistics, crowd movie, group and "
+        "Syllable explorer measures are computed.",
         "About 9 min left in this stage (2 of 4).",
         "Less than a minute left.",
     ]

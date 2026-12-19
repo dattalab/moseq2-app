@@ -2,7 +2,7 @@
 
 Each module declares ``ORDER``, its place in ``moseq2 --help``: setup 10,
 extract 30, diagnostics 40, pca 50 (Train PCA, and Scores and
-changepoints), model 60 (Fit model), names 65 (Name syllables), groups 70
+changepoints), model 60 (Fit model), explorer 65 (Syllable explorer), groups 70
 (Assign groups), analysis 80, status 85 and records 90. Its commands are in four tuples: ``STEPS``
 (``moseq2 <step>``, run in the project in the working folder), ``STANDALONE``
 (``moseq2 standalone <step>``, on files named) and ``RECORDS`` (what a project

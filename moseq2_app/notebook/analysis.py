@@ -14,7 +14,7 @@ with a note saying so and asks first whether to go ahead with the model as it is
 
 Once the analysis has run, the page draws what ``moseq2_viz.project.views``
 gives for the project's model, the groups now and the view settings, every
-syllable labelled with its name from the Name syllables step:
+syllable labelled with its tags from the Syllable explorer:
 
 - the comparison settings, which every comparison follows: the point and spread
   estimates, whether each recording is shown, the significance test, the post-hoc

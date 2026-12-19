@@ -1,11 +1,11 @@
 """The syllables' results Fit model's run computes once its model is saved (``moseq2_viz.syllable_results``).
 
 The run that fits the model goes on, in the same run, to each syllable's
-statistics and crowd movie, the groups of similar syllables and each group's
-movie, over the syllables that make up 99% of the times syllables occur
+statistics and crowd movie, the groups of similar syllables and the Syllable
+explorer's measures, over the syllables that make up 99% of the times syllables occur
 (``moseq2_common.syllables.shown_syllables``), and counts as finished only once
 they are done. Each stage is written with its record beside the model, and is
-read back by the functions Name syllables and Analysis draw from. The fit's
+read back by the functions the Syllable explorer and Analysis draw from. The fit's
 progress counts each stage on a bar of its name; a stop during them keeps the
 model and the stages done, Fit model reads out of date until they are finished,
 and the next run finishes them without fitting again. moseq2-model never imports
@@ -46,7 +46,8 @@ LAYOUT = {
     "grouping": ["grouping.yaml", "grouping/alignment.csv", "grouping/groups.csv", "grouping/members.csv",
                  "grouping/similarity.npz", "grouping/sweep.npz", "grouping/sweep_runs.csv",
                  "grouping/sweep_summary.csv", "grouping/usage.csv"],
-    "group_movies": ["group_movies.yaml"],
+    "explorer": ["explorer.yaml", "explorer/instances.csv", "explorer/maps.csv", "explorer/syllables.csv",
+                 "explorer/tags.yaml"],
 }
 
 
@@ -121,12 +122,12 @@ def test_the_fit_computes_each_syllables_results_beside_the_model(fitted):
     assert [bar.label for bar in reporter.bars] == [FIT_BAR, *AFTER_FIT]
     assert all(bar.done == bar.total for bar in reporter.bars)
     assert re.fullmatch(
-        rf"Computed each syllable's statistics, crowd movie and group for the {n} syllables that make up 99% of the "
-        r"times syllables occur in \d+ s: (\d+ groups? of similar syllables|no syllables similar enough to group)\. "
+        rf"Computed each syllable's statistics, crowd movie, group and Syllable explorer measures for the {n} "
+        r"syllables that make up 99% of the times syllables occur in \d+ s: (\d+ groups? of similar syllables|no syllables similar enough to group)\. "
         rf"They are in {re.escape(str(folder))}\.", reporter.statuses[-1])
     # the run counts as finished only with every stage done: each is up to date by its own record
     assert _outputs(project) == {"": "current", "statistics": "current", "crowd_movies": "current",
-                                 "grouping": "current", "group_movies": "current"}
+                                 "grouping": "current", "explorer": "current"}
     assert "the syllables' results are unfinished" not in [r.text for r in Walk(project).step("fit-model").own]
 
 
@@ -177,7 +178,7 @@ def test_transitions_are_ordered_by_their_communities(fitted):
     assert positions == sorted(positions)
 
 
-def test_crowd_movies_and_group_movies_play_in_a_browser(fitted):
+def test_crowd_movies_play_in_a_browser(fitted):
     import av
 
     from moseq2_viz import crowd_in_place, syllable_results
@@ -185,7 +186,7 @@ def test_crowd_movies_and_group_movies_play_in_a_browser(fitted):
     project, _ = fitted
     folder = syllable_results.results_folder(project)
     selection = pd.read_csv(folder / "crowd_movies.csv")
-    movies = sorted((folder / "crowd_movies").glob("*.mp4")) + sorted((folder / "group_movies").glob("*.mp4"))
+    movies = sorted((folder / "crowd_movies").glob("*.mp4"))
 
     assert movies
     for movie in movies:
@@ -221,24 +222,22 @@ def test_the_groups_are_saved_with_their_cut_and_can_be_cut_again(fitted):
                                   check_dtype=False)
 
 
-def test_a_group_movie_is_the_runs_own_or_made_on_request(fitted):
-    from moseq2_viz import syllable_results
+def test_the_explorer_measures_every_instance_of_the_syllables_shown(fitted):
+    from moseq2_viz import explorer_measures, syllable_results
 
     project, _ = fitted
-    found = syllable_results.groups(project)
-    folder = syllable_results.results_folder(project) / "group_movies"
-    with_movies = [s for s in range(len(found["states"]) + 5) if syllable_results.crowd_movie(project, s)]
+    found = syllable_results.explorer(project)
+    n = shown_syllables(_labels(project))
 
-    found_groups = []
-    for row in found["groups"].itertuples():
-        members = [int(s) for s in row.states.split()]
-        found_groups.append(members)
-        assert syllable_results.group_movie(project, members) == folder / f"{row.group}.mp4"
-    # syllables no group of the run's holds exactly (which ones depends on the fit)
-    picked = next([a, b] for a, b in itertools.combinations(with_movies, 2) if [a, b] not in found_groups)
-    chosen = syllable_results.group_movie(project, picked)
-    assert chosen == folder / "chosen" / f"syllables_{picked[0]}-{picked[1]}.mp4" and chosen.is_file()
-    assert syllable_results.group_movie(project, [999]) is None
+    assert found is not None
+    assert found.syllables.index.tolist() == list(range(n))
+    assert set(found.instances["syllable"]) <= set(range(n))
+    assert (found.instances["frames"] >= explorer_measures.MIN_FRAMES).all()
+    assert found.syllables["instances"].tolist() == [int((found.instances["syllable"] == s).sum()) for s in range(n)]
+    perplexities = [item["perplexity"] for item in found.maps]
+    assert perplexities == [p for p in explorer_measures.PERPLEXITIES if p < n - 1]
+    assert all(len(item["xy"]) == n for item in found.maps)
+    assert set(found.tags) <= set(range(n))
 
 
 # ------------------------------------------------------------------------------- stopping and finishing
@@ -273,7 +272,7 @@ def test_a_stop_while_computing_keeps_the_model_and_the_next_run_finishes_withou
     _fit(copy, finishing)
 
     assert _model_run(copy) == fitted_run
-    assert [bar.label for bar in finishing.bars] == [AFTER_FIT[1], AFTER_FIT[3]]
+    assert [bar.label for bar in finishing.bars] == [AFTER_FIT[1]]
     assert "Up to date, so not computed again: the groups of similar syllables." in finishing.statuses
     assert set(_outputs(copy).values()) == {"current"}
     assert model.fit_run(copy).state == "done"

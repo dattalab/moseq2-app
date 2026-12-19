@@ -48,15 +48,18 @@ everything is: ``results_folder``, ``models/model/syllables/`` for
    ``tau`` (``groups.csv``, one row per group; ``members.csv``, one row per
    syllable in the tree's order) (``moseq2_viz.grouping``). ``regroup`` cuts
    the saved co-assignment at another ``tau``.
-4. **Each group's movie** (``group_movies.yaml``): ``group_movies/G1.mp4`` and
-   on, and ``group_movies/ungrouped.mp4``, the crowd movies of a group's
-   syllables tiled so they play in step. ``group_movie`` tiles any syllables on
-   request, for a cut at another ``tau``.
+4. **The Syllable explorer's measures** (``explorer.yaml``): in ``explorer/``,
+   every instance of every syllable at least ``explorer_measures.MIN_FRAMES``
+   frames long, with its recording, first frame, duration and measures
+   (``instances.csv``); each syllable's measures over its instances
+   (``syllables.csv``); the map at each perplexity (``maps.csv``, one row per
+   perplexity and syllable); and the tags drawn from the measures
+   (``tags.yaml``) (``moseq2_viz.explorer_measures``).
 
 Each stage is skipped when it is up to date: its record names the model as it
 is now, and every file it lists is there. A stage stopped part way keeps what
-it finished: the crowd movies and group movies already written are kept, and
-the next run writes only those missing. A stage that fails, or a stop, ends the
+it finished: the crowd movies already written are kept, and the next run
+writes only those missing. A stage that fails, or a stop, ends the
 run with the model kept and the stages before it written. Whether the results
 are up to date is part of Fit model's judgement (``syllable_files.DECLARED_STEPS``,
 joined to Fit model's own by ``moseq2_common.up_to_date.JOINED``), once a run
@@ -64,21 +67,20 @@ has started computing them: unfinished results leave Fit model out of date, and
 its next run finishes them without fitting again.
 
 What reads them: ``statistics``, ``summary``, ``bouts``, ``transitions``,
-``crowd_movie``, ``groups``, ``regroup`` and ``group_movie``, each for the
+``crowd_movie``, ``groups``, ``regroup`` and ``explorer``, each for the
 project's current model, and ``MEASURES``, each measure's column, name and
 unit. Analysis (``moseq2_viz.project``) computes each recording's rows for the
 recordings Apply model labels too, by the same functions: ``recording_measures``
 (each frame's measures), ``syllable_rows`` (a recording's rows of
 ``statistics.csv``), ``labelled_rows`` and ``transition_counts``.
 
-The file layer is reached through its modules (``grouping``, ``crowd_in_place``), never by a name imported
-from them.
+The file layer is reached through its modules (``grouping``, ``crowd_in_place``, ``explorer_measures``), never by
+a name imported from them.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import os
 import shutil
 import time
@@ -98,20 +100,20 @@ from moseq2_common.records import Record, atomic_output, read_record, start_reco
 from moseq2_common.report import Reporter, checkpoint, reporting
 from moseq2_common.syllables import SHARE, shown_syllables
 from moseq2_common.up_to_date import Walk, input_entry
-from moseq2_common.yaml import read_yaml
-from moseq2_viz import crowd_in_place, grouping
-from moseq2_viz.syllable_files import (BOUTS, CROWD_MOVIES, GROUP_MOVIES, GROUPING, STAGES, STATISTICS, SUMMARY,
-                                       TRANSITION_COUNTS, TRANSITION_ORDER, UNGROUPED, results_folder,
-                                       stage_output, stage_record, tiled_inputs)
+from moseq2_common.yaml import read_yaml, write_yaml
+from moseq2_viz import crowd_in_place, explorer_measures, grouping
+from moseq2_viz.syllable_files import (BOUTS, CROWD_MOVIES, EXPLORER, GROUPING, STAGES, STATISTICS, SUMMARY,
+                                       TRANSITION_COUNTS, TRANSITION_ORDER, results_folder, stage_output,
+                                       stage_record)
 
-__all__ = ["GROUPING_SETTINGS", "MEASURES", "MOVIE_SETTINGS", "STAGES", "SyllableResults",
-           "bouts", "compute", "crowd_movie", "group_movie", "groups", "labelled_rows", "recording_measures",
+__all__ = ["GROUPING_SETTINGS", "MEASURES", "MOVIE_SETTINGS", "STAGES", "Explored", "SyllableResults",
+           "bouts", "compute", "crowd_movie", "explorer", "groups", "labelled_rows", "recording_measures",
            "regroup", "results_folder", "statistics", "summary", "syllable_rows", "transition_counts",
            "transitions"]
 
 #: How each stage is named in what the run says (Claude's drafts).
 TITLES = {"statistics": "each syllable's statistics", "crowd_movies": "each syllable's crowd movie",
-          "grouping": "the groups of similar syllables", "group_movies": "each group's movie"}
+          "grouping": "the groups of similar syllables", "explorer": "the Syllable explorer's measures"}
 
 #: The crowd movies' settings: the grouping method's (``crowd_in_place.CROWD_MOVIE_SETTINGS``), with the height range
 #: the extraction keeps by default as the colour range.
@@ -138,7 +140,8 @@ MEASURES = (
 #: How the run says what it wrote and skipped, what it warns of and why it stops (Claude's drafts).
 WROTE = "Wrote {title}."
 SKIPPED = "Up to date, so not computed again: {title}."
-CLOSING = ("Computed each syllable's statistics, crowd movie and group for the {n} syllables that make up 99% of "
+CLOSING = ("Computed each syllable's statistics, crowd movie, group and Syllable explorer measures for the {n} "
+           "syllables that make up 99% of "
            "the times syllables occur in {duration}: {groups}. They are in {folder}.")
 #: The two warnings name every syllable they are about at once (``_warn_syllables``): "Syllable 7 has", "Syllables
 #: 3 and 7 have", or "The 12 syllables listed below have", with the list last.
@@ -746,53 +749,72 @@ def _grouping(ctx: _Context) -> None:
     write_sidecar(folder, record.finish({"files": [f"{GROUPING}/{name}" for name in files]}))
 
 
-# ------------------------------------------------------------------------------- stage 4: group movies
+# ------------------------------------------------------------------------------- stage 4: the explorer's measures
 
 
-def _page_groups(members: pd.DataFrame, group_table: pd.DataFrame, left_out: Sequence[int] = ()
-                 ) -> list[tuple[str, list[int]]]:
-    """(name, syllables) for every group, most central syllable first, then the ungrouped syllables in the tree's
-    order and those left out of the grouping."""
-    found = [(str(row.group), [int(s) for s in str(row.states).split()]) for row in group_table.itertuples()]
-    lone = [int(s) for s in members.sort_values("leaf_position").loc[members["group"] == "ungrouped", "state"]]
-    lone += [int(s) for s in left_out]
-    if lone:
-        found.append((UNGROUPED, lone))
-    return found
+#: The Syllable explorer's files in ``explorer/`` (module docstring).
+EXPLORER_FILES = {"instances": "instances.csv", "syllables": "syllables.csv", "maps": "maps.csv", "tags": "tags.yaml"}
 
 
-def _group_movies(ctx: _Context) -> None:
+def _explorer_frames(path: Path, fps: float) -> pd.DataFrame:
+    """Each frame's measures of the recording whose extraction is ``path`` (``explorer_measures.frame_measures``):
+    its times from its timestamps, else from its frame rate (``fps`` when it records none)."""
+    from moseq2_common.timestamps import read_timestamps
+
+    scalars, found, roi = _scalars(path)
+    n = len(next(iter(scalars.values()), []))
+    try:
+        times, _ = read_timestamps(path, "seconds")
+        times = np.asarray(times, dtype=float)[:n]
+    except Exception:  # noqa: BLE001 -- an extraction without timestamps is timed by its frame rate
+        times = np.array([])
+    if len(times) != n:
+        times = np.arange(n) / (found or fps)
+    distance = _measures(scalars, found or fps, roi).get("distance_to_center_mm")
+    return explorer_measures.frame_measures(scalars, times, distance)
+
+
+def _explorer(ctx: _Context) -> None:
     """Stage 4 (module docstring)."""
     out = report.current()
-    folder = ctx.folder / GROUP_MOVIES
-    found = groups(ctx.project)
-    wanted = dict(_page_groups(found["members"], found["groups"], found["left_out"])) if found else {}
-    named = {name: [int(s) for s in syllables] for name, syllables in wanted.items()}
-    record = _resumed(ctx, GROUP_MOVIES, folder, "*.mp4",
-                      {"tile_px": crowd_in_place.TILE_PX, "max_columns": crowd_in_place.GRID_MAX_COLS,
-                       "tau": GROUPING_SETTINGS.tau},
-                      tiled_inputs(ctx.folder), {"groups": named}, [f"{name}.mp4" for name in named])
-    written = []
-    with out.progress(STAGES["group_movies"], len(named), unit="groups") as bar:
-        for name, syllables in named.items():
+    folder = ctx.folder / EXPLORER
+    options = {"min_frames": explorer_measures.MIN_FRAMES, "map": list(explorer_measures.MAP_COLUMNS),
+               "perplexities": list(explorer_measures.PERPLEXITIES), "seed": explorer_measures.SEED,
+               "tag_share": explorer_measures.TAG_SHARE, "turn_least_deg_s": explorer_measures.TURN_LEAST_DEG_S,
+               "turn_interval": explorer_measures.TURN_INTERVAL}
+    record = _start(ctx, EXPLORER, options, [ctx.scores, *ctx.extractions.values()])
+    indexes = _scores_index(ctx.scores, [ctx.uuids[key] for key in ctx.keys])
+    recordings = []
+    with out.progress(STAGES["explorer"], len(ctx.keys), unit="recordings") as bar:
+        for key in ctx.keys:
             checkpoint()
-            path = folder / f"{name}.mp4"
-            if not path.is_file():
-                _tile(ctx.folder, syllables, path)
-            if path.is_file():
-                written.append(f"{GROUP_MOVIES}/{path.name}")
+            uuid = ctx.uuids[key]
+            labels = np.asarray(ctx.labels[uuid])
+            index = indexes[uuid][:len(labels)]
+            labels = labels[:len(index)]
+            frames = _explorer_frames(ctx.extractions[key], ctx.fps)
+            kept = np.isfinite(index) & (index < len(frames))
+            recordings.append((key, labels[kept], frames.iloc[index[kept].astype(int)]))
             bar.advance()
-    write_sidecar(folder, record.finish({"files": written}))
-
-
-def _tile(folder: Path, syllables: Sequence[int], path: Path) -> Path | None:
-    """The crowd movies of ``syllables`` in ``folder`` tiled into one movie at ``path``; None when none of them has
-    a movie."""
-    movies = [(s, folder / CROWD_MOVIES / _movie_name(s)) for s in syllables]
-    movies = [(s, movie) for s, movie in movies if movie.is_file()]
-    if not movies:
-        return None
-    return crowd_in_place.tile_movies([movie for _, movie in movies], [str(s) for s, _ in movies], path)
+    found = explorer_measures.instances(recordings)
+    found = found[found["syllable"] < ctx.n].reset_index(drop=True)
+    table = explorer_measures.syllable_table(found, range(ctx.n))
+    drawn = explorer_measures.maps(table)
+    tags = explorer_measures.found_tags(table, found)
+    record.note("instances", len(found))
+    partial = folder.with_name(f".{folder.name}.partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
+    found.to_csv(partial / EXPLORER_FILES["instances"], index=False)
+    table.reset_index().to_csv(partial / EXPLORER_FILES["syllables"], index=False)
+    pd.DataFrame([{"perplexity": item["perplexity"], "syllable": int(s), "x": x, "y": y}
+                  for item in drawn for s, (x, y) in zip(table.index, item["xy"])],
+                 columns=["perplexity", "syllable", "x", "y"]).to_csv(partial / EXPLORER_FILES["maps"], index=False)
+    write_yaml({int(s): list(own) for s, own in tags.items()}, str(partial / EXPLORER_FILES["tags"]))
+    stage_record(ctx.folder, EXPLORER).unlink(missing_ok=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.replace(partial, folder)
+    write_sidecar(folder, record.finish({"files": [f"{EXPLORER}/{name}" for name in EXPLORER_FILES.values()]}))
 
 
 # ------------------------------------------------------------------------------- compute
@@ -808,7 +830,7 @@ def _duration(seconds: float) -> str:
 
 
 _RUN: dict[str, Callable[[_Context], None]] = {"statistics": _statistics, "crowd_movies": _crowd_movies,
-                                               "grouping": _grouping, "group_movies": _group_movies}
+                                               "grouping": _grouping, "explorer": _explorer}
 
 
 def compute(project: Project, *, reporter: Reporter | None = None) -> SyllableResults:
@@ -945,26 +967,37 @@ def regroup(project: Project, tau: float) -> tuple[pd.DataFrame, pd.DataFrame] |
                                           found["similarity"], frames, float(tau))
 
 
-def group_movie(project: Project, syllables: Sequence[int]) -> Path | None:
-    """One movie of the crowd movies of ``syllables`` tiled so they play in step, for the current model: the run's
-    own for a group it found (``group_movies/G1.mp4``), else made now and kept beside them; None when none of
-    them has a crowd movie."""
-    from moseq2_viz.project import model_file
+@dataclass(frozen=True)
+class Explored:
+    """The Syllable explorer's measures for the current model (``explorer``)."""
 
-    syllables = [int(s) for s in syllables]
-    model = model_file(project)
-    movies = _read(project, CROWD_MOVIES)
-    if model is None or movies is None:
+    #: One row per syllable shown, indexed by its number (``explorer_measures.syllable_table``).
+    syllables: pd.DataFrame
+    #: One row per instance (``explorer_measures.instances``).
+    instances: pd.DataFrame
+    #: The map at each perplexity: ``{"perplexity", "xy"}``, ``xy`` one ``[x, y]`` per syllable in ``syllables``'s
+    #: order (``explorer_measures.maps``).
+    maps: list
+    #: The tags drawn from the measures, by syllable.
+    tags: dict
+
+
+def explorer(project: Project) -> Explored | None:
+    """The Syllable explorer's measures (stage 4) for the current model; None when not computed for that model."""
+    folder = _read(project, EXPLORER)
+    if folder is None:
         return None
-    folder = movies / GROUP_MOVIES
-    record = _current(stage_record(movies, GROUP_MOVIES), model, project)
-    for name, members in ((record or {}).get("notes") or {}).get("groups", {}).items():
-        if [int(s) for s in members] == syllables and (folder / f"{name}.mp4").is_file():
-            return folder / f"{name}.mp4"
-    joined = "-".join(map(str, syllables))
-    if len(joined) > 80:
-        joined = hashlib.sha1(joined.encode()).hexdigest()[:12]
-    path = folder / "chosen" / f"syllables_{joined}.mp4"
-    if path.is_file() and path.stat().st_mtime >= stage_record(movies, CROWD_MOVIES).stat().st_mtime:
-        return path
-    return _tile(movies, syllables, path)
+    where = folder / EXPLORER
+    try:
+        table = pd.read_csv(where / EXPLORER_FILES["syllables"]).set_index("syllable")
+        found = pd.read_csv(where / EXPLORER_FILES["instances"])
+        placed = pd.read_csv(where / EXPLORER_FILES["maps"])
+        tags = read_yaml(str(where / EXPLORER_FILES["tags"])) or {}
+    except (OSError, KeyError, ValueError, pd.errors.EmptyDataError):
+        return None
+    drawn = []
+    for perplexity, rows in placed.groupby("perplexity", sort=True):
+        at = rows.set_index("syllable").reindex(table.index)
+        drawn.append({"perplexity": float(perplexity), "xy": at[["x", "y"]].to_numpy(float).tolist()})
+    return Explored(syllables=table, instances=found, maps=drawn,
+                    tags={int(s): [str(t) for t in (own or [])] for s, own in tags.items()})

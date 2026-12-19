@@ -58,9 +58,9 @@ model from before is kept.
 
 The same run then computes the syllables' results, the stages
 ``moseq2_common.syllables.AFTER_FIT`` names (each syllable's statistics and
-crowd movie, the groups of similar syllables and each group's movie), through
-the ``after`` it is given: ``moseq2_viz.names.after_fit`` (the results, then
-Name syllables' exports), which the app passes for ``moseq2 fit-model``, the
+crowd movie, the groups of similar syllables and the Syllable explorer's
+measures), through the ``after`` it is given: ``moseq2_viz.explorer.after_fit``
+(the results, then the Syllable explorer's exports), which the app passes for ``moseq2 fit-model``, the
 notebook's fit process and a cluster job alike, so this package never imports
 moseq2-viz. The fit counts as finished
 once they are done: its progress file counts each stage on a bar of that
@@ -106,7 +106,7 @@ earlier build), when the project's PCA is not the one they were computed with
 apply_model``, on the bar ``APPLY_BAR``) and adds their labels to ``MODEL_FILE``
 (``_add_labels``) with the model's record kept as the fit wrote it, its run
 included, and the labelling's own record as its note ``applied``. The syllables
-are the fit's, so what was made from the model (syllable names, crowd movies)
+are the fit's, so what was made from the model (syllable tags, crowd movies)
 stays up to date with it, and Analysis takes the new recordings in as
 recordings added. Labels added before are kept while the scores are those they
 were labelled from, and labelled again otherwise. Labelling's messages speak of
@@ -1203,7 +1203,7 @@ def run_job(job_file: str | os.PathLike, *, reporter: Reporter | None = None,
     block that says ``labelling`` labels its recordings with the project's model instead (module docstring).
 
     Holding the step's lock, it fits into ``MODEL_FILE``, makes the model current, saves its figures and says
-    W33, then computes the syllables' results with ``after`` (``moseq2_viz.names.after_fit``, which the app passes;
+    W33, then computes the syllables' results with ``after`` (``moseq2_viz.explorer.after_fit``, which the app passes;
     nothing when None); with the ``job:`` block's ``finish``, it computes only them. What it does
     goes to ``reporter`` (the job's log) and, through a ``ProgressFileReporter``, into ``PROGRESS_FILE``: the
     rounds (or recordings), then each stage of the results on a bar of its name, and how it ended. A fit that
@@ -1569,7 +1569,7 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
 
 
 #: What each stage of the syllables' results counts, as its bar says.
-_STAGE_UNITS = dict(zip(AFTER_FIT, ("recordings", "syllables", "steps", "groups")))
+_STAGE_UNITS = dict(zip(AFTER_FIT, ("recordings", "syllables", "steps", "recordings")))
 
 
 def where_it_ended(run: FitRun) -> str:

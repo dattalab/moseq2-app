@@ -71,7 +71,7 @@ def _inputs(groups=("drug", "saline")):
                    "order": np.array([0, 2, 1, 3])}
     names = sorted(recordings)
     return ViewInputs(project=None, groups=names, recordings={g: recordings[g] for g in names}, syllables=4,
-                      names={0: "rear"}, measures=pd.DataFrame(rows), whole=pd.DataFrame(whole),
+                      tags={0: "rear"}, measures=pd.DataFrame(rows), whole=pd.DataFrame(whole),
                       transitions=pd.DataFrame(transitions), communities=communities, alike=alike)
 
 

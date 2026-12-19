@@ -75,8 +75,8 @@ def test_fit_model_writes_the_model_makes_it_current_and_saves_its_figures(proje
         r"beside it; Assign groups and Analysis use it\.", fitted)
     # the same run goes on to the syllables' results, and says so last
     assert re.fullmatch(
-        r"Computed each syllable's statistics, crowd movie and group for the \d+ syllables that make up 99% of the "
-        r"times syllables occur in [0-9a-z ]+: .+\. They are in "
+        r"Computed each syllable's statistics, crowd movie, group and Syllable explorer measures for the \d+ "
+        r"syllables that make up 99% of the times syllables occur in [0-9a-z ]+: .+\. They are in "
         rf"{re.escape(str(models / 'model' / 'syllables'))}\.", lines[-1])
     assert (models / "model" / "syllables" / "statistics.csv").is_file()
     assert (models / "model.yaml").is_file()
@@ -269,11 +269,11 @@ def test_run_job_runs_a_fit_job_file(project, fake_slurm):
 
     assert result.exit_code == 0, result.output
     assert "Fitted the model in " in result.output
-    assert "Computed each syllable's statistics, crowd movie and group" in result.output
+    assert "Computed each syllable's statistics, crowd movie, group and Syllable explorer measures" in result.output
     assert load(project).models["current"] == "models/model.p"
     progress = json.loads((Path(project.folder) / "models" / "fit-progress.json").read_text())
     # the progress file ends on the last stage of the syllables' results, every one of its steps done
-    assert (progress["state"], progress["stage"]) == ("finished", "Rendering each group's movie")
+    assert (progress["state"], progress["stage"]) == ("finished", "Measuring the syllables for the Syllable explorer")
     assert progress["done"] == progress["total"]
     # the model is up to date by its own record; the project's scores, written with none, are not
     assert judge(project, "fit-model").own == ()

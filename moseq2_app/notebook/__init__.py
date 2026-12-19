@@ -2,12 +2,12 @@
 
 Each function opens its step's GUI on the project in the kernel's working folder,
 where the notebook sits: ``setup``, ``extraction_preview``, ``extract``,
-``diagnostics``, ``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``name_syllables``,
+``diagnostics``, ``train_pca``, ``scores_and_changepoints``, ``fit_model``, ``syllable_explorer``,
 ``assign_groups`` and ``analysis``. ``apply_model`` opens the same way but is
 not one of the notebook's cells: it labels recordings added to the project after
 the model was fitted, in a cell a person adds as its help page says. Running a cell only opens the
 GUI; its buttons do the work through the step's project layer
-(``moseq2_<package>.project``, or ``moseq2_viz.names`` for Name syllables,
+(``moseq2_<package>.project``, or ``moseq2_viz.explorer`` for the Syllable explorer,
 ``moseq2_app.groups`` for Assign groups and ``moseq2_app.apply`` for Apply
 model), the same functions ``moseq2 <step>`` calls, a long step's in the
 background. The Extraction preview has no command: it calls
@@ -43,7 +43,7 @@ _STEPS = {
     "train_pca": "pca",
     "scores_and_changepoints": "scores",
     "fit_model": "fit",
-    "name_syllables": "names",
+    "syllable_explorer": "explorer",
     "assign_groups": "groups",
     "analysis": "analysis",
     "apply_model": "apply",

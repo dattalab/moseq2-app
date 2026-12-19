@@ -44,12 +44,12 @@ KEYS = [f"{name}/depth.avi" for name in RECORDINGS]
 
 #: Each step as the command names it, in the notebook's order.
 NAMES = ["Setup", "Extract", "Extraction diagnostics", "Train PCA", "Scores and changepoints", "Fit model",
-         "Name syllables", "Assign groups", "Analysis"]
+         "Syllable explorer", "Assign groups", "Analysis"]
 #: Each step's number in the notebook's headers: the Extraction preview, step 2, has no line.
 NUMBERS = [1, 3, 4, 5, 6, 7, 8, 9, 10]
 #: Each step as ``--json`` keys it, in the same order.
 STEPS = ["setup", "extract", "check-extractions", "train-pca", "scores-and-changepoints", "fit-model",
-         "name-syllables", "assign-groups", "analyze"]
+         "syllable-explorer", "assign-groups", "analyze"]
 
 #: What a new project shows: the recordings found, and every later step not run or waiting for the one before.
 NEW_PROJECT = [
@@ -59,7 +59,7 @@ NEW_PROJECT = [
     "5. Train PCA: Waiting for Extract, which hasn't been run yet. Run it first.",
     "6. Scores and changepoints: Waiting for Train PCA, which hasn't been run yet. Run it first.",
     "7. Fit model: Waiting for Scores and changepoints, which hasn't been run yet. Run it first.",
-    "8. Name syllables: Waiting for Fit model, which hasn't been run yet. Run it first.",
+    "8. Syllable explorer: Waiting for Fit model, which hasn't been run yet. Run it first.",
     "9. Assign groups: every recording is in group default.",
     "10. Analysis: Waiting for Fit model, which hasn't been run yet. Run it first.",
 ]

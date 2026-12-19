@@ -237,7 +237,7 @@ def model_contents(path, root):
 def test_fit_model(projects, seeded):
     from moseq2_common.project import Project
     from moseq2_model.project import fit_model
-    from moseq2_viz.names import after_fit
+    from moseq2_viz.explorer import after_fit
 
     both(seeded, projects, lambda root: cli("app", "fit-model", cwd=root),
          lambda root: fit_model(Project.at(root), after=after_fit))

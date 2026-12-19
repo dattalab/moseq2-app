@@ -134,17 +134,17 @@ def test_changing_a_view_setting_puts_only_the_views_out_of_date(project, monkey
     assert ran == ["views"]
 
 
-def test_naming_or_renaming_a_syllable_puts_only_the_views_out_of_date(project, monkeypatch):
-    """The views' figures and exports carry the syllable names; no other part does."""
+def test_tagging_or_retagging_a_syllable_puts_only_the_views_out_of_date(project, monkeypatch):
+    """The views' figures and exports carry the syllable tags; no other part does."""
     import pandas as pd
 
-    from analysis_projects import name_syllables
+    from analysis_projects import tag_syllables
     from moseq2_common.exports import export_folder
     from moseq2_viz.project import PARTS, analyze
 
-    names_changed = r"the syllable names changed since the analysis ran( \({T}\))?"
-    name_syllables(project, {0: "rear"})
-    assert _own_matches(project, names_changed)
+    tags_changed = r"the syllable tags changed since the analysis ran( \({T}\))?"
+    tag_syllables(project, {0: ["rear"]})
+    assert _own_matches(project, tags_changed)
     assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
 
     with monkeypatch.context() as patch:
@@ -152,10 +152,10 @@ def test_naming_or_renaming_a_syllable_puts_only_the_views_out_of_date(project, 
         analyze(project, even_if_out_of_date=True)
     assert _own(project) == []
     order = pd.read_csv(export_folder(project, "analyze") / "transition_order.csv")
-    assert dict(zip(order["syllable"], order["name"].fillna("")))[0] == "rear"
+    assert dict(zip(order["syllable"], order["tags"].fillna("")))[0] == "rear"
 
-    name_syllables(project, {0: "rear up"})
-    assert _own_matches(project, names_changed)
+    tag_syllables(project, {0: ["rear", "up"]})
+    assert _own_matches(project, tags_changed)
     assert _states(project) == {key: "stale" if key == "views" else "current" for key in PARTS}
     ran = only_parts(monkeypatch)
     analyze(project, even_if_out_of_date=True)

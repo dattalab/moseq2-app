@@ -8,8 +8,8 @@ model labelled after, each in the group ``config.yaml`` gives it. With every
 recording in one group it summarizes them all together. Everything about a
 syllable on its own (its statistics over every recording, its crowd movie, the
 groups of syllables that move alike) is Fit model's
-(``moseq2_viz.syllable_results``), and syllables are named in the Name
-syllables step; Analysis reads both.
+(``moseq2_viz.syllable_results``), and syllables are tagged in the Syllable
+explorer (``moseq2_viz.explorer.syllable_tags``); Analysis reads both.
 
 Syllables are numbered as the model numbers them, everywhere in it: by how many
 times each occurred in the recordings it was fitted to, the one that occurred
@@ -48,20 +48,20 @@ output into the model's analysis folder (``analysis_folder``:
   recording's mean of each measure, corrected across pairs only; each group's
   transitions, in the order of the communities Fit model found among them; and
   the syllables that move alike, Fit model's groups of similar syllables cut
-  where the settings say, every syllable labelled with its name. Each view's
+  where the settings say, every syllable labelled with its tags. Each view's
   figure goes into ``plots/`` (``VIEW_FIGURES``) and everything behind them into
   ``exports/analyze/`` (``EXPORTS``, written whole by
   ``moseq2_common.exports.write_exports``).
 
 In order, each part is skipped when the judgement of whether an output is up to
 date (``moseq2_common.up_to_date``) finds it so by its record: written from the
-same model, scores, extractions, measures and syllable names, matched by the run
+same model, scores, extractions, measures and syllable tags, matched by the run
 that wrote them or their content and never by file time, for the same
 recordings, with the same settings and, for a part that uses the groups, the
 same group for each recording. The run says, part by part, what it wrote and
 what it skipped. The view settings are the views' alone, so changing one puts
 only the views out of date; the notebook's Analysis step writes them again
-whenever one changes, and a name given in the Name syllables step puts them out
+whenever one changes, and a tag changed in the Syllable explorer puts them out
 of date until the analysis runs again.
 
 Before any work it asks, while Fit model is out of date or running, whether to
@@ -74,11 +74,10 @@ none of those it includes; and holds the step's lock (``step_lock``). The
 recordings ``config.yaml``'s ``exclude`` lists are left out of every part. With
 every recording in one group it warns that there are no groups to compare (W48);
 when the model gave each group its own transitions, it names the recordings
-whose group changed since it was fitted; and it leaves syllable names given for
-another fit of the model out of the figures, saying so (W50): the names fit the
-model when the judgement finds them up to date with it by their record
-(``moseq2_viz.labels.save_record``), and names with no record are used as they
-are. It ends with W49.
+whose group changed since it was fitted; and it leaves syllable tags saved for
+another fit of the model out of the figures, saying so (W50): the saved tags fit
+the model when the judgement finds them up to date with it by their record, and
+otherwise the tags drawn from the model's data are used. It ends with W49.
 
 Whether the analysis is up to date is the judgement's, which reads the step as
 ``DECLARED_STEPS`` declares it: each part an output, the views included, and,
@@ -124,11 +123,10 @@ from moseq2_common.up_to_date import WAITING_NONE, Input, Judged, Output, Reason
     input_entry, walk_for
 from moseq2_common.yaml import read_yaml
 from moseq2_viz import group_stats, steps
-from moseq2_viz import labels as syllable_labels
 from moseq2_viz.options import (ANALYSIS_STAGE, SYLLABLE_MEASURES, AnalysisOptions, HeatmapOptions,
                                 ScalarSummaryOptions, StatsPlotOptions, TransitionGraphOptions)
 
-__all__ = ["DECLARED_STEPS", "EXPORTS", "FIGURES", "MEASURES_FILE", "MODEL_FILE", "NAMES_FILE", "PARTS", "PLOTS",
+__all__ = ["DECLARED_STEPS", "EXPORTS", "FIGURES", "MEASURES_FILE", "MODEL_FILE", "PARTS", "PLOTS",
            "RECORDINGS_FILE", "SHARE", "TRANSITIONS_FILE", "VIEW_FIGURES", "AnalysisRun", "AnalysisStatus",
            "ViewInputs", "analysis_folder", "analyze", "covering", "figure_data", "model_file", "status_by_part",
            "view_inputs", "view_settings", "view_tables", "views", "write_views"]
@@ -138,9 +136,8 @@ MODEL_FILE = "models/model.p"
 #: The share of the times syllables occur that the analysis's syllables make up: the set every view shows
 #: (``moseq2_common.syllables.shown_syllables``).
 SHARE = syllables.SHARE
-#: In the analysis folder: the figures, and the syllable names the Name syllables step saves.
+#: In the analysis folder: the figures.
 PLOTS = "plots"
-NAMES_FILE = "syll_info.yaml"
 #: In the analysis folder: each recording's measures of each syllable, its mean of each measure, and its
 #: transitions (module docstring); the record of all three is ``syllable_measures.yaml``.
 MEASURES_FILE = "syllable_measures.csv"
@@ -182,7 +179,7 @@ VIEW_FIGURES = {
 
 #: What ``exports/analyze/`` holds, each table by its file's name (``view_tables``).
 EXPORTS = {
-    "syllable_measures": "each recording's measures of each syllable, with its group and the syllable's name",
+    "syllable_measures": "each recording's measures of each syllable, with its group and the syllable's tags",
     "group_summary": "each group's point and spread estimates of every measure, for every syllable",
     "group_tests": "every test behind the asterisks, for every measure and syllable",
     "asterisks": "what each number of asterisks means",
@@ -235,11 +232,13 @@ ONE_GROUP_FIX = ("give the recordings their groups with `moseq2 assign-groups` (
 #: W49: the closing line.
 CLOSING = ("Analyzed {recordings} in {groups} ({syllables} syllables) in {duration}: {written} written, {skipped} "
            "already up to date. They are in {folder}.")
-#: W50: syllable names given for another fit.
-EARLIER_NAMES = ("The syllable names were given for the model fitted {date} and are left out of the figures. Name "
-                 "this model's syllables in the notebook's Name syllables step.")
-OTHER_NAMES = ("The syllable names were given for another model and are left out of the figures. Name this model's "
-               "syllables in the notebook's Name syllables step.")
+#: W50: syllable tags saved for another fit.
+EARLIER_TAGS = ("The syllable tags in {file} were saved for the model fitted {date} and are left out of the figures, "
+                "which show the tags drawn from this model's data. Tag this model's syllables in the notebook's "
+                "Syllable explorer (or with `moseq2 syllable-explorer --tags`).")
+OTHER_TAGS = ("The syllable tags in {file} were saved for another model and are left out of the figures, which show "
+              "the tags drawn from this model's data. Tag this model's syllables in the notebook's Syllable explorer "
+              "(or with `moseq2 syllable-explorer --tags`).")
 #: The recordings whose group changed since a fit that gave each group its own transitions (said before the
 #: analysis).
 GROUPS_CHANGED = ("{listed} {are} in a different group now than when {model} was fit. The analysis uses the groups "
@@ -271,10 +270,10 @@ SETTINGS_CLASH_FIX = ("choose settings that go together: in the notebook's Analy
                       "(for instance `moseq2 analyze --spread iqr`, or `--post-hoc none`).")
 #: W51: the step's status when up to date.
 CURRENT = "Up to date: {recordings} in {groups}, {when}."
-#: The reasons particular to Analysis (Claude's drafts, for John): the model or the syllable names made again since
+#: The reasons particular to Analysis (Claude's drafts, for John): the model or the syllable tags made again since
 #: it ran, and a part missing or missing some of its results.
 FIT_AGAIN = "Fit model ran again"
-NAMES_CHANGED = "the syllable names changed"
+TAGS_CHANGED = "the syllable tags changed"
 UNFINISHED = "some of the analysis's results are missing"
 #: The status when the project can't be analyzed as it stands, saying why, or can't be read (Claude's drafts).
 CANT_ANALYZE = "Can't be analyzed. {problem}"
@@ -359,14 +358,12 @@ class _Context:
     separate: bool
     #: How many syllables every part and view covers (``shown_syllables`` over the labels it was fitted to).
     syllables: int
-    #: The syllable names to draw, and the names file when they are drawn.
-    names: dict[int, str]
-    names_file: Path | None
-    #: Why the names file is not drawn: None when it is, or there is none.
-    names_problem: str | None
-    #: Names given for another fit: how many syllables they name, and when that model was fitted (ISO, or None when
-    #: its record says no time); None when there are none.
-    earlier_names: dict | None = None
+    #: The syllable tags to draw (``moseq2_viz.explorer.syllable_tags``, each syllable's joined), and the file they
+    #: come from, when there are any.
+    tags: dict[int, str]
+    tags_file: Path | None
+    #: Why tags saved for another fit are not drawn (W50): None when there are none.
+    tags_problem: str | None
 
     @property
     def by_uuid(self) -> dict[str, str]:
@@ -424,48 +421,19 @@ def _load_model(path: Path) -> _Model:
     return _Model(by_uuid, [int(s) for s in ordering], fps, fitted, run, is_separate_trans(model), shown)
 
 
-def _named(path: Path) -> dict[int, str]:
-    """The syllables the names file at ``path`` gives a name, with their names; none when it can't be read."""
-    try:
-        saved = syllable_labels.read_syllable_labels(path)
-    except Exception:  # noqa: BLE001 -- a names file that can't be read names nothing
-        return {}
-    names = {}
-    for key, value in saved.items():
-        label = value.get("label") if isinstance(value, Mapping) else value
-        with contextlib.suppress(TypeError, ValueError):
-            if label:
-                names[int(key)] = str(label)
-    return names
+def _tags(project: Project) -> tuple[dict[int, str], Path | None, str | None]:
+    """The syllable tags of ``project``'s model (``moseq2_viz.explorer.syllable_tags``), each syllable's joined, and
+    the file they come from; with tags saved for another fit, what to say about them (W50)."""
+    from moseq2_viz import explorer
 
-
-def _names_fit(path: Path, model: Path, project: Project) -> bool:
-    """Whether the syllable names in ``path`` fit ``model``: their record names it as labelled, as it is now, by
-    the judgement of whether an output is up to date; names with no record fit whatever model is there."""
-    if not syllable_labels.labelled_in(path):
-        return True
-    names = Output(path, "the syllable names", "the syllable names were given", plural=True,
-                   inputs=[Input(model, "fit-model", FIT_AGAIN, gone="the model is gone")])
-    return walk_for(project).output(names, "analyze").state == "current"
-
-
-def _names(folder: Path, model: Path, project: Project) -> tuple[dict[int, str], Path | None, str | None, dict | None]:
-    """The syllable names saved in the analysis folder that fit ``model`` (``_names_fit``), and their file; with
-    names given for another fit, none, what to say about them (W50), and how many there are with when that model
-    was fitted."""
-    path = folder / NAMES_FILE
-    if not path.is_file():
-        return {}, None, None, None
-    if not _names_fit(path, model, project):
-        entry = (syllable_labels.labelled_in(path) or [{}])[0]
-        ended = (entry.get("run") or {}).get("ended")
-        earlier = {"count": len(_named(path)), "fitted": str(ended) if ended else None}
-        if ended:
-            date = datetime.fromisoformat(str(ended)).strftime("%Y-%m-%d")
-            return {}, None, EARLIER_NAMES.format(date=date), earlier
-        return {}, None, OTHER_NAMES, earlier
-    names = _named(path)
-    return names, (path if names else None), None, None
+    found = explorer.syllable_tags(project)
+    tags = {s: explorer.TAG_JOIN.join(own) for s, own in found.tags.items() if own}
+    problem = None
+    if found.earlier:
+        fitted = found.earlier.get("fitted")
+        problem = (EARLIER_TAGS.format(file=found.file, date=datetime.fromisoformat(str(fitted)).strftime("%Y-%m-%d"))
+                   if fitted else OTHER_TAGS.format(file=found.file))
+    return tags, (found.source if tags else None), problem
 
 
 def _context(project: Project, *, quiet: bool) -> _Context:
@@ -482,15 +450,15 @@ def _context(project: Project, *, quiet: bool) -> _Context:
     if not files:
         raise ExpectedError(NOTHING_LABELLED.format(n=len(index["files"])), fix=NOTHING_LABELLED_FIX)
     folder = analysis_folder(project)
-    names, names_file, problem, earlier = _names(folder, model, project)
+    tags, tags_file, problem = _tags(project)
     return _Context(
         project=project, folder=folder, model=model, scores=_scores_file(project),
         keys=[entry["key"] for entry in files], uuids={entry["key"]: str(entry["uuid"]) for entry in files},
         groups={entry["key"]: str(entry["group"]) for entry in files},
         extractions=[Path(entry["path"][0]) for entry in files],
         labels=loaded.labels, ordering=loaded.ordering, fps=loaded.fps, fitted_groups=loaded.fitted_groups,
-        run=loaded.run, separate=loaded.separate, syllables=loaded.shown, names=names, names_file=names_file,
-        names_problem=problem, earlier_names=earlier)
+        run=loaded.run, separate=loaded.separate, syllables=loaded.shown, tags=tags, tags_file=tags_file,
+        tags_problem=problem)
 
 
 def view_settings(project: Project, typed: Mapping | None = None) -> AnalysisOptions:
@@ -605,11 +573,11 @@ _DRAWN_VIEWS = ("comparison", "summary", "transitions")
 def _views_part(ctx: _Context, settings: AnalysisOptions) -> _Part:
     """The views (module docstring) as a part: drawn from the measures part's tables and what they are made from
     (so a refit or an extraction puts the views out of date with the rest; the model's fit also wrote the
-    communities and the groups of similar syllables the views read) and the syllable names, with ``settings``, for
+    communities and the groups of similar syllables the views read) and the syllable tags, with ``settings``, for
     the groups now."""
     stems = [ctx.folder / PLOTS / VIEW_FIGURES[view] for view in _DRAWN_VIEWS]
     inputs = [*(ctx.folder / name for name in (MEASURES_FILE, RECORDINGS_FILE, TRANSITIONS_FILE)), ctx.model,
-              ctx.scores, *ctx.extractions, *([ctx.names_file] if ctx.names_file is not None else [])]
+              ctx.scores, *ctx.extractions, *([ctx.tags_file] if ctx.tags_file is not None else [])]
     return _Part("views", _record_of(stems[0]), [file for stem in stems for file in _figure(stem)], inputs,
                  settings.settings(), True, lambda record: _write_views(ctx, settings, record))
 
@@ -682,7 +650,7 @@ def _write_measures(ctx: _Context, record: Record) -> None:
 
 def _check(ctx: _Context, part: _Part, record: Mapping) -> list[Reason]:
     """What the judgement can't see in ``part``'s record from its inputs alone: an input the record lists that the
-    part no longer reads (syllable names cleared, or a recording's extraction gone from the analysis, which is said
+    part no longer reads (syllable tags cleared, or a recording's extraction gone from the analysis, which is said
     as the recordings left out)."""
     unfinished = Reason("unfinished", ("unfinished", "analyze"), UNFINISHED, "analyze")
     entries = [item for item in record.get("inputs") or [] if isinstance(item, Mapping)]
@@ -690,11 +658,18 @@ def _check(ctx: _Context, part: _Part, record: Mapping) -> list[Reason]:
     extra = [item for item in entries if id(item) not in read]
     if not extra or any(str(key) not in ctx.keys for key in (record.get("notes") or {}).get("sessions") or []):
         return []
-    names = input_entry({"inputs": extra}, ctx.project, ctx.folder / NAMES_FILE)
-    if names is not None:
-        return [Reason("made again", ("made again", "", NAMES_CHANGED, ()),
-                       f"{NAMES_CHANGED} since the analysis ran", "analyze")]
+    if any(input_entry({"inputs": extra}, ctx.project, path) is not None for path in _tag_files(ctx.project)):
+        return [Reason("made again", ("made again", "", TAGS_CHANGED, ()),
+                       f"{TAGS_CHANGED} since the analysis ran", "analyze")]
     return [unfinished]
+
+
+def _tag_files(project: Project) -> list[Path]:
+    """Every file the syllable tags can come from: the saved tags, and those drawn from the model's data."""
+    from moseq2_viz import explorer, syllable_results
+    from moseq2_viz.syllable_files import EXPLORER, results_folder
+
+    return [explorer.tags_file(project), results_folder(project) / EXPLORER / syllable_results.EXPLORER_FILES["tags"]]
 
 
 #: The options a part takes from the current model (how many syllables cover 99% of its frames): the model is an
@@ -704,10 +679,10 @@ FROM_MODEL = ("max_syllable", "syllables")
 
 def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
     """``part`` as the judgement compares it (``moseq2_common.up_to_date``): against the model, the scores, the
-    extractions, the syllable names and the other parts it reads, the recordings it covers, its settings (all but
+    extractions, the syllable tags and the other parts it reads, the recordings it covers, its settings (all but
     those taken from the model, ``FROM_MODEL``) and, when it uses them, the groups."""
     extractions = {abspath(h5): key for key, h5 in zip(ctx.keys, ctx.extractions)}
-    names = abspath(ctx.names_file) if ctx.names_file is not None else None
+    tags = abspath(ctx.tags_file) if ctx.tags_file is not None else None
     inputs = []
     for path in part.inputs:
         found = abspath(path)
@@ -720,8 +695,8 @@ def _part_output(ctx: _Context, part: _Part, walk: Walk) -> Output:
             key = extractions[found]
             inputs.append(Input(path, "extract", "{keys} {was} extracted again",
                                 gone=f"the extraction of {walk.label(key)} is gone", key=key))
-        elif found == names:
-            inputs.append(Input(path, "", NAMES_CHANGED))
+        elif found == tags:
+            inputs.append(Input(path, "", TAGS_CHANGED))
         else:
             inputs.append(Input(path, "analyze", ""))
     shown = "`analysis.{}`" if part.key == "views" else "`{}`"
@@ -876,8 +851,8 @@ def _analyze(project: Project, typed: Mapping) -> AnalysisRun:
         out.status(line)
     if len(groups) < 2:
         out.warning(f"{ONE_GROUP.format(group=groups[0])} To fix it: {ONE_GROUP_FIX}")
-    if ctx.names_problem:
-        out.warning(ctx.names_problem)
+    if ctx.tags_problem:
+        out.warning(ctx.tags_problem)
     ctx.folder.mkdir(parents=True, exist_ok=True)
     written, skipped = [], []
     walk = Walk(project)
@@ -959,11 +934,11 @@ class ViewInputs:
     """What the views are drawn from (``view_inputs``), read once and kept while the view settings change."""
 
     project: Project
-    #: The groups, sorted, and each one's recordings; the syllables (0 to n - 1) and their names.
+    #: The groups, sorted, and each one's recordings; the syllables (0 to n - 1) and their tags, joined.
     groups: list[str]
     recordings: dict[str, list[str]]
     syllables: int
-    names: dict[int, str]
+    tags: dict[int, str]
     #: Each recording's measures of each syllable, its mean of each measure, and its transitions, each with a
     #: ``group`` column, for the recordings analyzed (pandas DataFrames).
     measures: object
@@ -1026,7 +1001,7 @@ def _inputs_from(ctx: _Context) -> ViewInputs | None:
         notes["alike"] = NO_GROUPING
     return ViewInputs(project=ctx.project, groups=groups,
                       recordings={g: [key for key in ctx.keys if key in analyzed and group[key] == g] for g in groups},
-                      syllables=ctx.syllables, names={s: name for s, name in ctx.names.items() if s < ctx.syllables},
+                      syllables=ctx.syllables, tags={s: own for s, own in ctx.tags.items() if s < ctx.syllables},
                       measures=measures, whole=whole, transitions=transitions, communities=communities, alike=alike,
                       notes=notes, context=ctx)
 
@@ -1158,7 +1133,8 @@ def _alike_view(inputs: ViewInputs, cut: float) -> dict | None:
 
 def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
     """What the notebook's Analysis step draws, from ``inputs`` (``view_inputs``) with ``settings``; empty without
-    inputs. ``groups`` (``{"name", "n"}`` each, sorted); ``syllables`` (n) and ``names`` (by number as text);
+    inputs. ``groups`` (``{"name", "n"}`` each, sorted); ``syllables`` (n) and ``tags`` (each syllable's joined,
+    by number as text);
     ``measures``, the per-syllable measures to choose from (``{"key", "name", "unit"}``); ``comparison``, for the
     measure chosen, each syllable's groups (``{"group", "point", "low", "high", "n", "values"}``, ``values`` each
     recording's ``[name, value]``) and its tests (``group_stats.compare``'s rows); ``summary``, the same for each
@@ -1186,7 +1162,7 @@ def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
     return _plain({
         "groups": [{"name": g, "n": len(inputs.recordings[g])} for g in groups],
         "syllables": inputs.syllables,
-        "names": {str(s): name for s, name in inputs.names.items()},
+        "tags": {str(s): own for s, own in inputs.tags.items()},
         "measures": [{k: m[k] for k in ("key", "name", "unit")} for m in _syllable_measures()],
         "comparison": {"measure": chosen["key"], "name": chosen["name"], "unit": chosen["unit"], "rows": comparison},
         "summary": summary,
@@ -1201,8 +1177,8 @@ def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
 # ------------------------------------------------------------------------------- the exports and figures
 
 
-def _name(inputs: ViewInputs, syllable) -> str:
-    return inputs.names.get(int(syllable), "")
+def _tags_of(inputs: ViewInputs, syllable) -> str:
+    return inputs.tags.get(int(syllable), "")
 
 
 def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
@@ -1215,7 +1191,7 @@ def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
     tables = {}
     measures = inputs.measures.copy()
     measures.insert(1, "group", measures.pop("group"))
-    measures.insert(4, "name", [_name(inputs, s) for s in measures["syllable"]])
+    measures.insert(4, "tags", [_tags_of(inputs, s) for s in measures["syllable"]])
     tables["syllable_measures"] = measures.drop(columns=["uuid"])
     summary, tested = [], []
     for measure in _syllable_measures():
@@ -1226,17 +1202,17 @@ def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
             for group in groups:
                 described = group_stats.describe(part.loc[part["group"] == group, "value"])
                 summary.append({"measure": measure["key"], "measure_name": measure["name"], "unit": measure["unit"],
-                                "syllable": int(syllable), "name": _name(inputs, syllable), "group": group,
+                                "syllable": int(syllable), "tags": _tags_of(inputs, syllable), "group": group,
                                 **described})
         if len(groups) > 1 and settings.test != "none":
             found = _tests(long, groups, settings, across=True)
             found.insert(0, "measure", measure["key"])
             found.insert(1, "measure_name", measure["name"])
             found = found.rename(columns={"item": "syllable"})
-            found.insert(3, "name", [_name(inputs, s) for s in found["syllable"]])
+            found.insert(3, "tags", [_tags_of(inputs, s) for s in found["syllable"]])
             tested.append(found)
     tables["group_summary"] = pd.DataFrame(summary)
-    test_columns = ["measure", "measure_name", "syllable", "name", *group_stats.COLUMNS[1:]]
+    test_columns = ["measure", "measure_name", "syllable", "tags", *group_stats.COLUMNS[1:]]
     tables["group_tests"] = (pd.concat(tested, ignore_index=True) if tested
                              else pd.DataFrame(columns=test_columns))
     tables["asterisks"] = pd.DataFrame([{"asterisks": mark, "p_corrected_below": threshold,
@@ -1269,16 +1245,16 @@ def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
         all_share = counts / max(counts.sum(), 1)
         for i, a in enumerate(order):
             for j, b in enumerate(order):
-                rows.append({"group": group, "from_syllable": a, "from_name": _name(inputs, a), "to_syllable": b,
-                             "to_name": _name(inputs, b), "count": int(counts[i, j]),
+                rows.append({"group": group, "from_syllable": a, "from_tags": _tags_of(inputs, a), "to_syllable": b,
+                             "to_tags": _tags_of(inputs, b), "count": int(counts[i, j]),
                              "share_of_row": float(row_share[i, j]), "share_of_all": float(all_share[i, j])})
     tables["transitions"] = pd.DataFrame(rows)
-    tables["transition_order"] = pd.DataFrame({"syllable": order, "name": [_name(inputs, s) for s in order],
+    tables["transition_order"] = pd.DataFrame({"syllable": order, "tags": [_tags_of(inputs, s) for s in order],
                                                "community": view["community"], "position": range(len(order))})
     alike = _alike_view(inputs, settings.grouping_cut)
     if alike is not None:
         tables["syllable_groups"] = pd.DataFrame({
-            "syllable": alike["leaves"], "name": [_name(inputs, s) for s in alike["leaves"]],
+            "syllable": alike["leaves"], "tags": [_tags_of(inputs, s) for s in alike["leaves"]],
             "group": alike["group_of"], "leaf_position": range(len(alike["leaves"])),
             "cut": alike["cut"]})
         leaves = alike["leaves"]
