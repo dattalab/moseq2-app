@@ -6,7 +6,8 @@ page's colors (``moseq2_viz.steps``' ``GROUP_COLORS``, ``NAVY``, ``INK``,
 ``SOFT`` and ``WASH``); the project layer saves it (``save_figure``).
 
 - ``group_comparison``: how the groups differ in the measure chosen, a row per
-  syllable (its number and name), a bar per group to its point estimate with
+  syllable (its number and tags) or per tag (the tag and its syllables), as
+  ``compare_by`` chose, a bar per group to its point estimate with
   its spread as a line through the bar's end, each recording a dot when they
   are shown, and the asterisks of the test at the row's right, with a bracket
   for each pair a post-hoc test finds different.
@@ -14,9 +15,6 @@ page's colors (``moseq2_viz.steps``' ``GROUP_COLORS``, ``NAVY``, ``INK``,
 - ``transitions``: each group's transitions, the syllables in the order of their
   communities, each community outlined along the diagonal, one color scale for
   every group.
-- ``syllables_alike``: the tree of how often the syllables were placed together,
-  cut where the groups are cut, over the matrix of how often each pair was, the
-  groups outlined.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ import numpy as np
 
 from moseq2_viz import steps
 
-__all__ = ["behavioral_summary", "group_comparison", "syllables_alike", "transitions"]
+__all__ = ["behavioral_summary", "group_comparison", "transitions"]
 
 #: The markers of each round of the groups' colors: the first six groups circles, the next six squares, and so on.
 MARKERS = ("o", "s", "D", "^", "v", "P")
@@ -68,6 +66,15 @@ def _label(syllable: int, tags: Mapping) -> str:
     return f"{syllable} {own}" if own else str(syllable)
 
 
+def _row_label(row: Mapping, tags: Mapping) -> str:
+    """A comparison row's label: a syllable's number and tags, or a tag and the syllables under it."""
+    if "syllables" in row:
+        under = [str(s) for s in row["syllables"]]
+        listed = ", ".join(under[:6]) + (", …" if len(under) > 6 else "")
+        return f"{row['item']} ({listed})"
+    return _label(row["item"], tags)
+
+
 def _subtitle(drawn: Mapping) -> str:
     settings = drawn["settings"]
     text = f"Bars: each group's {POINT_NAMES[settings['point_estimate']]}; lines: {SPREAD_NAMES[settings['spread']]}"
@@ -94,7 +101,7 @@ def _pairs(tests: Sequence[Mapping]) -> list[Mapping]:
 
 
 def _main(tests: Sequence[Mapping]) -> Mapping | None:
-    """The test whose asterisks mark the syllable: the comparison of two groups, or the test across all groups."""
+    """The test whose asterisks mark the row: the comparison of two groups, or the test across all groups."""
     return tests[0] if tests else None
 
 
@@ -114,7 +121,7 @@ def group_comparison(drawn: Mapping):
     labels = []
     edge = []
     for r, row in enumerate(rows):
-        labels.append(_label(row["syllable"], drawn["tags"]))
+        labels.append(_row_label(row, drawn["tags"]))
         for g, entry in enumerate(row["groups"]):
             y = r + (g - (k - 1) / 2) * lane
             point = _number(entry["point"])
@@ -272,43 +279,4 @@ def transitions(drawn: Mapping):
     if image is not None:
         label = ("Share of the syllable's next syllables" if view["how"] == "row" else "Share of all transitions")
         figure.colorbar(image, ax=list(axes.ravel()), shrink=0.7, label=label)
-    return figure
-
-
-def syllables_alike(drawn: Mapping):
-    """The syllables that move alike (module docstring)."""
-    from matplotlib.figure import Figure
-    from matplotlib.patches import Rectangle
-
-    alike = drawn["alike"]
-    leaves = alike["leaves"]
-    n = max(len(leaves), 1)
-    figure = Figure(figsize=(steps.PAGE_WIDTH, steps.PAGE_WIDTH * 0.62 + 2.2), dpi=100, facecolor="white")
-    tree = figure.add_axes([0.1, 0.72, 0.85, 0.24])
-    for xs, ys in alike["links"]:
-        tree.plot([x / 10 - 0.5 for x in xs], ys, color=steps.NAVY, linewidth=1.0, solid_capstyle="butt")
-    cut = 1 - float(alike["cut"])
-    tree.axhline(cut, color=steps.INK, linewidth=1.0, linestyle=(0, (4, 3)))
-    tree.text(n - 0.5, cut, f"  cut: together in {round(100 * float(alike['cut']))}% of runs", va="bottom",
-              ha="right", fontsize=7, color=steps.INK)
-    tree.set_xlim(-0.5, n - 0.5)
-    tree.set_ylim(0, 1.02)
-    tree.set_xticks(range(len(leaves)), [str(s) for s in leaves], fontsize=6, rotation=90)
-    tree.set_ylabel("Share of runs apart", fontsize=7, color=steps.SOFT)
-    _plain(tree)
-    matrix = figure.add_axes([0.1, 0.05, 0.85 * 0.62 * 1.0, 0.6])
-    together = np.asarray(alike["together"], dtype=float)
-    image = matrix.imshow(together, cmap=_sequential(), vmin=0, vmax=1, interpolation="none")
-    group_of = alike["group_of"]
-    start = 0
-    for i in range(1, len(group_of) + 1):
-        if i == len(group_of) or group_of[i] != group_of[start]:
-            if group_of[start] != "ungrouped" and i - start > 1:
-                matrix.add_patch(Rectangle((start - 0.5, start - 0.5), i - start, i - start, fill=False,
-                                           edgecolor=steps.INK, linewidth=1.0))
-            start = i
-    matrix.set_xticks(range(len(leaves)), [str(s) for s in leaves], fontsize=5.5, rotation=90)
-    matrix.set_yticks(range(len(leaves)), [str(s) for s in leaves], fontsize=5.5)
-    matrix.tick_params(colors=steps.SOFT, length=2)
-    figure.colorbar(image, ax=matrix, shrink=0.8, label="Share of runs placed together")
     return figure

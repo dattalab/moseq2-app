@@ -6,8 +6,8 @@ compares the groups: it analyzes the project's model (the current model
 included recordings the model labels, those it was fitted to and those Apply
 model labelled after, each in the group ``config.yaml`` gives it. With every
 recording in one group it summarizes them all together. Everything about a
-syllable on its own (its statistics over every recording, its crowd movie, the
-groups of syllables that move alike) is Fit model's
+syllable on its own (its statistics over every recording, its crowd movie) is
+Fit model's
 (``moseq2_viz.syllable_results``), and syllables are tagged in the Syllable
 explorer (``moseq2_viz.explorer.syllable_tags``); Analysis reads both.
 
@@ -32,6 +32,11 @@ output into the model's analysis folder (``analysis_folder``:
   measure over the frames the model labels (``RECORDINGS_FILE``); and how many
   times each syllable followed each other one in each recording
   (``TRANSITIONS_FILE``);
+- each recording's measures of each syllable tag (``TAG_MEASURES_FILE``): one
+  row per recording and tag, computed by the same function from the recording's
+  labels with every syllable under the tag relabelled as the tag
+  (``syllable_results.tag_rows``), each tag on its own, over the syllables the
+  analysis shows; the syllable tags are among what it is made from;
 - each group's transition matrix and syllable counts (``.csv``, the group named
   in the file name by ``steps.group_file_names``);
 - figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record: the
@@ -42,16 +47,16 @@ output into the model's analysis folder (``analysis_folder``:
 - last, the views (``write_views``), which compare the groups from the
   measures with the view settings in ``config.yaml``'s ``analysis`` section
   (``moseq2_viz.options.AnalysisOptions``): how the groups differ, syllable by
-  syllable, in the measure chosen, each group's point and spread estimates over
-  its recordings with the test, post-hoc test and correction chosen
-  (``moseq2_viz.group_stats``); the behavioral summary, the same over each
-  recording's mean of each measure, corrected across pairs only; each group's
-  transitions, in the order of the communities Fit model found among them; and
-  the syllables that move alike, Fit model's groups of similar syllables cut
-  where the settings say, every syllable labelled with its tags. Each view's
-  figure goes into ``plots/`` (``VIEW_FIGURES``) and everything behind them into
-  ``exports/analyze/`` (``EXPORTS``, written whole by
-  ``moseq2_common.exports.write_exports``).
+  syllable or tag by tag as ``compare_by`` says, in the measure chosen, each
+  group's point and spread estimates over its recordings with the test, post-hoc
+  test and correction chosen (``moseq2_viz.group_stats``); the behavioral
+  summary, the same over each recording's mean of each measure, corrected across
+  pairs only; and each group's transitions, in the order of the communities Fit
+  model found among them, every syllable labelled with its tags. Each view's
+  figure goes into ``plots/`` (``VIEW_FIGURES``: the comparison's figure is the
+  syllables' or the tags', whichever is chosen) and everything behind them,
+  syllables and tags alike, into ``exports/analyze/`` (``EXPORTS``, written whole
+  by ``moseq2_common.exports.write_exports``).
 
 In order, each part is skipped when the judgement of whether an output is up to
 date (``moseq2_common.up_to_date``) finds it so by its record: written from the
@@ -127,7 +132,7 @@ from moseq2_viz.options import (ANALYSIS_STAGE, SYLLABLE_MEASURES, AnalysisOptio
                                 ScalarSummaryOptions, StatsPlotOptions, TransitionGraphOptions)
 
 __all__ = ["DECLARED_STEPS", "EXPORTS", "FIGURES", "MEASURES_FILE", "MODEL_FILE", "PARTS", "PLOTS",
-           "RECORDINGS_FILE", "SHARE", "TRANSITIONS_FILE", "VIEW_FIGURES", "AnalysisRun", "AnalysisStatus",
+           "RECORDINGS_FILE", "SHARE", "TAG_MEASURES_FILE", "TRANSITIONS_FILE", "VIEW_FIGURES", "AnalysisRun", "AnalysisStatus",
            "ViewInputs", "analysis_folder", "analyze", "covering", "figure_data", "model_file", "status_by_part",
            "view_inputs", "view_settings", "view_tables", "views", "write_views"]
 
@@ -143,11 +148,15 @@ PLOTS = "plots"
 MEASURES_FILE = "syllable_measures.csv"
 RECORDINGS_FILE = "recording_measures.csv"
 TRANSITIONS_FILE = "recording_transitions.csv"
+#: In the analysis folder: each recording's measures of each syllable tag (module docstring), its record
+#: ``tag_measures.yaml``.
+TAG_MEASURES_FILE = "tag_measures.csv"
 
 #: The parts of the analysis, in the order they are written, each as the run names it.
 PARTS = {
     "statistics": "the syllable statistics (moseq_df and stats_df)",
     "measures": "each recording's measures of each syllable",
+    "tag_measures": "each recording's measures of each tag",
     "transition_matrices": "the transition matrices",
     "fingerprints": "the fingerprints",
     "scalar_summary": "the scalar summary",
@@ -172,9 +181,9 @@ FIGURES = {
 #: Each view's figure in ``plots/``, by the stem its ``.png``, ``.pdf`` and record share.
 VIEW_FIGURES = {
     "comparison": "group_comparison",
+    "tag_comparison": "group_comparison_by_tag",
     "summary": "behavioral_summary",
     "transitions": "transitions_by_group",
-    "alike": "syllables_that_move_alike",
 }
 
 #: What ``exports/analyze/`` holds, each table by its file's name (``view_tables``).
@@ -188,8 +197,9 @@ EXPORTS = {
     "behavioral_tests": "every test behind the behavioral summary's asterisks",
     "transitions": "how many times each syllable followed each other one in each group, and their shares",
     "transition_order": "each syllable's community among the transitions and its place in their order",
-    "syllable_groups": "the syllables that move alike, grouped at the cut shown",
-    "coassignment": "for each pair of syllables, how often they were placed together and how alike they move",
+    "tag_measures": "each recording's measures of each tag, with its group and the tag's syllables",
+    "tag_group_summary": "each group's point and spread estimates of every measure, for every tag",
+    "tag_group_tests": "every test behind the asterisks, for every measure and tag",
 }
 
 
@@ -283,8 +293,10 @@ UNREADABLE = ("Can't tell whether it is up to date: reading the project and its 
 #: What a view says when what it draws from isn't there (Claude's drafts, for John).
 NO_COMMUNITIES = ("Fit model's run found no communities among the transitions for this model, so the syllables are "
                   "in number order.")
-NO_GROUPING = ("Fit model's run hasn't grouped this model's syllables by how alike they move. Run Fit model again "
-               "to finish its results.")
+NO_TAGS = ("None of the syllables shown has a tag, so there is nothing to compare tag by tag. Tag them in the "
+           "notebook's Syllable explorer (or with `moseq2 syllable-explorer --tags`), then compute Analysis again.")
+TAGS_NOT_MEASURED = ("The tags haven't been measured as they are now. Compute Analysis again (Analyze, or "
+                     "`moseq2 analyze`) to compare the groups tag by tag.")
 
 
 def _count(n: int, word: str) -> str:
@@ -358,9 +370,10 @@ class _Context:
     separate: bool
     #: How many syllables every part and view covers (``shown_syllables`` over the labels it was fitted to).
     syllables: int
-    #: The syllable tags to draw (``moseq2_viz.explorer.syllable_tags``, each syllable's joined), and the file they
-    #: come from, when there are any.
+    #: The syllable tags to draw (``moseq2_viz.explorer.syllable_tags``, each syllable's joined), each syllable's as
+    #: a list, and the file they come from, when there are any.
     tags: dict[int, str]
+    tag_lists: dict[int, list[str]]
     tags_file: Path | None
     #: Why tags saved for another fit are not drawn (W50): None when there are none.
     tags_problem: str | None
@@ -372,6 +385,11 @@ class _Context:
     @property
     def group_names(self) -> list[str]:
         return sorted(set(self.groups.values()))
+
+    @property
+    def tag_members(self) -> dict[str, list[int]]:
+        """Each tag of the syllables the analysis shows, with those syllables (``tag_members``)."""
+        return tag_members(self.tag_lists, self.syllables)
 
 
 def _index(project: Project, *, quiet: bool) -> dict:
@@ -421,19 +439,34 @@ def _load_model(path: Path) -> _Model:
     return _Model(by_uuid, [int(s) for s in ordering], fps, fitted, run, is_separate_trans(model), shown)
 
 
-def _tags(project: Project) -> tuple[dict[int, str], Path | None, str | None]:
-    """The syllable tags of ``project``'s model (``moseq2_viz.explorer.syllable_tags``), each syllable's joined, and
-    the file they come from; with tags saved for another fit, what to say about them (W50)."""
+def tag_members(tags: Mapping[int, Sequence[str]], n: int) -> dict[str, list[int]]:
+    """Each tag that any of syllables 0 to n - 1 carries in ``tags`` (each syllable's), with the syllables under it in
+    number order; the tags in alphabetical order, case aside. A syllable from n on is under no tag."""
+    found: dict[str, list[int]] = {}
+    for syllable in sorted(int(s) for s in tags):
+        if syllable >= n:
+            continue
+        for tag in tags[syllable]:
+            members = found.setdefault(str(tag), [])
+            if syllable not in members:
+                members.append(syllable)
+    return {tag: found[tag] for tag in sorted(found, key=lambda t: (t.casefold(), t))}
+
+
+def _tags(project: Project) -> tuple[dict[int, str], dict[int, list[str]], Path | None, str | None]:
+    """The syllable tags of ``project``'s model (``moseq2_viz.explorer.syllable_tags``), each syllable's joined and
+    as a list, and the file they come from; with tags saved for another fit, what to say about them (W50)."""
     from moseq2_viz import explorer
 
     found = explorer.syllable_tags(project)
-    tags = {s: explorer.TAG_JOIN.join(own) for s, own in found.tags.items() if own}
+    lists = {int(s): list(own) for s, own in found.tags.items() if own}
+    tags = {s: explorer.TAG_JOIN.join(own) for s, own in lists.items()}
     problem = None
     if found.earlier:
         fitted = found.earlier.get("fitted")
         problem = (EARLIER_TAGS.format(file=found.file, date=datetime.fromisoformat(str(fitted)).strftime("%Y-%m-%d"))
                    if fitted else OTHER_TAGS.format(file=found.file))
-    return tags, (found.source if tags else None), problem
+    return tags, lists, (found.source if tags else None), problem
 
 
 def _context(project: Project, *, quiet: bool) -> _Context:
@@ -450,15 +483,15 @@ def _context(project: Project, *, quiet: bool) -> _Context:
     if not files:
         raise ExpectedError(NOTHING_LABELLED.format(n=len(index["files"])), fix=NOTHING_LABELLED_FIX)
     folder = analysis_folder(project)
-    tags, tags_file, problem = _tags(project)
+    tags, lists, tags_file, problem = _tags(project)
     return _Context(
         project=project, folder=folder, model=model, scores=_scores_file(project),
         keys=[entry["key"] for entry in files], uuids={entry["key"]: str(entry["uuid"]) for entry in files},
         groups={entry["key"]: str(entry["group"]) for entry in files},
         extractions=[Path(entry["path"][0]) for entry in files],
         labels=loaded.labels, ordering=loaded.ordering, fps=loaded.fps, fitted_groups=loaded.fitted_groups,
-        run=loaded.run, separate=loaded.separate, syllables=loaded.shown, tags=tags, tags_file=tags_file,
-        tags_problem=problem)
+        run=loaded.run, separate=loaded.separate, syllables=loaded.shown, tags=tags, tag_lists=lists,
+        tags_file=tags_file, tags_problem=problem)
 
 
 def view_settings(project: Project, typed: Mapping | None = None) -> AnalysisOptions:
@@ -527,6 +560,9 @@ def _parts(ctx: _Context) -> list[_Part]:
               True, lambda record: steps.make_df(model, extractions, scores, folder, groups=groups, record=record)),
         _Part("measures", folder / "syllable_measures.yaml", measured, [model, scores, *extractions],
               {"share": SHARE, "syllables": n}, False, lambda record: _write_measures(ctx, record)),
+        _Part("tag_measures", folder / "tag_measures.yaml", [folder / TAG_MEASURES_FILE],
+              [model, scores, *extractions, *([ctx.tags_file] if ctx.tags_file is not None else [])],
+              {"share": SHARE, "syllables": n}, False, lambda record: _write_tag_measures(ctx, record)),
         _Part("transition_matrices", _record_of(stem["transition_matrices"]),
               [*matrices, *counts, *_figure(stem["transition_matrices"])], recordings,
               {"normalize": steps.TRANSITION_NORMALIZE, "max_syllable": n}, True,
@@ -565,21 +601,66 @@ def _parts(ctx: _Context) -> list[_Part]:
     ]
 
 
-#: The views whose figures are always drawn, the first holding the views' record; the syllables that move alike
-#: are drawn too whenever Fit model grouped the syllables.
-_DRAWN_VIEWS = ("comparison", "summary", "transitions")
+def _drawn_views(settings: AnalysisOptions) -> tuple[str, ...]:
+    """The views whose figures are drawn with ``settings``, the first holding the views' record: the comparison
+    syllable by syllable or tag by tag, as ``compare_by`` says, then the behavioral summary and the transitions."""
+    return ("tag_comparison" if settings.compare_by == "tags" else "comparison", "summary", "transitions")
 
 
 def _views_part(ctx: _Context, settings: AnalysisOptions) -> _Part:
-    """The views (module docstring) as a part: drawn from the measures part's tables and what they are made from
+    """The views (module docstring) as a part: drawn from the measures parts' tables and what they are made from
     (so a refit or an extraction puts the views out of date with the rest; the model's fit also wrote the
-    communities and the groups of similar syllables the views read) and the syllable tags, with ``settings``, for
-    the groups now."""
-    stems = [ctx.folder / PLOTS / VIEW_FIGURES[view] for view in _DRAWN_VIEWS]
-    inputs = [*(ctx.folder / name for name in (MEASURES_FILE, RECORDINGS_FILE, TRANSITIONS_FILE)), ctx.model,
-              ctx.scores, *ctx.extractions, *([ctx.tags_file] if ctx.tags_file is not None else [])]
+    communities the views read) and the syllable tags, with ``settings``, for the groups now."""
+    stems = [ctx.folder / PLOTS / VIEW_FIGURES[view] for view in _drawn_views(settings)]
+    inputs = [*(ctx.folder / name for name in (MEASURES_FILE, RECORDINGS_FILE, TRANSITIONS_FILE, TAG_MEASURES_FILE)),
+              ctx.model, ctx.scores, *ctx.extractions, *([ctx.tags_file] if ctx.tags_file is not None else [])]
     return _Part("views", _record_of(stems[0]), [file for stem in stems for file in _figure(stem)], inputs,
                  settings.settings(), True, lambda record: _write_views(ctx, settings, record))
+
+
+def _recordings(ctx: _Context):
+    """Each recording analyzed, in order, as (key, uuid, labels, index, measures, fps): the model's labels for it,
+    the extraction frame of each label (``scores_idx``, NaN for a dropped frame), each frame's measures and its
+    frame rate (``syllable_results.recording_measures``). Stops, saying why, when the scores don't hold a recording
+    or its labels don't line up with them."""
+    from moseq2_viz import syllable_results
+
+    try:
+        indexes = syllable_results._scores_index(ctx.scores, [ctx.uuids[key] for key in ctx.keys])
+    except KeyError as error:
+        key = next((key for key in ctx.keys if ctx.uuids[key] == str(error.args[0]).strip("'")), ctx.keys[0])
+        raise ExpectedError(NO_SCORES.format(scores=ctx.scores, key=key), fix=NO_SCORES_FIX) from None
+    for key, extraction in zip(ctx.keys, ctx.extractions):
+        report.checkpoint()
+        uuid = ctx.uuids[key]
+        measures, fps = syllable_results.recording_measures(extraction, ctx.fps)
+        labels = np.asarray(ctx.labels[uuid])
+        index = indexes[uuid]
+        if len(labels) not in (len(index), syllable_results.labelled_rows(ctx.run, len(index))):
+            raise ExpectedError(LABELS_MISMATCH.format(model=ctx.model, labels=len(labels), key=key, scores=ctx.scores,
+                                                       frames=len(index)), fix=LABELS_MISMATCH_FIX,
+                                help_page=APPLY_PAGE)
+        yield key, uuid, labels, index[:len(labels)], measures, fps
+
+
+def _per_minute(rows: list[dict], frames: int, fps: float) -> float:
+    """Each of ``rows`` with its ``bouts_per_minute`` over a recording of ``frames`` labelled frames; its minutes."""
+    minutes = frames / fps / 60.0
+    for row in rows:
+        row["bouts_per_minute"] = row["bouts"] / minutes if minutes else math.nan
+    return minutes
+
+
+def _write_tables(ctx: _Context, record: Record, outputs: Mapping) -> None:
+    """``outputs`` (file name to table) into the analysis folder, all or none, with ``record`` beside the first."""
+    from moseq2_common.records import atomic_output, write_sidecar
+
+    ctx.folder.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        for name, table in outputs.items():
+            temporary = stack.enter_context(atomic_output(ctx.folder / name))
+            table.to_csv(temporary, index=False)
+    write_sidecar(ctx.folder / next(iter(outputs)), record.finish({"files": list(outputs)}))
 
 
 def _write_measures(ctx: _Context, record: Record) -> None:
@@ -588,33 +669,15 @@ def _write_measures(ctx: _Context, record: Record) -> None:
     of each measure over the frames the model labels, and its transitions among the n syllables."""
     import pandas as pd
 
-    from moseq2_common.records import atomic_output, write_sidecar
     from moseq2_viz import syllable_results
 
     n = ctx.syllables
     shown = range(n)
-    try:
-        indexes = syllable_results._scores_index(ctx.scores, [ctx.uuids[key] for key in ctx.keys])
-    except KeyError as error:
-        key = next((key for key in ctx.keys if ctx.uuids[key] == str(error.args[0]).strip("'")), ctx.keys[0])
-        raise ExpectedError(NO_SCORES.format(scores=ctx.scores, key=key), fix=NO_SCORES_FIX) from None
     rows, recordings, transitions, names = [], [], [], {}
-    for key, extraction in zip(ctx.keys, ctx.extractions):
-        report.checkpoint()
-        uuid = ctx.uuids[key]
-        measures, fps = syllable_results.recording_measures(extraction, ctx.fps)
+    for key, uuid, labels, index, measures, fps in _recordings(ctx):
         names.update(dict.fromkeys(measures))
-        labels = np.asarray(ctx.labels[uuid])
-        index = indexes[uuid]
-        if len(labels) not in (len(index), syllable_results.labelled_rows(ctx.run, len(index))):
-            raise ExpectedError(LABELS_MISMATCH.format(model=ctx.model, labels=len(labels), key=key, scores=ctx.scores,
-                                                       frames=len(index)), fix=LABELS_MISMATCH_FIX,
-                                help_page=APPLY_PAGE)
-        index = index[:len(labels)]
         found, _, pooled = syllable_results.syllable_rows(key, uuid, labels, index, measures, fps, shown, n)
-        minutes = pooled["frames"] / fps / 60.0
-        for row in found:
-            row["bouts_per_minute"] = row["bouts"] / minutes if minutes else math.nan
+        minutes = _per_minute(found, pooled["frames"], fps)
         rows += found
         frame = np.where(np.isnan(index), -1, index).astype(int)
         where = frame[(labels >= 0) & (frame >= 0)]
@@ -632,17 +695,33 @@ def _write_measures(ctx: _Context, record: Record) -> None:
                                 "count": int(counts[a, b])})
     columns = ["recording", "uuid", "syllable", "bouts", "frames", "share_of_bouts", "share_of_frames", "mean_bout_s",
                "median_bout_s", "bouts_per_minute", *names]
-    outputs = {MEASURES_FILE: pd.DataFrame(rows).reindex(columns=columns),
-               RECORDINGS_FILE: pd.DataFrame(recordings).reindex(
-                   columns=["recording", "uuid", "frames", "minutes", "bouts",
-                            *(column for column, _, _ in syllable_results.MEASURES)]),
-               TRANSITIONS_FILE: pd.DataFrame(transitions, columns=["recording", "uuid", "from", "to", "count"])}
-    ctx.folder.mkdir(parents=True, exist_ok=True)
-    with contextlib.ExitStack() as stack:
-        for name, table in outputs.items():
-            temporary = stack.enter_context(atomic_output(ctx.folder / name))
-            table.to_csv(temporary, index=False)
-    write_sidecar(ctx.folder / MEASURES_FILE, record.finish({"files": list(outputs)}))
+    _write_tables(ctx, record, {
+        MEASURES_FILE: pd.DataFrame(rows).reindex(columns=columns),
+        RECORDINGS_FILE: pd.DataFrame(recordings).reindex(
+            columns=["recording", "uuid", "frames", "minutes", "bouts",
+                     *(column for column, _, _ in syllable_results.MEASURES)]),
+        TRANSITIONS_FILE: pd.DataFrame(transitions, columns=["recording", "uuid", "from", "to", "count"])})
+
+
+def _write_tag_measures(ctx: _Context, record: Record) -> None:
+    """The tag measures part (module docstring): for every recording analyzed, its row for each tag of the
+    syllables the analysis shows (``syllable_results.tag_rows``), with its bouts per minute; no rows without tags."""
+    import pandas as pd
+
+    from moseq2_viz import syllable_results
+
+    members = ctx.tag_members
+    record.note("tags", {tag: list(syllables) for tag, syllables in members.items()})
+    rows, names = [], {}
+    if members:
+        for key, uuid, labels, index, measures, fps in _recordings(ctx):
+            names.update(dict.fromkeys(measures))
+            found, pooled = syllable_results.tag_rows(key, uuid, labels, index, measures, fps, members)
+            _per_minute(found, pooled["frames"], fps)
+            rows += found
+    columns = ["recording", "uuid", "tag", "syllables", "bouts", "frames", "share_of_bouts", "share_of_frames",
+               "mean_bout_s", "median_bout_s", "bouts_per_minute", *names]
+    _write_tables(ctx, record, {TAG_MEASURES_FILE: pd.DataFrame(rows).reindex(columns=columns)})
 
 
 # ------------------------------------------------------------------------------- whether a part is up to date
@@ -944,10 +1023,13 @@ class ViewInputs:
     measures: object
     whole: object
     transitions: object
-    #: Fit model's transitions (``syllable_results.transitions``) and groups of similar syllables
-    #: (``syllable_results.groups``) for this model, when computed.
+    #: Each recording's measures of each tag, with a ``group`` column (``TAG_MEASURES_FILE``), and each tag's
+    #: syllables, the tags in the order the views show them; None and empty when the tags haven't been measured for
+    #: this model.
+    tag_measures: object = None
+    tag_members: dict = field(default_factory=dict)
+    #: Fit model's transitions (``syllable_results.transitions``) for this model, when computed.
     communities: dict | None = None
-    alike: dict | None = None
     #: What a view can't show, and why, by view.
     notes: dict = field(default_factory=dict)
     #: What the analysis read (``_context``), for the views' record.
@@ -966,6 +1048,19 @@ def _made_from(record_file: Path, ctx: _Context) -> bool:
     return entry is not None and unchanged(entry, ctx.model)
 
 
+def _measured_tags(record_file: Path) -> dict | None:
+    """The tags, each with its syllables, the tag measures part measured, as its record in ``record_file`` notes
+    them; None when it can't be read."""
+    try:
+        record = read_yaml(str(record_file))
+    except Exception:  # noqa: BLE001 -- a record that can't be read notes nothing
+        return None
+    tags = ((record or {}).get("notes") or {}).get("tags") if isinstance(record, Mapping) else None
+    if not isinstance(tags, Mapping):
+        return None
+    return {str(tag): [int(s) for s in syllables or []] for tag, syllables in tags.items()}
+
+
 def _inputs_from(ctx: _Context) -> ViewInputs | None:
     """The views' inputs (``ViewInputs``) from what the measures part wrote for ``ctx``'s model; None when it
     hasn't been written for this model."""
@@ -980,14 +1075,28 @@ def _inputs_from(ctx: _Context) -> ViewInputs | None:
         tables = [pd.read_csv(folder / name) for name in (MEASURES_FILE, RECORDINGS_FILE, TRANSITIONS_FILE)]
     except (OSError, ValueError, pd.errors.EmptyDataError):
         return None
+    tagged = None
+    if _made_from(folder / "tag_measures.yaml", ctx) and _measured_tags(folder / "tag_measures.yaml") == {
+            tag: list(syllables) for tag, syllables in ctx.tag_members.items()}:
+        try:
+            tagged = pd.read_csv(folder / TAG_MEASURES_FILE, keep_default_na=False, na_values=[""],
+                                 dtype={"tag": str, "syllables": str})
+        except (OSError, ValueError, pd.errors.EmptyDataError):
+            tagged = None
     group = {key: ctx.groups[key] for key in ctx.keys}
     kept = []
-    for table in tables:
+    for table in [*tables, *([tagged] if tagged is not None else [])]:
         table = table[table["recording"].astype(str).isin(group)].copy()
         table["recording"] = table["recording"].astype(str)
         table["group"] = table["recording"].map(group)
         kept.append(table)
-    measures, whole, transitions = kept
+    measures, whole, transitions = kept[:3]
+    tagged = kept[3] if tagged is not None else None
+    members = {}
+    if tagged is not None:
+        found = {str(tag): [int(s) for s in str(syllables).split()]
+                 for tag, syllables in zip(tagged["tag"], tagged["syllables"])}
+        members = {tag: found[tag] for tag in sorted(found, key=lambda t: (t.casefold(), t))}
     measures = measures[measures["syllable"] < ctx.syllables]
     analyzed = set(whole["recording"])
     groups = sorted({group[key] for key in ctx.keys if key in analyzed})
@@ -996,14 +1105,15 @@ def _inputs_from(ctx: _Context) -> ViewInputs | None:
     if communities is None or len(communities["syllables"]) != ctx.syllables:
         communities = None
         notes["transitions"] = NO_COMMUNITIES
-    alike = syllable_results.groups(ctx.project)
-    if alike is None:
-        notes["alike"] = NO_GROUPING
+    if tagged is None:
+        notes["tags"] = TAGS_NOT_MEASURED
+    elif not members:
+        notes["tags"] = NO_TAGS
     return ViewInputs(project=ctx.project, groups=groups,
                       recordings={g: [key for key in ctx.keys if key in analyzed and group[key] == g] for g in groups},
                       syllables=ctx.syllables, tags={s: own for s, own in ctx.tags.items() if s < ctx.syllables},
-                      measures=measures, whole=whole, transitions=transitions, communities=communities, alike=alike,
-                      notes=notes, context=ctx)
+                      measures=measures, whole=whole, transitions=transitions, tag_measures=tagged,
+                      tag_members=members, communities=communities, notes=notes, context=ctx)
 
 
 def view_inputs(project: Project) -> ViewInputs | None:
@@ -1094,62 +1204,35 @@ def _transitions_view(inputs: ViewInputs, how: str) -> dict:
     return {"order": order, "community": [community[s] for s in order], "how": how, "groups": groups}
 
 
-def _alike_view(inputs: ViewInputs, cut: float) -> dict | None:
-    """Fit model's groups of syllables that move alike, cut at ``cut``: the tree's leaves (syllables in its order)
-    and joins, each leaf's group, the groups, and how often each pair was placed together, in the leaves' order."""
-    from scipy.cluster.hierarchy import dendrogram
-
-    from moseq2_viz import syllable_results
-
-    found = inputs.alike
-    if found is None:
-        return None
-    states = [int(s) for s in found["states"]]
-    if abs(cut - found["tau"]) > 1e-9:
-        regrouped = syllable_results.regroup(inputs.project, cut)
-        group_table, members = regrouped if regrouped is not None else (found["groups"], found["members"])
-    else:
-        group_table, members = found["groups"], found["members"]
-    members = members.sort_values("leaf_position")
-    leaves = [int(s) for s in members["state"]]
-    position = {s: i for i, s in enumerate(states)}
-    at = [position[s] for s in leaves]
-    tree = np.asarray(found["tree"])
-    links = []
-    if len(tree):
-        drawn = dendrogram(tree, no_plot=True, labels=states)
-        links = [[list(xs), list(ys)] for xs, ys in zip(drawn["icoord"], drawn["dcoord"])]
-        leaves = [int(s) for s in drawn["ivl"]]
-        at = [position[s] for s in leaves]
-    group_of = dict(zip(members["state"].astype(int), members["group"].astype(str)))
-    together = np.asarray(found["coassignment"])[np.ix_(at, at)] if at else np.zeros((0, 0))
-    similarity = np.asarray(found["similarity"])[np.ix_(at, at)] if at else np.zeros((0, 0))
-    return {"leaves": leaves, "links": links, "cut": cut, "fitted_cut": found["tau"],
-            "groups": [{"name": str(row.group), "syllables": [int(s) for s in str(row.states).split()]}
-                       for row in group_table.itertuples()],
-            "group_of": [group_of.get(s, "ungrouped") for s in leaves],
-            "together": together, "similarity": similarity, "left_out": list(found["left_out"])}
-
-
 def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
     """What the notebook's Analysis step draws, from ``inputs`` (``view_inputs``) with ``settings``; empty without
     inputs. ``groups`` (``{"name", "n"}`` each, sorted); ``syllables`` (n) and ``tags`` (each syllable's joined,
     by number as text);
-    ``measures``, the per-syllable measures to choose from (``{"key", "name", "unit"}``); ``comparison``, for the
-    measure chosen, each syllable's groups (``{"group", "point", "low", "high", "n", "values"}``, ``values`` each
-    recording's ``[name, value]``) and its tests (``group_stats.compare``'s rows); ``summary``, the same for each
-    recording-wide measure, its tests corrected across pairs only; ``transitions``; ``alike``, or None when Fit
-    model hasn't grouped the syllables; ``notes``, what a view can't show and why; ``settings``, the settings
-    drawn. Every NaN is None."""
+    ``measures``, the measures to choose from (``{"key", "name", "unit"}``); ``comparison``, for the measure chosen
+    and ``by`` (``syllables`` or ``tags``, ``compare_by``), a row per syllable (``item`` its number) or per tag
+    (``item`` the tag, ``syllables`` those under it), each with its groups (``{"group", "point", "low", "high",
+    "n", "values"}``, ``values`` each recording's ``[name, value]``) and its tests (``group_stats.compare``'s rows,
+    corrected across the rows); ``summary``, the same for each recording-wide measure, its tests corrected across
+    pairs only; ``transitions``; ``notes``, what a view can't show and why; ``settings``, the settings drawn. Every
+    NaN is None."""
     if inputs is None:
         return {}
     groups = inputs.groups
-    shown = list(range(inputs.syllables))
     chosen = next((m for m in _syllable_measures() if m["key"] == settings.measure), _syllable_measures()[0])
-    long = _long(inputs.measures, chosen["key"], "syllable", chosen["scale"])
-    tests = _tests(long, groups, settings, across=True) if len(groups) > 1 else None
-    comparison = [{"syllable": entry["item"], "groups": entry["groups"], "tests": _test_rows(tests, entry["item"])}
-                  for entry in _described(long, groups, shown, settings)]
+    by_tag = settings.compare_by == "tags"
+    if by_tag:
+        table, column, items = inputs.tag_measures, "tag", list(inputs.tag_members)
+    else:
+        table, column, items = inputs.measures, "syllable", list(range(inputs.syllables))
+    comparison = []
+    if table is not None and items:
+        long = _long(table, chosen["key"], column, chosen["scale"])
+        tests = _tests(long, groups, settings, across=True) if len(groups) > 1 else None
+        for entry in _described(long, groups, items, settings):
+            row = {"item": entry["item"], "groups": entry["groups"], "tests": _test_rows(tests, entry["item"])}
+            if by_tag:
+                row["syllables"] = list(inputs.tag_members[entry["item"]])
+            comparison.append(row)
     summary = []
     for measure in _recording_measures():
         if measure["key"] not in inputs.whole.columns:
@@ -1164,10 +1247,10 @@ def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
         "syllables": inputs.syllables,
         "tags": {str(s): own for s, own in inputs.tags.items()},
         "measures": [{k: m[k] for k in ("key", "name", "unit")} for m in _syllable_measures()],
-        "comparison": {"measure": chosen["key"], "name": chosen["name"], "unit": chosen["unit"], "rows": comparison},
+        "comparison": {"by": "tags" if by_tag else "syllables", "measure": chosen["key"], "name": chosen["name"],
+                       "unit": chosen["unit"], "rows": comparison},
         "summary": summary,
         "transitions": _transitions_view(inputs, settings.transitions),
-        "alike": _alike_view(inputs, settings.grouping_cut),
         "notes": dict(inputs.notes),
         "settings": settings.settings(),
         "test_name": group_stats.test_name(settings.test, len(groups)) if len(groups) > 1 else "",
@@ -1179,6 +1262,36 @@ def views(inputs: ViewInputs | None, settings: AnalysisOptions) -> dict:
 
 def _tags_of(inputs: ViewInputs, syllable) -> str:
     return inputs.tags.get(int(syllable), "")
+
+
+def _group_tables(table, column: str, groups: Sequence[str], settings: AnalysisOptions, beside: str,
+                  described_by: Callable[[object], str]):
+    """Each group's point and spread estimates of every per-syllable measure, for every ``column`` value of
+    ``table`` (a syllable or a tag), and every test behind the asterisks, each row with ``beside`` (the syllable's
+    tags, the tag's syllables) as ``described_by`` gives it; in the units the views show (shares as percentages)."""
+    import pandas as pd
+
+    summary, tested = [], []
+    for measure in _syllable_measures():
+        if measure["key"] not in table.columns or table.empty:
+            continue
+        long = _long(table, measure["key"], column, measure["scale"])
+        for item, part in long.groupby("item", sort=column == "syllable"):
+            item = int(item) if column == "syllable" else str(item)
+            for group in groups:
+                described = group_stats.describe(part.loc[part["group"] == group, "value"])
+                summary.append({"measure": measure["key"], "measure_name": measure["name"], "unit": measure["unit"],
+                                column: item, beside: described_by(item), "group": group, **described})
+        if len(groups) > 1 and settings.test != "none":
+            found = _tests(long, groups, settings, across=True)
+            found.insert(0, "measure", measure["key"])
+            found.insert(1, "measure_name", measure["name"])
+            found = found.rename(columns={"item": column})
+            found.insert(3, beside, [described_by(item) for item in found[column]])
+            tested.append(found)
+    test_columns = ["measure", "measure_name", column, beside, *group_stats.COLUMNS[1:]]
+    return (pd.DataFrame(summary), pd.concat(tested, ignore_index=True) if tested
+            else pd.DataFrame(columns=test_columns))
 
 
 def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
@@ -1193,28 +1306,8 @@ def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
     measures.insert(1, "group", measures.pop("group"))
     measures.insert(4, "tags", [_tags_of(inputs, s) for s in measures["syllable"]])
     tables["syllable_measures"] = measures.drop(columns=["uuid"])
-    summary, tested = [], []
-    for measure in _syllable_measures():
-        if measure["key"] not in inputs.measures.columns:
-            continue
-        long = _long(inputs.measures, measure["key"], "syllable", measure["scale"])
-        for syllable, part in long.groupby("item"):
-            for group in groups:
-                described = group_stats.describe(part.loc[part["group"] == group, "value"])
-                summary.append({"measure": measure["key"], "measure_name": measure["name"], "unit": measure["unit"],
-                                "syllable": int(syllable), "tags": _tags_of(inputs, syllable), "group": group,
-                                **described})
-        if len(groups) > 1 and settings.test != "none":
-            found = _tests(long, groups, settings, across=True)
-            found.insert(0, "measure", measure["key"])
-            found.insert(1, "measure_name", measure["name"])
-            found = found.rename(columns={"item": "syllable"})
-            found.insert(3, "tags", [_tags_of(inputs, s) for s in found["syllable"]])
-            tested.append(found)
-    tables["group_summary"] = pd.DataFrame(summary)
-    test_columns = ["measure", "measure_name", "syllable", "tags", *group_stats.COLUMNS[1:]]
-    tables["group_tests"] = (pd.concat(tested, ignore_index=True) if tested
-                             else pd.DataFrame(columns=test_columns))
+    tables["group_summary"], tables["group_tests"] = _group_tables(
+        inputs.measures, "syllable", groups, settings, "tags", lambda s: _tags_of(inputs, s))
     tables["asterisks"] = pd.DataFrame([{"asterisks": mark, "p_corrected_below": threshold,
                                          "means": f"the corrected p-value (p_corrected) is below {threshold}"}
                                         for threshold, mark in group_stats.STARS])
@@ -1251,17 +1344,15 @@ def view_tables(inputs: ViewInputs, settings: AnalysisOptions) -> dict:
     tables["transitions"] = pd.DataFrame(rows)
     tables["transition_order"] = pd.DataFrame({"syllable": order, "tags": [_tags_of(inputs, s) for s in order],
                                                "community": view["community"], "position": range(len(order))})
-    alike = _alike_view(inputs, settings.grouping_cut)
-    if alike is not None:
-        tables["syllable_groups"] = pd.DataFrame({
-            "syllable": alike["leaves"], "tags": [_tags_of(inputs, s) for s in alike["leaves"]],
-            "group": alike["group_of"], "leaf_position": range(len(alike["leaves"])),
-            "cut": alike["cut"]})
-        leaves = alike["leaves"]
-        tables["coassignment"] = pd.DataFrame([
-            {"syllable_a": a, "syllable_b": b, "placed_together": float(alike["together"][i][j]),
-             "similarity": float(alike["similarity"][i][j])}
-            for i, a in enumerate(leaves) for j, b in enumerate(leaves)])
+    tagged = inputs.tag_measures
+    if tagged is None:
+        tagged = pd.DataFrame(columns=["recording", "uuid", "tag", "syllables", "group"])
+    tagged = tagged.copy()
+    tagged.insert(1, "group", tagged.pop("group"))
+    tables["tag_measures"] = tagged.drop(columns=["uuid"])
+    members = {tag: " ".join(map(str, syllables)) for tag, syllables in inputs.tag_members.items()}
+    tables["tag_group_summary"], tables["tag_group_tests"] = _group_tables(
+        tagged, "tag", groups, settings, "syllables", lambda tag: members.get(str(tag), ""))
     return tables
 
 
@@ -1291,12 +1382,13 @@ def _write_views(ctx: _Context, settings: AnalysisOptions, record: Record, *, in
         return []
     drawn = views(inputs, settings)
     plots = ctx.folder / PLOTS
-    draw = {"comparison": analysis_figures.group_comparison, "summary": analysis_figures.behavioral_summary,
-            "transitions": analysis_figures.transitions, "alike": analysis_figures.syllables_alike}
-    shown = [view for view in ("alike", *reversed(_DRAWN_VIEWS)) if view != "alike" or drawn.get("alike")]
-    if not drawn.get("alike"):
+    draw = {"comparison": analysis_figures.group_comparison, "tag_comparison": analysis_figures.group_comparison,
+            "summary": analysis_figures.behavioral_summary, "transitions": analysis_figures.transitions}
+    shown = list(reversed(_drawn_views(settings)))
+    # the comparison not chosen, syllable by syllable or tag by tag, would be left over from another choice
+    for view in {"comparison", "tag_comparison"} - set(shown):
         for suffix in (".png", ".pdf", ".yaml"):
-            (plots / f"{VIEW_FIGURES['alike']}{suffix}").unlink(missing_ok=True)
+            (plots / f"{VIEW_FIGURES[view]}{suffix}").unlink(missing_ok=True)
     names = [f"{VIEW_FIGURES[view]}{suffix}" for view in shown for suffix in (".png", ".pdf")]
     finished = record.finish({"files": names})
     files = []

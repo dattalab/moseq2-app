@@ -10,9 +10,8 @@ and export tags the syllables as the Syllable explorer saved them.
 
 The project is the analysis bundle's, analyzed once (``conftest.analyzed``): 20
 recordings in two groups, 47 syllables. Its model was fitted before Fit model
-found communities among the transitions or grouped the syllables, so the
-transitions are in number order and there are no syllables that move alike
-(``test_analysis_measures`` reads a model that has both).
+found communities among the transitions, so the transitions are in number
+order (``test_analysis_measures`` reads a model that has them).
 """
 
 from __future__ import annotations
@@ -63,10 +62,10 @@ def test_each_group_is_estimated_over_its_recordings_and_tested_per_syllable(ana
     assert sum(g["n"] for g in drawn["groups"]) == 20
     assert drawn["test_name"] == "Welch's t-test"
     rows = drawn["comparison"]["rows"]
-    assert [row["syllable"] for row in rows] == list(range(47))
+    assert [row["item"] for row in rows] == list(range(47))
     p = []
     for row in rows:
-        mine = values[values["syllable"] == row["syllable"]]
+        mine = values[values["syllable"] == row["item"]]
         samples = {g: mine.loc[mine["group"] == g, "share_of_frames"].to_numpy() * 100 for g in ("amph", "saline")}
         for entry in row["groups"]:
             sample = samples[entry["group"]]
@@ -87,7 +86,7 @@ def test_each_group_is_estimated_over_its_recordings_and_tested_per_syllable(ana
     assert [row["tests"][0]["p_corrected"] for row in rows] == pytest.approx(list(corrected))
     for row, value in zip(rows, corrected):
         stars = "***" if value < 0.001 else "**" if value < 0.01 else "*" if value < 0.05 else ""
-        assert row["tests"][0]["stars"] == stars, row["syllable"]
+        assert row["tests"][0]["stars"] == stars, row["item"]
 
 
 def test_the_median_goes_with_the_interquartile_range_and_a_nonparametric_test(analyzed, inputs):
@@ -170,7 +169,6 @@ def test_the_transitions_are_counted_per_group_in_number_order_without_communiti
                 assert shares.sum() == pytest.approx(1)
     drawn = views(inputs, _settings(analyzed.project))
     assert drawn["notes"]["transitions"] == NO_COMMUNITIES
-    assert drawn["alike"] is None
 
 
 def test_with_one_group_every_recording_is_summarized_and_nothing_tested(analyzed, tmp_path):
@@ -210,3 +208,56 @@ def test_every_view_and_export_tags_the_syllables(analyzed, tmp_path):
     assert set(tests.loc[tests["syllable"] == 2, "tags"]) == {"groom"}
     order = tables["transition_order"].set_index("syllable")
     assert order.loc[0, "tags"] == "rear, up"
+
+
+def test_tags_are_compared_from_the_labels_with_each_tags_syllables_as_one(analyzed, tmp_path):
+    """Each tag is measured from the labels with its syllables relabelled as it: a tag of one syllable is that
+    syllable's row exactly, a tag of two holds both syllables' frames, and every syllable counts toward each of its
+    tags. Until Analysis runs again the tags read as out of date and can't be compared."""
+    from reporting import CollectingReporter
+
+    from moseq2_common.up_to_date import Walk
+    from moseq2_viz.project import (NO_TAGS, PLOTS, TAG_MEASURES_FILE, TAGS_NOT_MEASURED, analysis_folder, analyze,
+                                    view_inputs, view_tables, views, write_views)
+
+    assert views(view_inputs(analyzed.project), _settings(analyzed.project, compare_by="tags"))["notes"]["tags"] \
+        == NO_TAGS
+    project = light_copy(analyzed.project.folder, tmp_path / "project")
+    tag_syllables(project, {0: ["rear", "up"], 1: ["Rear"], 3: ["rear"], 2: ["groom"]})
+    assert views(view_inputs(project), _settings(project, compare_by="tags"))["notes"]["tags"] == TAGS_NOT_MEASURED
+    assert Walk(project).step("analyze").outputs["tag_measures"].state == "stale"
+
+    run = analyze(project, even_if_out_of_date=True, reporter=CollectingReporter())
+
+    assert run.written == ["tag_measures", "views"]
+    inputs = view_inputs(project)
+    settings = _settings(project, compare_by="tags", measure="frames", test="parametric")
+    drawn = views(inputs, settings)
+    rows = drawn["comparison"]["rows"]
+    assert drawn["comparison"]["by"] == "tags"
+    assert [(row["item"], row["syllables"]) for row in rows] == [("groom", [2]), ("Rear", [1]), ("rear", [0, 3]),
+                                                                 ("up", [0])]
+    syllables = pd.read_csv(analyzed.folder / "syllable_measures.csv").set_index(["recording", "syllable"])
+    tags = pd.read_csv(analysis_folder(project) / TAG_MEASURES_FILE).set_index(["recording", "tag"])
+    columns = ["bouts", "frames", "share_of_bouts", "share_of_frames", "mean_bout_s", "speed_mm_s"]
+    for recording in syllables.index.get_level_values(0).unique():
+        one = syllables.loc[(recording, 2), columns].to_numpy(float)
+        np.testing.assert_allclose(tags.loc[(recording, "groom"), columns].to_numpy(float), one, equal_nan=True)
+        np.testing.assert_allclose(tags.loc[(recording, "up"), columns].to_numpy(float),
+                                   syllables.loc[(recording, 0), columns].to_numpy(float), equal_nan=True)
+        # two syllables: every frame of either, and no more bouts than the two have between them
+        both = syllables.loc[[(recording, 0), (recording, 3)]]
+        assert tags.loc[(recording, "rear"), "frames"] == both["frames"].sum()
+        assert tags.loc[(recording, "rear"), "share_of_frames"] == pytest.approx(both["share_of_frames"].sum())
+        assert tags.loc[(recording, "rear"), "bouts"] <= both["bouts"].sum()
+    # the tags' figure replaces the syllables', and the exports hold both
+    plots = analysis_folder(project) / PLOTS
+    assert (plots / "group_comparison.png").is_file() and not (plots / "group_comparison_by_tag.png").is_file()
+    write_views(project, settings, inputs=inputs)
+    assert (plots / "group_comparison_by_tag.png").is_file() and not (plots / "group_comparison.png").is_file()
+    tables = view_tables(inputs, settings)
+    assert sorted(set(tables["tag_measures"]["tag"])) == ["Rear", "groom", "rear", "up"]
+    assert set(tables["tag_measures"].loc[tables["tag_measures"]["tag"] == "rear", "syllables"]) == {"0 3"}
+    assert set(tables["tag_group_tests"]["tag"]) == {"groom", "rear", "Rear", "up"}
+    assert set(tables["tag_group_summary"].loc[tables["tag_group_summary"]["tag"] == "rear", "syllables"]) == {"0 3"}
+    assert not tables["group_summary"].empty

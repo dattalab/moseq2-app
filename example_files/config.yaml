@@ -41,8 +41,8 @@ model:
   var_name: scores
   whiten: all
 analysis:
+  compare_by: syllables
   correction: bh
-  grouping_cut: 0.9
   measure: share_of_frames
   point_estimate: mean
   post_hoc: none

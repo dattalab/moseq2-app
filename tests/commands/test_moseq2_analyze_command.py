@@ -48,19 +48,18 @@ def test_moseq2_analyze_writes_its_outputs_and_says_where(analyzed):
     wrote = [i for i, line in enumerate(lines) if line.startswith("Wrote ")]
     assert [lines[i] for i in wrote] == [WROTE.format(title=t) for t in PARTS.values()]
     assert re.fullmatch(
-        r"Analyzed 20 recordings in 2 groups \(47 syllables\) in [0-9a-z ]+: 10 results written, 0 already up to "
+        r"Analyzed 20 recordings in 2 groups \(47 syllables\) in [0-9a-z ]+: 11 results written, 0 already up to "
         rf"date\. They are in {re.escape(str(analyzed.folder))}\.", lines[-1]), lines[-1]
     assert analyzed.folder == Path(analyzed.project.folder) / "models" / "model"
     assert (analyzed.folder / "moseq_df.parquet").is_file() and (analyzed.folder / "stats_df.csv").is_file()
-    # the group comparisons' figures, and the numbers behind them in exports/analyze; the bundle's model was fitted
-    # before Fit model grouped syllables by how alike they move, so there are none of those
+    # the group comparisons' figures, syllable by syllable as the settings say by default, and the numbers behind
+    # them, the tags' among them, in exports/analyze
     for stem in ("group_comparison", "behavioral_summary", "transitions_by_group"):
         for suffix in (".png", ".pdf", ".yaml"):
             assert (analyzed.folder / "plots" / f"{stem}{suffix}").is_file(), (stem, suffix)
-    assert not list((analyzed.folder / "plots").glob("syllables_that_move_alike.*"))
+    assert not list((analyzed.folder / "plots").glob("group_comparison_by_tag.*"))
     exports = Path(analyzed.project.folder) / "exports" / "analyze"
-    assert sorted(path.stem for path in exports.glob("*.csv")) == sorted(
-        set(EXPORTS) - {"syllable_groups", "coassignment"})
+    assert sorted(path.stem for path in exports.glob("*.csv")) == sorted(EXPORTS)
 
 
 def _analyze_in(folder, *args):
@@ -85,7 +84,7 @@ def test_view_settings_typed_are_saved_and_redraw_only_the_group_comparisons(ana
         *(SKIPPED.format(title=title) for key, title in PARTS.items() if key != "views"),
         WROTE.format(title=PARTS["views"])]
     folder = Path(project.folder) / "models" / "model"
-    assert lines[-1].endswith(f"1 result written, 9 already up to date. They are in {folder}."), lines[-1]
+    assert lines[-1].endswith(f"1 result written, 10 already up to date. They are in {folder}."), lines[-1]
     saved = read_yaml(str(project.config_file))["analysis"]
     assert (saved["measure"], saved["test"], saved["correction"]) == ("bouts", "parametric", "holm")
     tests = pd.read_csv(Path(project.folder) / "exports" / "analyze" / "group_tests.csv", encoding="utf-8-sig")

@@ -58,8 +58,7 @@ model from before is kept.
 
 The same run then computes the syllables' results, the stages
 ``moseq2_common.syllables.AFTER_FIT`` names (each syllable's statistics and
-crowd movie, the groups of similar syllables and the Syllable explorer's
-measures), through the ``after`` it is given: ``moseq2_viz.explorer.after_fit``
+crowd movie and the Syllable explorer's measures), through the ``after`` it is given: ``moseq2_viz.explorer.after_fit``
 (the results, then the Syllable explorer's exports), which the app passes for ``moseq2 fit-model``, the
 notebook's fit process and a cluster job alike, so this package never imports
 moseq2-viz. The fit counts as finished
@@ -1569,7 +1568,7 @@ def _fit_run(project: Project, record: Mapping, progress: Mapping | None, job_id
 
 
 #: What each stage of the syllables' results counts, as its bar says.
-_STAGE_UNITS = dict(zip(AFTER_FIT, ("recordings", "syllables", "steps", "recordings")))
+_STAGE_UNITS = dict(zip(AFTER_FIT, ("recordings", "syllables", "recordings")))
 
 
 def where_it_ended(run: FitRun) -> str:

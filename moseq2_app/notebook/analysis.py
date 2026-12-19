@@ -1,5 +1,5 @@
-"""Step 10, Analysis, as a GUI: what is computed, then how the groups compare: syllable by syllable, in their
-transitions and in their behavior overall, and which syllables move alike.
+"""Step 10, Analysis, as a GUI: what is computed, then how the groups compare: syllable by syllable or tag by tag,
+in their transitions and in their behavior overall.
 
 ``analysis()`` opens it on the project in the notebook's folder. Opening it
 reads the project and computes nothing. "Computed" holds the step's status
@@ -20,16 +20,15 @@ syllable labelled with its tags from the Syllable explorer:
   estimates, whether each recording is shown, the significance test, the post-hoc
   test and the multiple comparisons correction (with every recording in one
   group, only the first three, since there is nothing to test);
-- "How the groups differ" (with one group, "Each syllable"), the measure chosen
-  for every syllable, with the asterisks of its test;
+- "How the groups differ" (with one group, "Each syllable" or "Each tag"), the
+  measure chosen for every syllable, or for every tag, each recording's labels
+  with every syllable under the tag counted as the tag, as the choice beside the
+  measure says, with the asterisks of its test;
 - "Behavioral summary", the same over each recording's mean of each measure,
   then the fingerprints (``moseq2_viz.project.figure_data``) while their part is
   up to date;
 - "Transitions", each group's, in the order of the communities Fit model found
-  among them, with what each cell shows as a control;
-- "Syllables that move alike", the tree of Fit model's groups of similar
-  syllables with the cut as a control, over how often each pair was placed
-  together.
+  among them, with what each cell shows as a control.
 
 Only the choices that go together are offered (``moseq2_viz.group_stats``): the
 standard error goes with the mean, a post-hoc test with its own test and only
@@ -73,6 +72,7 @@ __all__ = ["AnalysisWidget", "analysis"]
 PART_NAMES = {
     "statistics": "Syllable statistics",
     "measures": "Each recording's syllable measures",
+    "tag_measures": "Each recording's tag measures",
     "transition_matrices": "Transition matrices",
     "fingerprints": "Behavioral summary",
     "scalar_summary": "Speed, height and size by group",
@@ -86,10 +86,10 @@ PART_NAMES = {
 #: The parts whose figure the page draws from the numbers the part saved (``moseq2_viz.project.figure_data``).
 SHOWN_FIGURES = ("fingerprints",)
 
-#: The view settings, in the order the page shows them, by where: the comparison settings, the measure above the
-#: group chart, the transitions' and the syllables that move alike's own.
+#: The view settings, in the order the page shows them, by where: the comparison settings, the measure and whether
+#: syllables or tags are compared above the group chart, and the transitions' own.
 COMPARISON = ("point_estimate", "spread", "show_recordings", "test", "post_hoc", "correction")
-VIEW_SETTINGS = (*COMPARISON, "measure", "transitions", "grouping_cut")
+VIEW_SETTINGS = (*COMPARISON, "measure", "compare_by", "transitions")
 
 #: What the significance test's choices are called for two groups and for more (Claude's drafts).
 TEST_LABELS = {True: {"parametric": "Welch's t-test (parametric)", "nonparametric": "Mann-Whitney U (nonparametric)"},
@@ -368,6 +368,6 @@ class AnalysisWidget(RunningStep):
 
 
 def analysis() -> AnalysisWidget:
-    """Open Analysis: what is computed, then how the groups compare, syllable by syllable, in their transitions and
-    their behavior, and which syllables move alike."""
+    """Open Analysis: what is computed, then how the groups compare, syllable by syllable or tag by tag, in their
+    transitions and their behavior."""
     return AnalysisWidget()

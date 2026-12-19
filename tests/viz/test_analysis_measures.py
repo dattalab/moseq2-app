@@ -10,8 +10,7 @@ Fit model's ``statistics.csv``; Analysis computes its rows all the same, and it
 takes its place in its group in every comparison and export.
 
 The views read what Fit model's run found for the model: its transitions,
-ordered by their communities, the same order for every group, and its groups of
-syllables that move alike, cut where the view settings say.
+ordered by their communities, the same order for every group.
 
 The project is a small synthetic one (``model_projects``), fitted in this
 process with the syllables' results after the fit, as ``moseq2 fit-model`` runs
@@ -50,7 +49,7 @@ def _measures_and_views():
     real = analysis._parts
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(analysis, "_parts", lambda ctx: [part for part in real(ctx)
-                                                       if part.key in ("measures", "views")])
+                                                       if part.key in ("measures", "tag_measures", "views")])
         yield
 
 
@@ -161,7 +160,7 @@ def test_a_recording_apply_model_labelled_after_the_fit_is_measured_in_its_group
     assert set(exported.loc[exported["recording"] == key, "group"]) == {"treated"}
 
 
-def test_the_views_read_fit_models_communities_and_groups(fitted):
+def test_the_views_read_fit_models_communities(fitted):
     from moseq2_viz import syllable_results
     from moseq2_viz.project import VIEW_FIGURES, analysis_folder, view_inputs, view_settings, view_tables, views
 
@@ -169,24 +168,15 @@ def test_the_views_read_fit_models_communities_and_groups(fitted):
     settings = view_settings(fitted)
     drawn = views(inputs, settings)
     found = syllable_results.transitions(fitted)
-    grouped = syllable_results.groups(fitted)
 
     # the transitions in the communities' order, one order for every group, each community marked
-    assert "transitions" not in drawn["notes"] and grouped is not None
+    assert "transitions" not in drawn["notes"]
     order = [int(s) for s in found["order"]]
     assert drawn["transitions"]["order"] == order
     assert drawn["transitions"]["community"] == [int(found["community"][s]) for s in order]
     assert sorted(drawn["transitions"]["groups"]) == ["control", "treated"]
-    # the syllables that move alike: every syllable Fit model grouped is a leaf, in its group
-    alike = drawn["alike"]
-    assert sorted(alike["leaves"]) == sorted(int(s) for s in grouped["states"])
-    members = dict(zip(grouped["members"]["state"].astype(int), grouped["members"]["group"].astype(str)))
-    assert alike["group_of"] == [members[s] for s in alike["leaves"]]
-    assert alike["cut"] == pytest.approx(settings.grouping_cut)
-    together = np.asarray(alike["together"])
-    np.testing.assert_allclose(together, together.T)
-    # what the transitions and groups views show is exported, and the syllables that move alike are drawn
+    # what the transitions view shows is exported, and the syllables' comparison is drawn
     tables = view_tables(inputs, settings)
     assert tables["transition_order"]["syllable"].tolist() == order
-    assert sorted(tables["syllable_groups"]["syllable"]) == sorted(alike["leaves"])
-    assert (analysis_folder(fitted) / "plots" / f"{VIEW_FIGURES['alike']}.png").is_file()
+    assert (analysis_folder(fitted) / "plots" / f"{VIEW_FIGURES['comparison']}.png").is_file()
+    assert not (analysis_folder(fitted) / "plots" / "syllables_that_move_alike.png").exists()

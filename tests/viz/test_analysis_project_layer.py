@@ -48,6 +48,7 @@ def _own(project) -> list[str]:
 RECORDS = {
     "statistics": "moseq_df.yaml",
     "measures": "syllable_measures.yaml",
+    "tag_measures": "tag_measures.yaml",
     "transition_matrices": "plots/transition_matrices.yaml",
     "fingerprints": "plots/moseq_fingerprint.yaml",
     "scalar_summary": "plots/scalars_summary.yaml",
@@ -58,8 +59,8 @@ RECORDS = {
     "views": "plots/group_comparison.yaml",
 }
 
-#: The figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record. The bundle's model was fitted before
-#: Fit model grouped syllables by how alike they move, so the syllables that move alike are not drawn.
+#: The figures in ``plots/``, each as ``.png`` and ``.pdf`` with its record; the groups are compared syllable by
+#: syllable, as the settings say by default, so the tags' comparison is not drawn.
 FIGURES = ("transition_matrices", "moseq_fingerprint", "scalars_summary", "group_heat_map", "session_heat_map",
            "transitions", "syll_stat", "group_comparison", "behavioral_summary", "transitions_by_group")
 #: The figures the notebook's page draws itself, each with the numbers it draws beside it (``.json``).
@@ -105,9 +106,9 @@ def test_analyze_writes_every_table_and_figure_with_a_record(analyzed):
         assert record["step"] == "analyze", name
         assert record["notes"]["part"] == part, name
         assert record["notes"]["syllables"] == 47, name
-    for name in ("syllable_measures.csv", "recording_measures.csv", "recording_transitions.csv"):
+    for name in ("syllable_measures.csv", "recording_measures.csv", "recording_transitions.csv", "tag_measures.csv"):
         assert (folder / name).is_file(), name
-    assert not list((folder / "plots").glob("syllables_that_move_alike.*"))
+    assert not list((folder / "plots").glob("group_comparison_by_tag.*"))
     assert not (folder / "crowd_movies").exists()
 
 
@@ -124,7 +125,7 @@ def test_a_rerun_skips_what_is_up_to_date_and_says_so(analyzed):
     for title in PARTS.values():
         assert SKIPPED.format(title=title) in reporter.statuses, title
     assert reporter.statuses[-1].startswith("Analyzed 20 recordings in 2 groups (47 syllables) in ")
-    assert reporter.statuses[-1].endswith(f"0 results written, 10 already up to date. They are in {folder}.")
+    assert reporter.statuses[-1].endswith(f"0 results written, 11 already up to date. They are in {folder}.")
     assert {name: (folder / name).stat().st_mtime_ns for name in RECORDS.values()} == records
     assert _own(analyzed.project) == []
 

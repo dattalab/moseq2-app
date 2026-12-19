@@ -18,14 +18,14 @@ from moseq2_common.project import Project
 from moseq2_common.syllables import AFTER_FIT
 from moseq2_common.up_to_date import Input, Output, Step, Walk
 
-__all__ = ["BOUTS", "CROWD_MOVIES", "DECLARED_STEPS", "EXPLORER", "FOLDER", "GROUPING", "STAGES", "STATISTICS",
+__all__ = ["BOUTS", "CROWD_MOVIES", "DECLARED_STEPS", "EXPLORER", "FOLDER", "STAGES", "STATISTICS",
            "SUMMARY", "TRANSITION_COUNTS", "TRANSITION_ORDER", "UNFINISHED", "results_folder", "stage_output",
            "stage_record"]
 
 #: The folder in the model's analysis folder holding the syllables' results.
 FOLDER = "syllables"
 #: The stages, in order, by key, each with the label of its progress bar.
-STAGES = dict(zip(("statistics", "crowd_movies", "grouping", "explorer"), AFTER_FIT))
+STAGES = dict(zip(("statistics", "crowd_movies", "explorer"), AFTER_FIT))
 
 STATISTICS = "statistics.csv"
 SUMMARY = "summary.csv"
@@ -33,7 +33,6 @@ BOUTS = "bouts.csv"
 TRANSITION_COUNTS = "transition_counts.csv"
 TRANSITION_ORDER = "transition_order.csv"
 CROWD_MOVIES = "crowd_movies"
-GROUPING = "grouping"
 EXPLORER = "explorer"
 
 #: What a reason says while the results are unfinished (Claude's draft).

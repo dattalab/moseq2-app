@@ -26,13 +26,12 @@ file itself is left as it is.
 
 Every view of a model shows the same syllables: the n that make up ``SHARE``
 (99%) of the times syllables occur, syllables 0 to n - 1 (``shown_syllables``).
-Fit model's count, each syllable's statistics, crowd movie, group and
-Syllable explorer measures, the transitions and every chart and export use
-those n.
+Fit model's count, each syllable's statistics, crowd movie and Syllable
+explorer measures, the transitions and every chart and export use those n.
 
 Once the model is saved, Fit model's run goes on to compute each syllable's
-statistics, render its crowd movie, group similar syllables and measure the
-syllables for the Syllable explorer (``moseq2_viz.syllable_results``); ``AFTER_FIT`` names those stages as their
+statistics, render its crowd movie and measure the syllables for the Syllable
+explorer (``moseq2_viz.syllable_results``); ``AFTER_FIT`` names those stages as their
 progress bars do, so whoever follows the run can say which it is at.
 """
 
@@ -54,7 +53,7 @@ SHARE = 0.99
 #: The stages Fit model's run goes on to once the model is saved, in order, each named as its progress bar is
 #: (``moseq2_viz.syllable_results``).
 AFTER_FIT = ("Computing each syllable's statistics", "Rendering each syllable's crowd movie",
-             "Grouping similar syllables", "Measuring the syllables for the Syllable explorer")
+             "Measuring the syllables for the Syllable explorer")
 
 
 def _sequences(labels) -> list[np.ndarray]:
