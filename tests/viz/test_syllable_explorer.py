@@ -92,7 +92,7 @@ def test_a_project_without_a_model_has_no_page_and_no_tags(tmp_path):
 
     assert explorer.page(project) == {}
     assert explorer.syllable_tags(project).tags == {}
-    assert explorer.missing_results(project) == ["statistics", "crowd_movies", "grouping", "explorer"]
+    assert explorer.missing_results(project) == ["statistics", "crowd_movies", "explorer"]
     with pytest.raises(ExpectedError) as raised:
         explorer.save_syllable_tags(project, {0: ["rear"]})
     assert str(raised.value) == "This project has no fitted model yet, so there are no syllables to tag."

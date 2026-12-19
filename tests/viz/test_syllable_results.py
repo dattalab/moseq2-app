@@ -1,8 +1,7 @@
 """The syllables' results Fit model's run computes once its model is saved (``moseq2_viz.syllable_results``).
 
 The run that fits the model goes on, in the same run, to each syllable's
-statistics and crowd movie, the groups of similar syllables and the Syllable
-explorer's measures, over the syllables that make up 99% of the times syllables occur
+statistics and crowd movie and the Syllable explorer's measures, over the syllables that make up 99% of the times syllables occur
 (``moseq2_common.syllables.shown_syllables``), and counts as finished only once
 they are done. Each stage is written with its record beside the model, and is
 read back by the functions the Syllable explorer and Analysis draw from. The fit's
@@ -33,7 +32,7 @@ import pytest
 from model_projects import model_project
 from reporting import CollectingReporter
 
-from moseq2_common.errors import ExpectedError, StepStopped
+from moseq2_common.errors import StepStopped
 from moseq2_common.project import Project
 from moseq2_common.syllables import AFTER_FIT, SHARE, shown_syllables
 from moseq2_common.up_to_date import Walk
@@ -43,9 +42,6 @@ LAYOUT = {
     "statistics": ["bouts.csv", "statistics.csv", "statistics.yaml", "summary.csv", "transition_counts.csv",
                    "transition_order.csv"],
     "crowd_movies": ["crowd_movies.csv", "crowd_movies.yaml"],
-    "grouping": ["grouping.yaml", "grouping/alignment.csv", "grouping/groups.csv", "grouping/members.csv",
-                 "grouping/similarity.npz", "grouping/sweep.npz", "grouping/sweep_runs.csv",
-                 "grouping/sweep_summary.csv", "grouping/usage.csv"],
     "explorer": ["explorer.yaml", "explorer/instances.csv", "explorer/maps.csv", "explorer/syllables.csv",
                  "explorer/tags.yaml"],
 }
@@ -122,12 +118,12 @@ def test_the_fit_computes_each_syllables_results_beside_the_model(fitted):
     assert [bar.label for bar in reporter.bars] == [FIT_BAR, *AFTER_FIT]
     assert all(bar.done == bar.total for bar in reporter.bars)
     assert re.fullmatch(
-        rf"Computed each syllable's statistics, crowd movie, group and Syllable explorer measures for the {n} "
-        r"syllables that make up 99% of the times syllables occur in \d+ s: (\d+ groups? of similar syllables|no syllables similar enough to group)\. "
+        rf"Computed each syllable's statistics, crowd movie and Syllable explorer measures for the {n} syllables "
+        r"that make up 99% of the times syllables occur in \d+ s\. "
         rf"They are in {re.escape(str(folder))}\.", reporter.statuses[-1])
     # the run counts as finished only with every stage done: each is up to date by its own record
     assert _outputs(project) == {"": "current", "statistics": "current", "crowd_movies": "current",
-                                 "grouping": "current", "explorer": "current"}
+                                 "explorer": "current"}
     assert "the syllables' results are unfinished" not in [r.text for r in Walk(project).step("fit-model").own]
 
 
@@ -164,7 +160,7 @@ def test_statistics_cover_every_recording_and_the_syllables_every_view_shows(fit
 
 
 def test_transitions_are_ordered_by_their_communities(fitted):
-    from moseq2_viz import grouping, syllable_results
+    from moseq2_viz import communities, syllable_results
 
     project, _ = fitted
     found = syllable_results.transitions(project)
@@ -172,7 +168,7 @@ def test_transitions_are_ordered_by_their_communities(fitted):
 
     assert found["counts"].shape == (n, n) and found["counts"].sum() > 0
     assert sorted(found["order"].tolist()) == list(range(n))
-    community, order = grouping.transition_communities(found["counts"])
+    community, order = communities.transition_communities(found["counts"])
     assert community.tolist() == found["community"].tolist() and order.tolist() == found["order"].tolist()
     positions = [found["community"][s] for s in found["order"]]
     assert positions == sorted(positions)
@@ -199,27 +195,6 @@ def test_crowd_movies_play_in_a_browser(fitted):
         assert (path is None) == pd.isna(row.movie), row
         if path is not None:
             assert path.name == f"syllable_{row.syllable:02d}.mp4"
-
-
-def test_the_groups_are_saved_with_their_cut_and_can_be_cut_again(fitted):
-    from moseq2_viz import grouping, syllable_results
-
-    project, _ = fitted
-    found = syllable_results.groups(project)
-    states = found["states"]
-
-    assert found["tau"] == 0.9 == syllable_results.GROUPING_SETTINGS.tau
-    assert syllable_results.GROUPING_SETTINGS == grouping.GroupingSettings(horizon=None, max_starts=1000,
-                                                                           k_values=list(range(2, 21)), seeds=50,
-                                                                           tau=0.9)
-    assert found["coassignment"].shape == found["similarity"].shape == (len(states), len(states))
-    assert found["k_values"] == [k for k in range(2, 21) if k < len(states)]
-    assert sorted(found["members"]["state"]) == sorted(states.tolist())
-    assert len(found["tree"]) == max(0, len(states) - 1)
-    loose, _ = syllable_results.regroup(project, 0.0)
-    assert len(loose) == 1 and sorted(map(int, loose["states"][0].split())) == sorted(states.tolist())
-    pd.testing.assert_frame_equal(syllable_results.regroup(project, found["tau"])[0], found["groups"],
-                                  check_dtype=False)
 
 
 def test_the_explorer_measures_every_instance_of_the_syllables_shown(fitted):
@@ -273,7 +248,7 @@ def test_a_stop_while_computing_keeps_the_model_and_the_next_run_finishes_withou
 
     assert _model_run(copy) == fitted_run
     assert [bar.label for bar in finishing.bars] == [AFTER_FIT[1]]
-    assert "Up to date, so not computed again: the groups of similar syllables." in finishing.statuses
+    assert "Up to date, so not computed again: the Syllable explorer's measures." in finishing.statuses
     assert set(_outputs(copy).values()) == {"current"}
     assert model.fit_run(copy).state == "done"
 
@@ -333,79 +308,26 @@ def test_labels_apply_model_adds_after_the_fit_leave_the_results_as_they_are(cop
     assert syllable_results.compute(copy, reporter=CollectingReporter()).skipped == list(STAGES)
 
 
-# ------------------------------------------------------------------------------- the checks the method makes
-
-
-def test_labels_a_frame_off_are_refused_with_the_model_kept(copy):
-    from moseq2_viz import syllable_results
-
-    ctx = syllable_results._context(copy)
-    ctx.labels = {uuid: np.roll(labels, 2) for uuid, labels in ctx.labels.items()}
-
-    with pytest.raises(ExpectedError) as found:
-        syllable_results._grouping(ctx)
-
-    assert str(found.value) == (f"The model's labels in {ctx.model} match its syllables' dynamics best when each "
-                                "label is read 2 frames later, not on the frame it is written for, so similar "
-                                "syllables can't be found from them.")
-    assert found.value.fix.endswith("the model itself is kept.")
-    assert (Path(copy.folder) / "models" / "model.p").is_file()
-
-
-def test_a_model_whitened_per_recording_is_refused_naming_the_setting(copy):
-    from moseq2_viz import syllable_results
-
-    ctx = syllable_results._context(copy)
-    ctx.contents["run_parameters"]["whiten"] = "each"
-
-    with pytest.raises(ExpectedError) as found:
-        syllable_results._grouping_inputs(ctx)
-
-    assert str(found.value) == syllable_results.WHITENING.format(how="each recording on its own", whiten="each")
-    assert found.value.fix == "fit again with `whiten` set to all, the default (`moseq2 fit-model --whiten all`)."
-
-
-def test_scores_the_model_was_not_fitted_to_are_refused(copy):
-    import h5py
-
-    from moseq2_viz import syllable_results
-
-    with h5py.File(Path(copy.folder) / "_pca" / "pca_scores.h5", "a") as f:
-        for uuid in f["scores"]:
-            f["scores"][uuid][...] = f["scores"][uuid][()] * 2
-    ctx = syllable_results._context(copy)
-
-    with pytest.raises(ExpectedError) as found:
-        syllable_results._grouping_inputs(ctx)
-
-    assert str(found.value).startswith(f"The PC scores in {ctx.scores} aren't the ones the model in {ctx.model} was "
-                                       "fitted to")
+# ------------------------------------------------------------------------------- the checks the run makes
 
 
 def test_a_model_fitted_with_a_validation_split_is_read_over_the_frames_it_labels(copy):
-    """A model fitted with ``percent_split`` labels each recording up to its last ``percent_split`` percent and is
-    whitened over those frames alone (moseq2-model's ``_training_frames``); its statistics and its grouping read
-    the same frames."""
+    """A model fitted with ``percent_split`` labels each recording up to its last ``percent_split`` percent; its
+    statistics read those frames alone."""
     import h5py
 
-    from moseq2_model.helpers.data import _training_frames
-    from moseq2_model.train.util import whiten_all
     from moseq2_viz import syllable_results
 
     ctx = syllable_results._context(copy)
     run = ctx.contents["run_parameters"]
     run.update(percent_split=20, hold_out=False)
-    npcs = int(run["npcs"])
     with h5py.File(ctx.scores, "r") as f:
-        scores = {uuid: np.asarray(f["scores"][uuid][()])[:, :npcs] for uuid in ctx.order}
-    kept = {uuid: len(x) - int(np.ceil(len(x) * 0.2)) for uuid, x in scores.items()}
+        rows = {uuid: len(f["scores"][uuid]) for uuid in ctx.order}
+    kept = {uuid: n - int(np.ceil(n * 0.2)) for uuid, n in rows.items()}
     ctx.labels = {uuid: labels[:kept[uuid]] for uuid, labels in ctx.labels.items()}
-    _, ctx.contents["whitening_parameters"] = whiten_all(scores, fit_on=_training_frames(scores, ctx.order, run))
 
-    inputs = syllable_results._grouping_inputs(ctx)
     syllable_results._statistics(ctx)
 
-    assert [len(x) for x in inputs.scores] == [kept[uuid] for uuid in ctx.order]
     table = pd.read_csv(ctx.folder / "statistics.csv")
     labelled = {key: int((ctx.labels[ctx.uuids[key]] >= 0).sum()) for key in ctx.keys}
     for key, rows in table.groupby("recording"):
@@ -463,7 +385,7 @@ def test_judging_fit_model_imports_nothing_the_computing_needs():
     """Fit model's judgement reads the results through ``moseq2_viz.syllable_files``; the computing's modules (and
     networkx under them) stay unimported, so judging a project stays quick."""
     code = ("import sys; from moseq2_common.up_to_date import _declared; _declared('fit-model'); "
-            "print(sorted(m for m in ('moseq2_viz.syllable_results', 'moseq2_viz.grouping', 'networkx') "
+            "print(sorted(m for m in ('moseq2_viz.syllable_results', 'moseq2_viz.communities', 'networkx') "
             "if m in sys.modules))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
 
@@ -506,10 +428,11 @@ def test_a_warning_names_every_syllable_it_is_about_once_with_a_long_list_last()
     reporter = CollectingReporter()
     with reporting(reporter):
         for syllables in ([7], [3, 7], [1, 3, 7, 9], []):
-            syllable_results._warn_syllables(syllable_results.LEFT_OUT, syllables, ("is", "are"), nlags=3, horizon=9)
+            syllable_results._warn_syllables(syllable_results.NO_MOVIE, syllables, ("has", "have"), low=3, high=9,
+                                             pad=2)
 
-    rest = "no bout that has 3 frames before it and 9 after it, so"
+    rest = "no bout between 3 and 9 frames long that starts at least 2 frames from either end of a recording, so"
     assert reporter.warnings == [
-        f"Syllable 7 has {rest} it is left out of the groups.",
-        f"Syllables 3 and 7 have {rest} they are left out of the groups.",
-        f"The 4 syllables listed below have {rest} they are left out of the groups.\n  1\n  3\n  7\n  9"]
+        f"Syllable 7 has {rest} it has no crowd movie.",
+        f"Syllables 3 and 7 have {rest} they have no crowd movie.",
+        f"The 4 syllables listed below have {rest} they have no crowd movie.\n  1\n  3\n  7\n  9"]

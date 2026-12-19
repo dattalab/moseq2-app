@@ -4,10 +4,9 @@ One class per step of the file layer (``moseq2_viz.steps``). Each field carries
 its default, its command-line flags, its click type and its help text.
 
 ``AnalysisOptions`` reads ``config.yaml``'s ``analysis`` section
-(``ANALYSIS_STAGE``): how Analysis compares the groups (the measure, the point
-and spread estimates, the test, the post-hoc test and the correction), how it
-shows the transitions, and where it cuts the groups of syllables that move
-alike. ``moseq2 analyze`` takes them as options and the notebook's Analysis
+(``ANALYSIS_STAGE``): how Analysis compares the groups (the measure, whether
+syllable by syllable or tag by tag, the point and spread estimates, the test,
+the post-hoc test and the correction) and how it shows the transitions. ``moseq2 analyze`` takes them as options and the notebook's Analysis
 step as controls, and both save them there. The other classes have no section:
 ``CrowdMovieOptions`` is the file layer's crowd movies
 (``moseq2_viz.steps.make_crowd_movies``), and ``moseq2 analyze`` draws the
@@ -188,13 +187,22 @@ class AnalysisOptions(Options):
 
     measure: str = option(
         "share_of_frames", "--measure", type=click.Choice([key for key, _, _ in SYLLABLE_MEASURES]),
-        help="The per-syllable measure the groups are compared by: time spent (share_of_frames, the share of a "
-             "recording's frames in the syllable), usage (share_of_bouts), the number of bouts, bouts per minute, "
-             "the mean or median bout duration, or the mean over the syllable's frames of speed, speed in 3D, "
-             "angular velocity, turning speed, height, area, length, width or distance from the arena's center.",
+        help="The measure the groups are compared by, for each syllable or tag: time spent (share_of_frames, the "
+             "share of a recording's frames in the syllable or tag), usage (share_of_bouts), the number of bouts, "
+             "bouts per minute, the mean or median bout duration, or the mean over the syllable's or tag's frames of "
+             "speed, speed in 3D, angular velocity, turning speed, height, area, length, width or distance from the "
+             "arena's center.",
         control=Control("choice", "Measure", choices=tuple((key, f"{name} ({unit})")
                                                            for key, name, unit in SYLLABLE_MEASURES),
-                        help="The per-syllable measure the chart compares the groups by."))
+                        help="The measure the chart compares the groups by."))
+    compare_by: str = option(
+        "syllables", "--compare-by", type=click.Choice(["syllables", "tags"]),
+        help="Whether the groups are compared syllable by syllable or tag by tag (the tags of the Syllable "
+             "explorer). A tag is measured from each recording's labels with every syllable under it relabelled as "
+             "the tag, so syllables of the tag back to back make one bout of it, and a syllable with two tags "
+             "counts in both.",
+        control=Control("segmented", "Compare", choices=(("syllables", "Each syllable"), ("tags", "Each tag")),
+                        help="Each tag counts every syllable under it as one."))
     point_estimate: str = option(
         "mean", "--point-estimate", type=click.Choice(["mean", "median"]),
         help="Each group's value for a syllable or measure: the mean or the median of its recordings' values, "
@@ -219,15 +227,15 @@ class AnalysisOptions(Options):
         control=Control("toggle", "Show each recording"))
     test: str = option(
         "none", "--test", type=click.Choice(["none", "parametric", "nonparametric"]),
-        help="The significance test of each syllable or measure, whose result the asterisks mark: parametric is "
+        help="The significance test of each syllable, tag or measure, whose result the asterisks mark: parametric is "
              "Welch's t-test for two groups and one-way ANOVA for more; nonparametric is the Mann-Whitney U test "
              "for two groups and Kruskal-Wallis for more; none draws no asterisks. No test resamples.",
         control=Control("choice", "Significance test", choices=(
             ("none", "None"), ("parametric", "Parametric"), ("nonparametric", "Nonparametric")),
-            help="Asterisks mark the syllables whose groups differ."))
+            help="Asterisks mark the syllables or tags whose groups differ."))
     post_hoc: str = option(
         "none", "--post-hoc", type=click.Choice(["none", "welch", "tukey", "dunn"]),
-        help="With more than two groups, which pairs of groups differ, for each syllable or measure: welch "
+        help="With more than two groups, which pairs of groups differ, for each syllable, tag or measure: welch "
              "(pairwise Welch's t-tests) or tukey (Tukey's HSD) after the parametric test, dunn (Dunn's test) "
              "after the nonparametric one, or none.",
         control=Control("choice", "Post-hoc pairwise test", choices=(
@@ -236,8 +244,8 @@ class AnalysisOptions(Options):
             help="Which pairs of groups differ, after the test across all groups."))
     correction: str = option(
         "bh", "--correction", type=click.Choice(["bh", "holm", "none"]),
-        help="How the p-values are corrected for making many comparisons: across the syllables, and, with more "
-             "than two groups, across each syllable's pairs (Tukey's HSD needs no second correction). bh is "
+        help="How the p-values are corrected for making many comparisons: across the syllables (or tags), and, with "
+             "more than two groups, across each one's pairs (Tukey's HSD needs no second correction). bh is "
              "Benjamini-Hochberg, which holds the share of false positives among the differences found; holm "
              "holds the chance of any false positive; none corrects nothing. The behavioral summary corrects "
              "only across pairs, not across its measures.",
@@ -250,13 +258,7 @@ class AnalysisOptions(Options):
              "that are the column syllable; all, the share of all the group's transitions.",
         control=Control("segmented", "Each cell shows", choices=(
             ("row", "Share of the syllable's next syllables"), ("all", "Share of all transitions"))))
-    grouping_cut: float = option(
-        0.9, "--grouping-cut", type=float,
-        help="Where the syllables that move alike are cut into groups, from 0.5 to 1: syllables are grouped when "
-             "every pair of them was placed together in at least this share of the runs that compared them.",
-        control=Control("number", "Group syllables placed together in at least", minimum=50, maximum=100, step=1,
-                        unit="% of runs", slider=True, shown_as="percent",
-                        help="Lower puts more syllables together; higher keeps only the closest."))
+
 
 
 #: The classes whose fields config.yaml's ``analysis`` section may set.

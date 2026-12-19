@@ -2,8 +2,8 @@
 
 The page draws what ``moseq2_viz.project.views`` gives, with the controls
 ``moseq2_app.notebook.analysis.controls`` offers: the comparison settings, then
-"How the groups differ" (with one group, "Each syllable"), the behavioral
-summary, the transitions and the syllables that move alike. A choice sends one
+"How the groups differ" (with one group, "Each syllable" or "Each tag"), the
+behavioral summary and the transitions. A choice sends one
 ``view`` message with the setting's key and value; Python saves it and sends
 the views back. Hovering a row shows each group's numbers and its tests.
 
@@ -25,7 +25,7 @@ import pytest
 
 from test_diagnostics_page import FAKE_MODEL, FAKE_PAGE, STATIC
 
-#: A canvas that draws nothing: the transitions and the co-assignment are drawn as images.
+#: A canvas that draws nothing: the transitions are drawn as images.
 FAKE_CANVAS = """
 Node.prototype.getContext = function () {
   return { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} };
@@ -40,13 +40,10 @@ SHARES = {"drug": [[0.50, 0.20, 0.20, 0.10], [0.55, 0.15, 0.20, 0.10], [0.60, 0.
 
 def _inputs(groups=("drug", "saline")):
     """``ViewInputs`` for the recordings of ``SHARES``, each in the group ``groups`` gives in turn, with Fit model's
-    communities and groups of syllables that move alike."""
-    from scipy.cluster.hierarchy import linkage
-    from scipy.spatial.distance import squareform
-
+    communities and two tags: "fast" over syllables 0 and 2, "still" over syllable 3."""
     from moseq2_viz.project import ViewInputs
 
-    rows, whole, transitions, recordings = [], [], [], {}
+    rows, whole, transitions, tagged, recordings = [], [], [], [], {}
     for g, shares in enumerate(SHARES.values()):
         for r, share in enumerate(shares):
             key = f"{'ab'[g]}{r + 1}"
@@ -55,24 +52,22 @@ def _inputs(groups=("drug", "saline")):
             for syllable, value in enumerate(share):
                 rows.append({"recording": key, "uuid": key, "syllable": syllable, "group": group,
                              "share_of_frames": value, "bouts": 10 + syllable + r})
+            for tag, under in (("fast", [0, 2]), ("still", [3])):
+                tagged.append({"recording": key, "uuid": key, "tag": tag, "syllables": " ".join(map(str, under)),
+                               "group": group, "share_of_frames": sum(share[s] for s in under),
+                               "bouts": 10 + len(under) + r})
             whole.append({"recording": key, "uuid": key, "group": group, "speed_mm_s": 20.0 + 3 * g + r,
                           "height_mm": 30.0 - g + 0.5 * r})
             for a, b in ((0, 2), (2, 0), (1, 3), (3, 1), (0, 1)):
                 transitions.append({"recording": key, "uuid": key, "group": group, "from": a, "to": b,
                                     "count": 5 + a + r})
-    together = np.array([[1.0, 0.2, 0.95, 0.1], [0.2, 1.0, 0.15, 0.92], [0.95, 0.15, 1.0, 0.1],
-                         [0.1, 0.92, 0.1, 1.0]])
-    alike = {"states": [0, 1, 2, 3], "tau": 0.9, "tree": linkage(squareform(1 - together, checks=False), "complete"),
-             "groups": pd.DataFrame({"group": ["A", "B"], "states": ["0 2", "1 3"]}),
-             "members": pd.DataFrame({"state": [0, 2, 1, 3], "group": ["A", "A", "B", "B"],
-                                      "leaf_position": [0, 1, 2, 3]}),
-             "coassignment": together, "similarity": together, "left_out": []}
     communities = {"syllables": [0, 1, 2, 3], "counts": np.zeros((4, 4)), "community": np.array([0, 1, 0, 1]),
                    "order": np.array([0, 2, 1, 3])}
     names = sorted(recordings)
     return ViewInputs(project=None, groups=names, recordings={g: recordings[g] for g in names}, syllables=4,
                       tags={0: "rear"}, measures=pd.DataFrame(rows), whole=pd.DataFrame(whole),
-                      transitions=pd.DataFrame(transitions), communities=communities, alike=alike)
+                      transitions=pd.DataFrame(transitions), tag_measures=pd.DataFrame(tagged),
+                      tag_members={"fast": [0, 2], "still": [3]}, communities=communities)
 
 
 def _traits(inputs, **chosen) -> dict:
@@ -126,27 +121,23 @@ def test_every_section_is_drawn_from_the_views(tmp_path):
         leads: root.byClass("m2-section-lead").map((n) => n.textContent),
         rows: root.byTag("tspan").map((n) => n.textContent),
         outlines: root.byClass("m2-outline").length,
-        cut: root.byClass("m2-cut").length,
       }));
     """)
 
     assert found["titles"] == ["Computed", "How to compare", "How the groups differ", "Behavioral summary",
-                               "Transitions", "Syllables that move alike"]
+                               "Transitions"]
     # no part of the page failed to draw
     assert found["notes"] == []
     assert found["tools"] == ["Point estimate", "Spread estimate", "Show each recording", "Significance test",
-                              "Multiple comparisons correction", "Measure", "Each cell shows",
-                              "Group syllables placed together in at least"]
+                              "Multiple comparisons correction", "Measure", "Compare", "Each cell shows"]
     # each syllable's asterisks, the comparison's first, then the behavioral summary's
     assert found["stars"][:len(starred)] == starred
     assert any("Welch's t-test, corrected with Benjamini-Hochberg over the syllables" in lead
                for lead in found["leads"])
     # syllable 0 is labelled with its name
     assert "0" in found["rows"] and " rear" in found["rows"]
-    # each group's transitions has its two communities outlined, and the co-assignment its two groups of syllables
-    # that move alike; the tree is cut where the setting says
-    assert found["outlines"] == 2 * 2 + 2
-    assert found["cut"] >= 1
+    # each group's transitions has its two communities outlined
+    assert found["outlines"] == 2 * 2
 
 
 def test_a_choice_sends_its_setting_and_value(tmp_path):
@@ -155,13 +146,15 @@ def test_a_choice_sends_its_setting_and_value(tmp_path):
       toolOf("Point estimate").button("Median")[0].dispatch("click");
       toolOf("Show each recording").byTag("input")[0].dispatch("change", { target: { checked: true } });
       toolOf("Each cell shows").button(toolOf("Each cell shows").byTag("button")[1].textContent)[0].dispatch("click");
+      toolOf("Compare").button("Each tag")[0].dispatch("click");
       console.log(JSON.stringify({ sent: model.sent }));
     """)
 
     assert found["sent"] == [{"action": "view", "key": "test", "value": "nonparametric"},
                              {"action": "view", "key": "point_estimate", "value": "median"},
                              {"action": "view", "key": "show_recordings", "value": True},
-                             {"action": "view", "key": "transitions", "value": "all"}]
+                             {"action": "view", "key": "transitions", "value": "all"},
+                             {"action": "view", "key": "compare_by", "value": "tags"}]
 
 
 def test_hovering_a_row_shows_each_groups_numbers_and_its_test(tmp_path):
@@ -187,6 +180,48 @@ def test_hovering_a_row_shows_each_groups_numbers_and_its_test(tmp_path):
     assert found["after"] is True
 
 
+def test_compared_by_tag_each_row_is_a_tag_with_its_syllables(tmp_path):
+    traits = _traits(_inputs(), test="parametric", correction="bh", compare_by="tags")
+    rows = traits["views"]["comparison"]["rows"]
+    assert [(row["item"], row["syllables"]) for row in rows] == [("fast", [0, 2]), ("still", [3])]
+
+    found = _page(tmp_path, traits, """
+      const chart = root.byTag("svg").find((s) => (s.attrs["aria-label"] || "").endsWith("of each tag, by group"));
+      const hit = chart.byClass("m2-hit")[0];
+      hit.dispatch("pointermove", { clientX: 300, clientY: 8 });
+      console.log(JSON.stringify({
+        rows: chart.byTag("tspan").map((n) => n.textContent),
+        leads: root.byClass("m2-section-lead").map((n) => n.textContent),
+        tip: root.byClass("m2-tip")[0].textContent,
+        notes: root.byClass("m2-note").map((n) => n.textContent),
+      }));
+    """)
+
+    assert found["notes"] == []
+    assert found["rows"] == ["fast", " 0, 2", "still", " 3"]
+    assert any("in each tag, every syllable under the tag counted as the tag" in lead
+               and "corrected with Benjamini-Hochberg over the tags" in lead for lead in found["leads"])
+    assert found["tip"].startswith("Tag fast · syllables 0 and 2")
+
+
+def test_with_no_tags_the_tag_comparison_says_why(tmp_path):
+    from moseq2_viz.project import NO_TAGS
+
+    inputs = _inputs()
+    inputs.tag_measures, inputs.tag_members, inputs.notes = inputs.tag_measures.iloc[0:0], {}, {"tags": NO_TAGS}
+    found = _page(tmp_path, _traits(inputs, compare_by="tags"), """
+      console.log(JSON.stringify({
+        leads: root.byClass("m2-section-lead").map((n) => n.textContent),
+        tools: root.byClass("m2-tool-label").map((n) => n.textContent),
+        notes: root.byClass("m2-note").map((n) => n.textContent),
+      }));
+    """)
+
+    assert found["notes"] == []
+    assert NO_TAGS in found["leads"]
+    assert "Compare" in found["tools"]
+
+
 def test_with_one_group_the_recordings_are_summarized_and_nothing_is_tested(tmp_path):
     found = _page(tmp_path, _traits(_inputs(groups=("all",)), test="parametric"), """
       console.log(JSON.stringify({
@@ -198,8 +233,7 @@ def test_with_one_group_the_recordings_are_summarized_and_nothing_is_tested(tmp_
     """)
 
     assert found["notes"] == []
-    assert found["titles"] == ["Computed", "How to compare", "Each syllable", "Behavioral summary", "Transitions",
-                               "Syllables that move alike"]
+    assert found["titles"] == ["Computed", "How to compare", "Each syllable", "Behavioral summary", "Transitions"]
     assert "Significance test" not in found["tools"] and "Multiple comparisons correction" not in found["tools"]
     assert found["stars"] == 0
 

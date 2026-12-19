@@ -115,8 +115,7 @@ def fit_model(ctx, wait, stop_fit, even_if_out_of_date, quiet, debug, **_):
 
     Run it in the project folder, after Scores and changepoints. It fits the PC scores of every included recording
     and writes models/model.p, with its figures beside it, as the project's model, then computes each syllable's
-    statistics, crowd movie and Syllable explorer measures and groups similar syllables, into
-    models/model/syllables. Kappa, the setting that
+    statistics, crowd movie and Syllable explorer measures into models/model/syllables. Kappa, the setting that
     decides how long syllables last, is adjusted after every round so that syllables last --target-duration seconds
     at the median; by default the median time between the changepoints. Settings typed as options are saved to the
     project first and stay saved when the fit is stopped or fails; they go back as they were only when the fit is

@@ -1,7 +1,7 @@
 // Step 10, Analysis: what is computed (a row for each part), then how the groups compare, every syllable labelled
 // with its tags from the Syllable explorer: the comparison settings with the Export button, how the groups
-// differ syllable by syllable in the measure chosen, the behavioral summary, each group's transitions in the order
-// of the communities, and the syllables that move alike. Every mark gives its numbers on hover. While Fit model
+// differ syllable by syllable or tag by tag in the measure chosen, the behavioral summary, and each group's
+// transitions in the order of the communities. Every mark gives its numbers on hover. While Fit model
 // hasn't been run the step waits, saying so, and shows nothing else; while it is out of date or running, the step
 // shows what it computed before and its button asks first whether to go ahead. State from Python: `status`,
 // `parts`, `run`, `lines`, `problem`, `views` (moseq2_viz.project.views), `controls`, `values`, `figures` and
@@ -119,6 +119,19 @@ function cut(text, most) {
 function syllableText(s, tags) {
   const name = tags[String(s)];
   return name ? `${s} ${name}` : String(s);
+}
+
+// The syllables under a tag as the page lists them: "syllable 4", "syllables 2, 4 and 9".
+function syllablesText(list) {
+  if (list.length === 1) return `syllable ${list[0]}`;
+  return `syllables ${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+// A comparison row's label, its name in bold then what follows it: a syllable's number then its tags, or a tag
+// then the syllables under it.
+function rowLabel(row, tags) {
+  if (row.syllables) return [String(row.item), row.syllables.join(", ")];
+  return [String(row.item), tags[String(row.item)] || ""];
 }
 
 // ---- marks
@@ -336,7 +349,7 @@ function comparisonChart(v, tips) {
     svgNode(axis, "text", { x: x(t), y: AX - 6, class: "m2-tick", "text-anchor": "middle" }, tickText(t));
   }
   const H = rows.length * rowH + 4;
-  const svg = svgRoot(W, H, `${v.comparison.name} of each syllable, by group`);
+  const svg = svgRoot(W, H, `${v.comparison.name} of each ${v.comparison.by === "tags" ? "tag" : "syllable"}, by group`);
   svg.setAttribute("class", "m2-chart m2-wide");
   for (const t of scale.ticks) svgNode(svg, "line", { x1: x(t), x2: x(t), y1: 0, y2: H, class: "m2-grid" });
   svgNode(svg, "line", { x1: x(0), x2: x(0), y1: 0, y2: H, class: "m2-zero" });
@@ -346,8 +359,9 @@ function comparisonChart(v, tips) {
     const back = svgNode(svg, "rect", { x: 0, y: top, width: W, height: rowH, style: "fill: transparent" });
     const label = svgNode(svg, "text", { x: L - 10, y: top + rowH / 2 + 4, class: "m2-tick", "text-anchor": "end",
       style: "fill: var(--m2-ink)" });
-    svgNode(label, "tspan", { "font-weight": 700 }, String(row.syllable));
-    if (names[String(row.syllable)]) svgNode(label, "tspan", {}, ` ${cut(names[String(row.syllable)], 24)}`);
+    const [bold, rest] = rowLabel(row, names);
+    svgNode(label, "tspan", { "font-weight": 700 }, cut(bold, 24));
+    if (rest) svgNode(label, "tspan", {}, ` ${cut(rest, Math.max(6, 26 - bold.length))}`);
     const centre = (j) => top + 5 + j * lane + lane / 2;
     const dots = [];
     row.groups.forEach((g, j) => {
@@ -385,7 +399,9 @@ function comparisonChart(v, tips) {
       const [px, py] = svgPoint(svg, event, W, H);
       const near = dots.filter((d) => Math.abs(d.x - px) < 6 && Math.abs(d.y - py) < 6)
         .sort((d, e) => Math.abs(d.x - px) - Math.abs(e.x - px))[0];
-      const heading = [h("b", {}, `Syllable ${syllableText(row.syllable, names)}`)];
+      const heading = row.syllables
+        ? [h("b", {}, `Tag ${row.item}`), h("span", { class: "m2-tip-name" }, ` · ${syllablesText(row.syllables)}`)]
+        : [h("b", {}, `Syllable ${syllableText(row.item, names)}`)];
       if (near) {
         tips.show(event, [{ color: colorOf(near.j), value: withUnit(near.value, unit), name: `${near.recording} (${groupNames[near.j]})` }], heading);
         return;
@@ -573,90 +589,6 @@ function transitionMaps(t, v, tips) {
     scaleLegend(percent(top), t.how === "row" ? "Each row adds up to 100%." : "Each group's cells add up to 100%."));
 }
 
-// ---- "Syllables that move alike"
-
-// The tree of how often the syllables were placed together, with the cut that makes the groups, over the matrix of
-// how often each pair was, the groups outlined.
-// The syllables left out of the groups (Claude's draft): one or two in the sentence, more listed under it.
-function leftOutLead(leftOut) {
-  const n = leftOut.length;
-  const which = n > INLINE_UP_TO ? `The ${n} syllables listed below are`
-    : `${n === 1 ? "Syllable" : "Syllables"} ${inSentence(leftOut)} ${n === 1 ? "is" : "are"}`;
-  return withList(`${which} left out of the groups, with no bout long enough to compare.`, leftOut);
-}
-
-function alikeCharts(a, v, tips) {
-  const leaves = a.leaves, n = Math.max(leaves.length, 1), names = v.tags;
-  const W = 760, L = 48, R = 8, T = 12, PH = 170;
-  const slot = (W - L - R) / n;
-  const upright = slot >= 16;
-  const B = upright ? 22 : 30;
-  const H = T + PH + B + 12;
-  const heights = a.links.flatMap(([, ys]) => ys);
-  const scale = niceRange(0, Math.max(1e-9, ...heights, 1 - a.cut), 4);
-  const x = (value) => L + (value / (10 * n)) * (W - L - R);  // leaf i at 10 i + 5, as scipy places it
-  const y = (value) => T + (1 - value / scale.high) * PH;
-  const svg = svgRoot(W, H, "The syllables as a tree, joined lower down when they were placed together more often");
-  svg.setAttribute("class", "m2-chart m2-wide");
-  for (const t of scale.ticks) {
-    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(t), y2: y(t), class: "m2-grid" });
-    svgNode(svg, "text", { x: L - 6, y: y(t) + 4, class: "m2-tick", "text-anchor": "end" }, `${Math.round(100 * t)}%`);
-  }
-  svgNode(svg, "text", { x: 11, y: T + PH / 2, class: "m2-tick", "text-anchor": "middle",
-    transform: `rotate(-90 11 ${T + PH / 2})` }, "Share of runs apart");
-  for (const [xs, ys] of a.links) {
-    svgNode(svg, "polyline", { points: xs.map((value, k) => `${x(value)},${y(ys[k])}`).join(" "), class: "m2-line",
-      style: "stroke-width: 1.5" });
-  }
-  const cutY = y(1 - a.cut);
-  svgNode(svg, "line", { x1: L, x2: W - R, y1: cutY, y2: cutY, class: "m2-cut" });
-  svgNode(svg, "text", { x: W - R, y: cutY - 5, class: "m2-tick m2-halo", "text-anchor": "end", style: "fill: var(--m2-ink)" },
-    `Cut: together in at least ${Math.round(100 * a.cut)}% of runs`);
-  const base = T + PH;
-  const byName = Object.fromEntries(a.groups.map((g) => [g.name, g.syllables]));
-  leaves.forEach((s, i) => {
-    const cx = L + (i + 0.5) * slot;
-    if (upright) svgNode(svg, "text", { x: cx, y: base + 14, class: "m2-tick", "text-anchor": "middle" }, String(s));
-    else {
-      svgNode(svg, "text", { x: cx + 3, y: base + 6, class: "m2-tick", "text-anchor": "end", style: "font-size: 9px",
-        transform: `rotate(-90 ${cx + 3} ${base + 6})` }, String(s));
-    }
-  });
-  for (const [first, length] of runs(a.group_of)) {
-    if (length < 2 || a.group_of[first] === "ungrouped") continue;
-    const x1 = L + first * slot + 2, x2 = L + (first + length) * slot - 2;
-    svgNode(svg, "path", { d: `M${x1} ${base + B}v4H${x2}v-4`, class: "m2-bracket", style: "stroke: var(--m2-ink)" });
-  }
-  leaves.forEach((s, i) => {
-    const hit = svgNode(svg, "rect", { x: L + i * slot, y: T, width: slot, height: H - T, class: "m2-hit" });
-    hit.addEventListener("pointermove", (event) => {
-      const group = a.group_of[i];
-      const members = (byName[group] || [s]).filter((m) => m !== s);
-      tips.show(event, [{ value: group === "ungrouped" ? "in no group" : group,
-        name: members.length ? `with ${members.map((m) => syllableText(m, names)).join(", ")}` : "on its own" }],
-      [h("b", {}, `Syllable ${syllableText(s, names)}`)]);
-    });
-    hit.addEventListener("pointerleave", tips.hide);
-  });
-  const matrix = heatMap({ values: a.together, order: leaves, top: 1, size: Math.min(460, Math.max(240, 12 * n)),
-    outline: a.group_of, skip: "ungrouped", label: "How often each pair of syllables was placed together",
-    tip: (i, j) => [[
-      { value: percent(a.together[i][j] || 0), name: "of runs placed together" },
-      { value: fmt(a.similarity[i][j]), name: "similarity of how they move" },
-    ], [h("b", {}, `${syllableText(leaves[i], names)} and ${syllableText(leaves[j], names)}`)]],
-    onTip: tips.show, onLeave: tips.hide });
-  const grouped = a.groups.filter((g) => g.syllables.length > 1);
-  return h("div", {}, svg,
-    h("div", { class: "m2-group-list" }, grouped.length
-      ? grouped.map((g) => h("div", {}, h("b", {}, `${g.name}: `), g.syllables.map((s) => syllableText(s, names)).join(", ")))
-      : "At this cut every syllable is on its own."),
-    matrix,
-    scaleLegend("100%", "How often each pair was placed together; each group is outlined."),
-    a.left_out && a.left_out.length
-      ? h("div", { class: "m2-section-lead" }, messageBlock(leftOutLead(a.left_out)))
-      : null);
-}
-
 // ---- the page's sections
 
 function section(title, lead, ...body) {
@@ -671,18 +603,19 @@ function tool(field, value, onChange) {
 }
 
 // What the asterisks mean, from the settings drawn; `across` says whether the p-values are corrected over the
-// syllables too (the group comparison) or not across the measures (the behavioral summary).
+// syllables or tags too (the group comparison) or not across the measures (the behavioral summary).
 function starsLead(v, across) {
   const s = v.settings, k = v.groups.length;
   if (k < 2 || s.test === "none") return "";
   const by = s.correction === "none" ? "" : CORRECTION_NAMES[s.correction];
-  const over = across && by ? `, corrected with ${by} over the syllables` : across ? ", uncorrected" : "";
+  const rows = v.comparison && v.comparison.by === "tags" ? "tags" : "syllables";
+  const over = across && by ? `, corrected with ${by} over the ${rows}` : across ? ", uncorrected" : "";
   const parts = [`${v.test_name}${over}${across ? "" : ", not corrected across the measures"}`];
   if (k > 2 && s.post_hoc !== "none") {
     if (s.post_hoc === "tukey") {
-      parts.push(`each pair by Tukey's HSD, which corrects for the pairs itself${across && by ? `, then with ${by} over the syllables` : ""}`);
+      parts.push(`each pair by Tukey's HSD, which corrects for the pairs itself${across && by ? `, then with ${by} over the ${rows}` : ""}`);
     } else {
-      const pairs = by ? `, corrected with ${by} over the pairs${across ? " and over the syllables" : ""}` : "";
+      const pairs = by ? `, corrected with ${by} over the pairs${across ? ` and over the ${rows}` : ""}` : "";
       parts.push(`each pair by ${POST_HOC_NAMES[s.post_hoc]}${pairs}`);
     }
   }
@@ -758,15 +691,24 @@ function render({ model, el }) {
 
   function comparisonSection(v, controls, values) {
     const k = v.groups.length, s = v.settings;
+    const byTag = v.comparison.by === "tags";
+    const tools = h("div", { class: "m2-tools" },
+      controls.measure ? tool(controls.measure, values.measure, choose("measure")) : null,
+      controls.compare_by ? tool(controls.compare_by, values.compare_by, choose("compare_by")) : null);
+    const title = k > 1 ? "How the groups differ" : byTag ? "Each tag" : "Each syllable";
+    if (!v.comparison.rows.length) {
+      return section(title, (byTag && v.notes.tags) || "", tools);
+    }
     const chart = comparisonChart(v, tips);
     const box = h("div", { style: "max-height: 620px; overflow-y: auto" }, chart.svg);
     keepRows(box);
-    const lead = `${k > 1 ? "Each group's" : "The recordings'"} ${v.comparison.name.toLowerCase()} in each syllable: a bar to the `
+    const what = byTag
+      ? "each tag, every syllable under the tag counted as the tag (syllables of one tag back to back make one bout of it)"
+      : "each syllable";
+    const lead = `${k > 1 ? "Each group's" : "The recordings'"} ${v.comparison.name.toLowerCase()} in ${what}: a bar to the `
       + `${POINT_NAMES[s.point_estimate]}, a line for the ${SPREAD_NAMES[s.spread]}`
       + `${s.show_recordings ? ", a marker for each recording" : ""}.${starsLead(v, true)} Hover a row for its numbers.`;
-    return section(k > 1 ? "How the groups differ" : "Each syllable", lead,
-      controls.measure ? h("div", { class: "m2-tools" }, tool(controls.measure, values.measure, choose("measure"))) : null,
-      groupLegend(v.groups), chart.axis, box);
+    return section(title, lead, tools, groupLegend(v.groups), chart.axis, box);
   }
 
   function summarySection(v, figures) {
@@ -799,14 +741,6 @@ function render({ model, el }) {
       t.order.length ? transitionMaps(t, v, tips) : null);
   }
 
-  function alikeSection(v, controls, values) {
-    if (!v.alike) return section("Syllables that move alike", v.notes.alike || "");
-    return section("Syllables that move alike",
-      "Fit model grouped the syllables over and over by how alike they move. Syllables placed in one group in at least the share of runs set here are grouped together: lower it to merge more of them, raise it to split them. Hover the tree or the matrix for each syllable's group and each pair's numbers.",
-      controls.grouping_cut ? h("div", { class: "m2-tools" }, tool(controls.grouping_cut, values.grouping_cut, choose("grouping_cut"))) : null,
-      alikeCharts(v.alike, v, tips));
-  }
-
   function paintResults() {
     const v = model.get("views");
     tips.hide();
@@ -818,7 +752,7 @@ function render({ model, el }) {
     const parts = [];
     for (const [name, draw] of [["settings", () => settingsSection(v, controls, values)],
       ["comparison", () => comparisonSection(v, controls, values)], ["summary", () => summarySection(v, figures)],
-      ["transitions", () => transitionSection(v, controls, values)], ["alike", () => alikeSection(v, controls, values)]]) {
+      ["transitions", () => transitionSection(v, controls, values)]]) {
       try {
         parts.push(draw());
       } catch (error) {

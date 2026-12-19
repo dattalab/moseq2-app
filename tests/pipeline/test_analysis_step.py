@@ -188,8 +188,8 @@ def test_opening_shows_the_saved_comparisons_without_computing(project, in_folde
     assert widget.values == to_gui(settings, VIEW_SETTINGS)
     # with no test chosen there is no post-hoc test or correction to choose
     assert settings.test == "none"
-    assert list(widget.controls) == ["point_estimate", "spread", "show_recordings", "test", "measure", "transitions",
-                                     "grouping_cut"]
+    assert list(widget.controls) == ["point_estimate", "spread", "show_recordings", "test", "measure", "compare_by",
+                                     "transitions"]
     # the fingerprints, as the numbers saved beside their figure
     assert widget.figures == {"fingerprints": analysis.figure_data(project, "fingerprints")}
     assert widget.figures["fingerprints"]["rows"]
@@ -219,10 +219,10 @@ def test_analyze_runs_in_the_background_and_the_rows_follow(analyzed, project, i
     # the button returns at once: the analysis runs in the background
     assert widget.run["state"] == "running"
     keys = list(analysis.PARTS)
-    assert keys.index("fingerprints") == 3 and keys[-2:] == ["usage", "views"]
+    assert keys.index("fingerprints") == 4 and keys[-2:] == ["usage", "views"]
     _until(lambda: _items(widget).get("fingerprints") == "running")
-    assert _items(widget) == {**dict.fromkeys(keys[:3], "done"), "fingerprints": "running",
-                              **dict.fromkeys(keys[4:], "waiting")}
+    assert _items(widget) == {**dict.fromkeys(keys[:4], "done"), "fingerprints": "running",
+                              **dict.fromkeys(keys[5:], "waiting")}
     gates["fingerprints"].set()
     _until(lambda: _items(widget).get("usage") == "running")
     assert _items(widget) == {**dict.fromkeys(keys[:-2], "done"), "usage": "running", "views": "waiting"}

@@ -78,7 +78,7 @@ def test_each_check_of_a_followed_fit_says_when_and_carries_its_latest_steps(tmp
         in_folder(project.folder)
         widget = fit_model()
         assert widget.run["checked"] == "2:05:00 pm"
-        assert (widget.run["step_times"], widget.run["stage_number"], widget.run["stages"]) == ([], None, 4)
+        assert (widget.run["step_times"], widget.run["stage_number"], widget.run["stages"]) == ([], None, 3)
 
         with progress.progress(FIT_BAR, 300, unit="rounds") as bar:
             for _ in range(4):
@@ -97,7 +97,7 @@ def test_each_check_of_a_followed_fit_says_when_and_carries_its_latest_steps(tmp
             bar.advance(2)
             progress.write()
             widget.poll()
-            assert (widget.run["after_fit"], widget.run["stage_number"], widget.run["stages"]) == (AFTER_FIT[1], 2, 4)
+            assert (widget.run["after_fit"], widget.run["stage_number"], widget.run["stages"]) == (AFTER_FIT[1], 2, 3)
             assert widget.run["total"] == 31
             assert [done for _, done in widget.run["step_times"]][-1] == 2
 
@@ -126,17 +126,17 @@ def test_the_time_left_names_the_rounds_or_the_stage_of_the_results(tmp_path):
 console.log(JSON.stringify([
   fitTimeLeft({{ done: 1, total: 300, step_times: [[0, 0], [20, 1]] }}),
   fitTimeLeft({{ done: 3, total: 300, step_times: {marks} }}),
-  fitTimeLeft({{ done: 3, total: 31, step_times: {marks}, stage_number: 2, stages: 4 }}),
+  fitTimeLeft({{ done: 3, total: 31, step_times: {marks}, stage_number: 2, stages: 3 }}),
   fitTimeLeft({{ done: 3, total: 5, step_times: {marks}, labelling: true }}),
 ]));
 """)
 
     assert said == [
-        "Estimating time left in the fitting rounds; then each syllable's statistics, crowd movie, group and Syllable "
+        "Estimating time left in the fitting rounds; then each syllable's statistics, crowd movie and Syllable "
         "explorer measures are computed.",
-        "About 1 h 39 min left in the fitting rounds; then each syllable's statistics, crowd movie, group and "
+        "About 1 h 39 min left in the fitting rounds; then each syllable's statistics, crowd movie and "
         "Syllable explorer measures are computed.",
-        "About 9 min left in this stage (2 of 4).",
+        "About 9 min left in this stage (2 of 3).",
         "Less than a minute left.",
     ]
 
